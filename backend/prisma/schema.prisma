@@ -1,0 +1,469 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin Accounts — the ~1000 Google Workspace admin accounts the reseller owns
+// ─────────────────────────────────────────────────────────────────────────────
+model AdminAccount {
+  id                  String   @id @default(uuid())
+  displayName         String   @map("display_name")
+  primaryEmail        String   @unique @map("primary_email")
+  customerId          String?  @map("customer_id")
+  domain              String   @unique
+  impersonationEmail  String   @map("impersonation_email")
+  status              AdminAccountStatus @default(active)
+  totalLicenses       Int      @default(20) @map("total_licenses")
+  licenseSyncedAt     DateTime? @map("license_synced_at")
+  skuId               String?  @map("sku_id")
+  productId           String?  @map("product_id")
+  notes               String?
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  licenseSnapshots    LicenseSnapshot[]
+  clients             Client[]
+  clientDomains       ClientDomain[]
+  orderDomains        OrderDomain[]
+  orderUsers          OrderUser[]
+
+  @@index([status])
+  @@index([domain])
+  @@map("admin_accounts")
+}
+
+enum AdminAccountStatus {
+  active
+  suspended
+  decommissioned
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// License Snapshots — periodic capture of license counts per admin
+// ─────────────────────────────────────────────────────────────────────────────
+model LicenseSnapshot {
+  id              String   @id @default(uuid())
+  adminAccountId  String   @map("admin_account_id")
+  snapshotTime    DateTime @default(now()) @map("snapshot_time")
+  totalLicenses   Int      @map("total_licenses")
+  usedLicenses   Int       @map("used_licenses")
+  freeLicenses   Int       @map("free_licenses")
+  source          SnapshotSource @default(api_sync)
+
+  adminAccount   AdminAccount @relation(fields: [adminAccountId], references: [id], onDelete: Cascade)
+
+  @@index([adminAccountId, snapshotTime(sort: Desc)])
+  @@map("license_snapshots")
+}
+
+enum SnapshotSource {
+  api_sync
+  manual_override
+  import
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Clients
+// ─────────────────────────────────────────────────────────────────────────────
+model Client {
+  id                String   @id @default(uuid())
+  fullName          String   @map("full_name")
+  email             String   @unique
+  companyName       String?  @map("company_name")
+  phone             String?
+  assignedAdminId   String?  @map("assigned_admin_id")
+  googleUserId      String?  @map("google_user_id")
+  primaryDomain     String?  @map("primary_domain")
+  status            ClientStatus @default(active)
+  provisionedAt     DateTime? @map("provisioned_at")
+  cancelledAt       DateTime? @map("cancelled_at")
+  notes             String?
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  assignedAdmin     AdminAccount? @relation(fields: [assignedAdminId], references: [id])
+  domains           ClientDomain[]
+  provisioningJobs  ProvisioningJob[]
+  orders            Order[]
+
+  @@index([primaryDomain])
+  @@index([assignedAdminId])
+  @@index([status])
+  @@map("clients")
+}
+
+enum ClientStatus {
+  active
+  suspended
+  cancelled
+  pending_cancel
+  transferred
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Orders — every purchase from a client (multi-domain, multi-user capable)
+// ─────────────────────────────────────────────────────────────────────────────
+model Order {
+  id                  String   @id @default(uuid())
+  orderNumber         String   @unique @map("order_number")
+  clientId            String   @map("client_id")
+  subscriptionType    String   @map("subscription_type")
+  billingCycle        BillingCycle @default(yearly) @map("billing_cycle")
+  totalSeats          Int      @map("total_seats")
+  costPerSeat         Decimal? @map("cost_per_seat") @db.Decimal(10, 4)
+  currency            String   @default("USD") @db.Char(3)
+  startDate           DateTime @map("start_date") @db.Date
+  endDate             DateTime @map("end_date") @db.Date
+  renewalDate         DateTime @map("renewal_date") @db.Date
+  status              OrderStatus @default(pending)
+  autoRenew           Boolean  @default(true) @map("auto_renew")
+  notes               String?
+  createdAt           DateTime @default(now()) @map("created_at")
+  updatedAt           DateTime @updatedAt @map("updated_at")
+
+  client              Client        @relation(fields: [clientId], references: [id])
+  domains             OrderDomain[]
+  users               OrderUser[]
+
+  @@index([clientId])
+  @@index([status])
+  @@index([renewalDate])
+  @@index([orderNumber])
+  @@map("orders")
+}
+
+enum OrderStatus {
+  pending           // created, not yet provisioned
+  provisioning      // jobs in flight
+  active            // all good
+  partially_active  // some domains/users failed
+  cancelled
+  expired
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Order Domains — each domain in an order (1 domain = 1 admin pool)
+// ─────────────────────────────────────────────────────────────────────────────
+model OrderDomain {
+  id                    String   @id @default(uuid())
+  orderId               String   @map("order_id")
+  domain                String
+  adminAccountId        String?  @map("admin_account_id")
+  seatsRequested        Int      @map("seats_requested")
+  googleDomainId        String?  @map("google_domain_id")
+  verificationToken     String?  @map("verification_token")
+  verificationStatus    DomainVerifyStatus @default(unverified) @map("verification_status")
+  verifiedAt            DateTime? @map("verified_at")
+  verifyLastError       String?   @map("verify_last_error")
+  status                OrderDomainStatus @default(pending_provision)
+  addedAt               DateTime? @map("added_at")
+  removedAt             DateTime? @map("removed_at")
+  createdAt             DateTime @default(now()) @map("created_at")
+
+  order                 Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  adminAccount          AdminAccount? @relation(fields: [adminAccountId], references: [id])
+  users                 OrderUser[]
+
+  @@unique([orderId, domain])
+  @@index([domain])
+  @@index([adminAccountId])
+  @@index([status])
+  @@index([verificationStatus])
+  @@map("order_domains")
+}
+
+enum DomainVerifyStatus {
+  unverified         // initial state
+  pending_dns        // token generated, waiting for client DNS
+  verifying
+  verified
+  failed
+}
+
+enum OrderDomainStatus {
+  pending_provision
+  provisioning
+  active
+  failed
+  cancelled
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Order Users — each individual user account created
+// ─────────────────────────────────────────────────────────────────────────────
+model OrderUser {
+  id                String   @id @default(uuid())
+  orderId           String   @map("order_id")
+  orderDomainId     String   @map("order_domain_id")
+  adminAccountId    String?  @map("admin_account_id")
+  emailPrefix         String   @map("email_prefix")
+  email               String
+  fullName            String   @map("full_name")
+  givenName           String?  @map("given_name")
+  familyName          String?  @map("family_name")
+  googleUserId        String?  @map("google_user_id")
+  tempPassword        String?  @map("temp_password")
+  passwordIsPermanent Boolean  @default(false) @map("password_is_permanent")
+  status            OrderUserStatus @default(pending)
+  provisionedAt     DateTime? @map("provisioned_at")
+  deletedAt         DateTime? @map("deleted_at")
+  errorMessage      String?  @map("error_message")
+  createdAt         DateTime @default(now()) @map("created_at")
+  updatedAt         DateTime @updatedAt @map("updated_at")
+
+  order             Order        @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  orderDomain       OrderDomain  @relation(fields: [orderDomainId], references: [id], onDelete: Cascade)
+  adminAccount      AdminAccount? @relation(fields: [adminAccountId], references: [id])
+
+  // Note: a partial unique index `order_users_email_unique_active` is added
+  // manually via prisma/sql/order_user_email_partial_unique.sql so that
+  // deleted users don't block reuse of the same email in a fresh order.
+  @@index([email])
+  @@index([orderId])
+  @@index([orderDomainId])
+  @@index([status])
+  @@map("order_users")
+}
+
+enum OrderUserStatus {
+  pending
+  active
+  failed
+  deleted
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Client Domains — domain-to-admin mapping (deprovisioning entry point)
+// ─────────────────────────────────────────────────────────────────────────────
+model ClientDomain {
+  id                String   @id @default(uuid())
+  clientId          String   @map("client_id")
+  adminAccountId    String   @map("admin_account_id")
+  domain            String   @unique
+  isPrimary         Boolean  @default(false) @map("is_primary")
+  googleDomainId    String?  @map("google_domain_id")
+  verified          Boolean  @default(false)
+  addedAt           DateTime @default(now()) @map("added_at")
+  removedAt         DateTime? @map("removed_at")
+
+  client            Client       @relation(fields: [clientId], references: [id], onDelete: Cascade)
+  adminAccount      AdminAccount @relation(fields: [adminAccountId], references: [id])
+
+  @@index([domain])
+  @@index([clientId])
+  @@map("client_domains")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Subscriptions — both for our admin accounts (yearly) and for client subs
+// ─────────────────────────────────────────────────────────────────────────────
+model Subscription {
+  id                    String   @id @default(uuid())
+  entityType            EntityType @map("entity_type")
+  entityId              String   @map("entity_id")
+  subscriptionType      String   @map("subscription_type")
+  skuId                 String?  @map("sku_id")
+  seatsPurchased        Int      @map("seats_purchased")
+  billingCycle          BillingCycle @default(yearly) @map("billing_cycle")
+  startDate             DateTime @map("start_date") @db.Date
+  endDate               DateTime @map("end_date") @db.Date
+  renewalDate           DateTime @map("renewal_date") @db.Date
+  costPerSeat           Decimal? @map("cost_per_seat") @db.Decimal(10, 4)
+  currency              String   @default("USD") @db.Char(3)
+  status                SubscriptionStatus @default(active)
+  googleSubscriptionId  String?  @map("google_subscription_id")
+  autoRenew             Boolean  @default(true) @map("auto_renew")
+  notes                 String?
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@index([entityType, entityId])
+  @@index([renewalDate])
+  @@index([status])
+  @@map("subscriptions")
+}
+
+enum EntityType {
+  admin_account
+  client
+}
+
+enum BillingCycle {
+  monthly
+  yearly
+}
+
+enum SubscriptionStatus {
+  active
+  expired
+  cancelled
+  pending_renewal
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Provisioning Jobs — every async Google API operation tracked here
+// ─────────────────────────────────────────────────────────────────────────────
+model ProvisioningJob {
+  id                String   @id @default(uuid())
+  jobType           JobType  @map("job_type")
+  status            JobStatus @default(pending)
+  clientId          String?  @map("client_id")
+  sourceAdminId     String?  @map("source_admin_id")
+  targetAdminId     String?  @map("target_admin_id")
+  initiatedBy       String?  @map("initiated_by")
+  payload           Json?
+  result            Json?
+  errorMessage      String?  @map("error_message")
+  retryCount        Int      @default(0) @map("retry_count")
+  startedAt         DateTime? @map("started_at")
+  completedAt       DateTime? @map("completed_at")
+  scheduledFor      DateTime? @map("scheduled_for")
+  createdAt         DateTime @default(now()) @map("created_at")
+
+  client            Client? @relation(fields: [clientId], references: [id])
+  initiator         StaffUser? @relation(fields: [initiatedBy], references: [id])
+
+  @@index([status])
+  @@index([clientId])
+  @@index([jobType, status])
+  @@map("provisioning_jobs")
+}
+
+enum JobType {
+  provision
+  deprovision
+  transfer
+  license_sync
+  domain_add
+  domain_remove
+}
+
+enum JobStatus {
+  pending
+  scheduled
+  running
+  completed
+  failed
+  rolled_back
+  cancelled
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Audit Logs — append-only event log
+// ─────────────────────────────────────────────────────────────────────────────
+model AuditLog {
+  id              String   @id @default(uuid())
+  eventType       String   @map("event_type")
+  actorType       ActorType @map("actor_type")
+  actorId         String?  @map("actor_id")
+  actorEmail      String?  @map("actor_email")
+  targetType      String?  @map("target_type")
+  targetId        String?  @map("target_id")
+  targetLabel     String?  @map("target_label")
+  adminAccountId  String?  @map("admin_account_id")
+  ipAddress       String?  @map("ip_address")
+  userAgent       String?  @map("user_agent")
+  payload         Json?
+  severity        Severity @default(info)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@index([actorId])
+  @@index([targetType, targetId])
+  @@index([eventType])
+  @@index([createdAt(sort: Desc)])
+  @@index([adminAccountId])
+  @@map("audit_logs")
+}
+
+enum ActorType {
+  staff
+  system
+  api
+}
+
+enum Severity {
+  info
+  warning
+  error
+  critical
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Staff Users — internal users who log into the dashboard
+// ─────────────────────────────────────────────────────────────────────────────
+model StaffUser {
+  id            String   @id @default(uuid())
+  email         String   @unique
+  fullName      String?  @map("full_name")
+  role          StaffRole @default(read_only)
+  isActive      Boolean  @default(true) @map("is_active")
+  lastLoginAt   DateTime? @map("last_login_at")
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @updatedAt @map("updated_at")
+
+  initiatedJobs ProvisioningJob[]
+
+  @@map("staff_users")
+}
+
+enum StaffRole {
+  super_admin
+  admin
+  support
+  read_only
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Notification Rules and Log
+// ─────────────────────────────────────────────────────────────────────────────
+model NotificationRule {
+  id              String   @id @default(uuid())
+  ruleType        NotificationRuleType @map("rule_type")
+  thresholdValue  Int?     @map("threshold_value")
+  daysBefore      Int?     @map("days_before")
+  channels        Json
+  recipients      Json
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  log             NotificationLog[]
+
+  @@map("notification_rules")
+}
+
+enum NotificationRuleType {
+  low_license_threshold
+  renewal_reminder
+  job_failure
+}
+
+model NotificationLog {
+  id            String   @id @default(uuid())
+  ruleId        String?  @map("rule_id")
+  entityType    String?  @map("entity_type")
+  entityId      String?  @map("entity_id")
+  channel       String
+  recipient     String
+  subject       String?
+  body          String?
+  status        NotificationStatus @default(sent)
+  sentAt        DateTime @default(now()) @map("sent_at")
+
+  rule          NotificationRule? @relation(fields: [ruleId], references: [id])
+
+  @@index([entityType, entityId])
+  @@index([sentAt(sort: Desc)])
+  @@map("notification_log")
+}
+
+enum NotificationStatus {
+  sent
+  failed
+  suppressed
+}

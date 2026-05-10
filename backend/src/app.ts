@@ -1,0 +1,105 @@
+import express, { type ErrorRequestHandler } from "express";
+import cors from "cors";
+import helmet from "helmet";
+import rateLimit from "express-rate-limit";
+import pinoHttp from "pino-http";
+import { ZodError } from "zod";
+import { config, corsOrigins } from "./lib/config.js";
+import { logger } from "./lib/logger.js";
+import { AppError } from "./lib/errors.js";
+
+import { authRouter } from "./modules/auth/auth.routes.js";
+import { adminRouter } from "./modules/admins/admin.routes.js";
+import { licenseRouter } from "./modules/licenses/license.routes.js";
+import { clientRouter } from "./modules/clients/client.routes.js";
+import { provisioningRouter } from "./modules/provisioning/provisioning.routes.js";
+import { transferRouter } from "./modules/transfer/transfer.routes.js";
+import { subscriptionRouter } from "./modules/subscriptions/subscription.routes.js";
+import { notificationRouter } from "./modules/notifications/notification.routes.js";
+import { auditRouter } from "./modules/audit/audit.routes.js";
+import { orderRouter } from "./modules/orders/order.routes.js";
+import { domainsRouter } from "./modules/domains/domains.routes.js";
+
+export function createApp() {
+  const app = express();
+
+  app.set("trust proxy", 1);
+  app.use(helmet());
+  app.use(
+    cors({
+      origin: corsOrigins,
+      credentials: true,
+    }),
+  );
+  app.use(express.json({ limit: "1mb" }));
+  app.use(pinoHttp({ logger }));
+
+  // Global rate limiter
+  app.use(
+    rateLimit({
+      windowMs: 60 * 1000,
+      max: 200,
+      standardHeaders: true,
+      legacyHeaders: false,
+    }),
+  );
+
+  // Stricter rate limit for write operations
+  const writeLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+  });
+
+  app.get("/healthz", (_req, res) => {
+    res.json({ status: "ok", env: config.NODE_ENV });
+  });
+
+  app.use("/auth", authRouter);
+  app.use("/api/admins", adminRouter);
+  app.use("/api/licenses", licenseRouter);
+  app.use("/api/clients", clientRouter);
+  app.use("/api/orders", writeLimiter, orderRouter);
+  app.use("/api/domains", domainsRouter);
+  app.use("/api/provisioning", writeLimiter, provisioningRouter);
+  app.use("/api/transfer", writeLimiter, transferRouter);
+  app.use("/api/subscriptions", subscriptionRouter);
+  app.use("/api/notifications", notificationRouter);
+  app.use("/api/audit", auditRouter);
+
+  app.use((_req, res) => {
+    res.status(404).json({ error: "not found" });
+  });
+
+  const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
+    if (err instanceof ZodError) {
+      res.status(400).json({
+        error: "VALIDATION_ERROR",
+        details: err.flatten(),
+      });
+      return;
+    }
+    if (err instanceof AppError) {
+      res.status(err.statusCode).json({
+        error: err.code,
+        message: err.message,
+        details: err.details,
+      });
+      return;
+    }
+    logger.error({ err, url: req.url, body: req.body }, "unhandled error");
+    const errAny = err as { message?: string; code?: string; meta?: unknown };
+    if (config.NODE_ENV === "development") {
+      res.status(500).json({
+        error: "INTERNAL_ERROR",
+        message: errAny.message ?? "internal server error",
+        prismaCode: errAny.code,
+        meta: errAny.meta,
+      });
+      return;
+    }
+    res.status(500).json({ error: "INTERNAL_ERROR", message: "internal server error" });
+  };
+  app.use(errorHandler);
+
+  return app;
+}

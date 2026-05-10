@@ -1,0 +1,385 @@
+import type { Request, Response } from "express";
+import { z } from "zod";
+import { parse as parseCsv } from "csv-parse/sync";
+import {
+  createAdmin,
+  decommissionAdmin,
+  getAdmin,
+  getAdminUsage,
+  hardDeleteAdmin,
+  listAdmins,
+  updateAdmin,
+} from "./admin.service.js";
+import { writeAudit } from "../audit/audit.service.js";
+import { callGoogleApi } from "../../lib/googleApiClient.js";
+import { syncAdminLicense } from "../licenses/license.service.js";
+import { logger } from "../../lib/logger.js";
+import { prisma } from "../../lib/database.js";
+
+const createSchema = z.object({
+  displayName: z.string().min(1),
+  primaryEmail: z.string().email(),
+  domain: z.string().min(1),
+  impersonationEmail: z.string().email(),
+  customerId: z.string().optional(),
+  totalLicenses: z.number().int().min(0).optional(),
+  skuId: z.string().optional(),
+  productId: z.string().optional(),
+  notes: z.string().optional(),
+});
+
+const updateSchema = z.object({
+  displayName: z.string().min(1).optional(),
+  status: z.enum(["active", "suspended", "decommissioned"]).optional(),
+  totalLicenses: z.number().int().min(0).optional(),
+  notes: z.string().optional(),
+  customerId: z.string().optional(),
+  impersonationEmail: z.string().email().optional(),
+  skuId: z.string().optional(),
+  productId: z.string().optional(),
+});
+
+const listSchema = z.object({
+  status: z.enum(["active", "suspended", "decommissioned"]).optional(),
+  search: z.string().optional(),
+  limit: z.coerce.number().int().min(1).max(1000).optional(),
+  offset: z.coerce.number().int().min(0).optional(),
+  orderBy: z.enum(["free_licenses_asc", "free_licenses_desc", "name"]).optional(),
+});
+
+export async function createAdminController(req: Request, res: Response): Promise<void> {
+  const data = createSchema.parse(req.body);
+  const admin = await createAdmin(data);
+  await writeAudit({
+    eventType: "admin_account.created",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "admin_account",
+    targetId: admin.id,
+    targetLabel: admin.domain,
+    adminAccountId: admin.id,
+    payload: data,
+    ip: req.ip,
+  });
+  res.status(201).json(admin);
+}
+
+export async function updateAdminController(req: Request, res: Response): Promise<void> {
+  const data = updateSchema.parse(req.body);
+  const admin = await updateAdmin(req.params.id!, data);
+  await writeAudit({
+    eventType: "admin_account.updated",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "admin_account",
+    targetId: admin.id,
+    targetLabel: admin.domain,
+    adminAccountId: admin.id,
+    payload: data,
+    ip: req.ip,
+  });
+  res.json(admin);
+}
+
+export async function getAdminController(req: Request, res: Response): Promise<void> {
+  const admin = await getAdmin(req.params.id!);
+  res.json(admin);
+}
+
+export async function listAdminsController(req: Request, res: Response): Promise<void> {
+  const q = listSchema.parse(req.query);
+  const result = await listAdmins(q);
+  res.json(result);
+}
+
+const verifySchema = z.object({
+  impersonationEmail: z.string().email(),
+});
+
+/**
+ * Test if DWD is properly granted in this admin's workspace.
+ * Tries to fetch the customer info — fails if DWD not set up correctly.
+ */
+export async function verifyAdminController(req: Request, res: Response): Promise<void> {
+  const { impersonationEmail } = verifySchema.parse(req.body);
+  try {
+    const customer = await callGoogleApi(impersonationEmail, async ({ directory }) => {
+      return directory.customers.get({ customerKey: "my_customer" });
+    });
+    res.json({
+      ok: true,
+      customerId: customer.data.id,
+      customerDomain: customer.data.customerDomain,
+    });
+  } catch (err: unknown) {
+    const e = err as { message?: string; code?: number; status?: number };
+    logger.warn({ err, impersonationEmail }, "DWD verification failed");
+    res.status(400).json({
+      ok: false,
+      error: e.message ?? "Verification failed",
+      hint: "Check that DWD is granted with all required scopes in this workspace's admin console.",
+    });
+  }
+}
+
+export async function verifyAndSyncController(req: Request, res: Response): Promise<void> {
+  try {
+    const result = await syncAdminLicense(req.params.id!);
+    res.json({ ok: true, ...result });
+  } catch (err: unknown) {
+    const e = err as { message?: string };
+    res.status(400).json({ ok: false, error: e.message ?? "Sync failed" });
+  }
+}
+
+const detectSchema = z.object({ domain: z.string().min(3) });
+
+/**
+ * Scan all active admin pools to find whether the given domain is already
+ * registered in one of them. Returns the matching pool if found.
+ *
+ * Useful when staff is creating an order: if a domain is already in pool X,
+ * the order should target pool X instead of trying to add it again somewhere.
+ */
+export async function detectDomainController(req: Request, res: Response): Promise<void> {
+  const { domain } = detectSchema.parse(req.body);
+  const lower = domain.toLowerCase();
+
+  const admins = await prisma.adminAccount.findMany({
+    where: { status: "active" },
+    select: { id: true, displayName: true, domain: true, impersonationEmail: true, customerId: true },
+  });
+
+  // Try domains.get on each pool with limited concurrency
+  const concurrency = 8;
+  const matches: Array<{ adminId: string; displayName: string; verified: boolean }> = [];
+  const errors: Array<{ adminId: string; displayName: string; error: string }> = [];
+
+  let cursor = 0;
+  async function worker() {
+    while (cursor < admins.length) {
+      const i = cursor++;
+      const a = admins[i]!;
+      try {
+        const result = await callGoogleApi(a.impersonationEmail, async ({ directory }) => {
+          return directory.domains.get({
+            customer: a.customerId ?? "my_customer",
+            domainName: lower,
+          });
+        });
+        matches.push({
+          adminId: a.id,
+          displayName: a.displayName,
+          verified: result.data.verified === true,
+        });
+      } catch (err) {
+        const e = err as { code?: number; status?: number; message?: string };
+        const status = e.code ?? e.status;
+        if (status !== 404) {
+          errors.push({
+            adminId: a.id,
+            displayName: a.displayName,
+            error: e.message ?? `status ${status}`,
+          });
+        }
+      }
+    }
+  }
+
+  await Promise.all(
+    Array.from({ length: Math.min(concurrency, admins.length) }, () => worker()),
+  );
+
+  res.json({ domain: lower, matches, scannedPools: admins.length, errors });
+}
+
+const usageSchema = z.object({
+  adminIds: z.array(z.string().uuid()).min(1).max(100),
+});
+
+export async function getUsageController(req: Request, res: Response): Promise<void> {
+  // Single admin via path param
+  const id = req.params.id;
+  if (id) {
+    const result = await getAdminUsage([id]);
+    res.json(result[0] ?? null);
+    return;
+  }
+  // Multi-admin via body
+  const { adminIds } = usageSchema.parse(req.body);
+  const result = await getAdminUsage(adminIds);
+  res.json(result);
+}
+
+export async function hardDeleteAdminController(req: Request, res: Response): Promise<void> {
+  const result = await hardDeleteAdmin(req.params.id!);
+  await writeAudit({
+    eventType: result.ok ? "admin_account.hard_deleted" : "admin_account.hard_delete_refused",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "admin_account",
+    targetId: req.params.id!,
+    payload: result,
+    severity: result.ok ? "warning" : "info",
+  });
+  if (!result.ok) {
+    res.status(409).json(result);
+    return;
+  }
+  res.json(result);
+}
+
+const decommissionSchema = z.object({ force: z.boolean().optional() });
+
+export async function decommissionAdminController(req: Request, res: Response): Promise<void> {
+  const { force } = decommissionSchema.parse(req.body ?? {});
+  const result = await decommissionAdmin(req.params.id!, force ?? false);
+  await writeAudit({
+    eventType: "admin_account.decommissioned",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "admin_account",
+    targetId: req.params.id!,
+    payload: { force, ...result },
+    severity: result.activeOrderDomains > 0 ? "warning" : "info",
+  });
+  if (!result.ok) {
+    res.status(409).json(result);
+    return;
+  }
+  res.json(result);
+}
+
+interface BulkRow {
+  displayName: string;
+  primaryEmail: string;
+  domain: string;
+  impersonationEmail: string;
+  customerId?: string;
+  totalLicenses?: string;
+  skuId?: string;
+  productId?: string;
+  notes?: string;
+}
+
+const bulkImportSchema = z.object({
+  csv: z.string().min(10),
+  verify: z.boolean().optional(),
+  autoSync: z.boolean().optional(),
+});
+
+/**
+ * Bulk-create admin pools from CSV text.
+ * Required columns: displayName, primaryEmail, domain, impersonationEmail
+ * Optional: customerId, totalLicenses, skuId, productId, notes
+ */
+export async function bulkImportController(req: Request, res: Response): Promise<void> {
+  const { csv, verify, autoSync } = bulkImportSchema.parse(req.body);
+
+  let rows: BulkRow[];
+  try {
+    rows = parseCsv(csv, {
+      columns: true,
+      skip_empty_lines: true,
+      trim: true,
+    }) as BulkRow[];
+  } catch (err) {
+    const e = err as { message?: string };
+    res.status(400).json({ error: "csv_parse_error", message: e.message ?? "could not parse CSV" });
+    return;
+  }
+
+  const results: {
+    total: number;
+    created: number;
+    skipped: number;
+    failed: number;
+    items: Array<{ row: number; domain: string; status: "created" | "skipped" | "failed"; message?: string; adminId?: string }>;
+  } = { total: rows.length, created: 0, skipped: 0, failed: 0, items: [] };
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!;
+    const lineNum = i + 2; // +2 because row 1 is header
+    try {
+      if (!row.displayName || !row.primaryEmail || !row.domain || !row.impersonationEmail) {
+        throw new Error("missing required field (displayName/primaryEmail/domain/impersonationEmail)");
+      }
+
+      const existing = await prisma.adminAccount.findFirst({
+        where: {
+          OR: [
+            { primaryEmail: row.primaryEmail.toLowerCase() },
+            { domain: row.domain.toLowerCase() },
+          ],
+        },
+        select: { id: true },
+      });
+      if (existing) {
+        results.skipped++;
+        results.items.push({ row: lineNum, domain: row.domain, status: "skipped", message: "already exists" });
+        continue;
+      }
+
+      // Optional verify DWD before saving
+      if (verify) {
+        try {
+          await callGoogleApi(row.impersonationEmail.toLowerCase(), async ({ directory }) => {
+            await directory.customers.get({ customerKey: "my_customer" });
+          });
+        } catch (err) {
+          throw new Error(`DWD verify failed: ${(err as Error).message}`);
+        }
+      }
+
+      const admin = await createAdmin({
+        displayName: row.displayName,
+        primaryEmail: row.primaryEmail,
+        domain: row.domain,
+        impersonationEmail: row.impersonationEmail,
+        customerId: row.customerId || undefined,
+        totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
+        skuId: row.skuId || undefined,
+        productId: row.productId || undefined,
+        notes: row.notes || undefined,
+      });
+
+      // Optional initial sync (best-effort)
+      if (autoSync) {
+        await syncAdminLicense(admin.id).catch(() => null);
+      }
+
+      results.created++;
+      results.items.push({
+        row: lineNum,
+        domain: row.domain,
+        status: "created",
+        adminId: admin.id,
+      });
+    } catch (err) {
+      const e = err as { message?: string };
+      results.failed++;
+      results.items.push({
+        row: lineNum,
+        domain: row.domain ?? "(no domain)",
+        status: "failed",
+        message: e.message ?? "unknown error",
+      });
+      logger.warn({ row: lineNum, domain: row.domain, err }, "bulk import row failed");
+    }
+  }
+
+  await writeAudit({
+    eventType: "admin_account.bulk_imported",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    payload: { ...results, items: undefined },
+    severity: results.failed > 0 ? "warning" : "info",
+  });
+
+  res.json(results);
+}
