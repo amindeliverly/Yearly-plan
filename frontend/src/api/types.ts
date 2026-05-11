@@ -65,6 +65,17 @@ export interface Client {
     primaryEmail: string;
     domain: string;
   } | null;
+  summary?: ClientRowSummary;
+}
+
+export interface ClientRowSummary {
+  activeOrders: number;
+  activeAccounts: number;
+  mrr: number;
+  currency: string | null;
+  pendingPayment: number;
+  failedPayment: number;
+  suspended: number;
 }
 
 export interface ProvisioningJob {

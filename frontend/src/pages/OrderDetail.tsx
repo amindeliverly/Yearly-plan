@@ -184,7 +184,22 @@ export default function OrderDetail() {
 
       <DnsRecordsBlock domains={o.domains} orderNumber={o.orderNumber} />
 
-      <h2 className="text-h3 font-h3 text-text-primary">Domains & Users</h2>
+      <div className="flex items-center justify-between">
+        <h2 className="text-h3 font-h3 text-text-primary">Domains & Users</h2>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => downloadOrderUsersCsv(o)}
+          disabled={
+            !o.domains.some((d) =>
+              d.users.some((u) => u.status !== "deleted"),
+            )
+          }
+        >
+          <span className="material-symbols-outlined text-[18px]">download</span>
+          Download users CSV
+        </button>
+      </div>
       <div className="flex flex-col gap-md">
         {o.domains.map((d) => (
           <div key={d.id} className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
@@ -391,6 +406,57 @@ export default function OrderDetail() {
       />
     </div>
   );
+}
+
+function csvEscape(v: unknown): string {
+  if (v === null || v === undefined) return "";
+  const s = String(v);
+  if (/[",\n]/.test(s)) return `"${s.replace(/"/g, '""')}"`;
+  return s;
+}
+
+interface DownloadableOrder {
+  orderNumber: string;
+  domains: Array<{
+    domain: string;
+    users: Array<{
+      email: string;
+      fullName: string;
+      status: OrderUserStatus;
+      tempPassword: string | null;
+      provisionedAt: string | null;
+    }>;
+  }>;
+}
+
+function downloadOrderUsersCsv(o: DownloadableOrder) {
+  const header = "domain,email,full_name,password,status,provisioned_at";
+  const rows = o.domains
+    .flatMap((d) =>
+      d.users
+        .filter((u) => u.status !== "deleted")
+        .map((u) =>
+          [
+            d.domain,
+            u.email,
+            u.fullName,
+            u.tempPassword ?? "",
+            u.status,
+            u.provisionedAt ?? "",
+          ]
+            .map(csvEscape)
+            .join(","),
+        ),
+    )
+    .join("\n");
+
+  const blob = new Blob([header + "\n" + rows + "\n"], { type: "text/csv" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${o.orderNumber}-users.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
 }
 
 function Row({ k, children }: { k: string; children: React.ReactNode }) {

@@ -10,6 +10,90 @@ export interface ListClientsQuery {
   offset?: number;
 }
 
+export interface ClientListItemSummary {
+  activeOrders: number;
+  activeAccounts: number;
+  mrr: number;
+  currency: string | null;
+  pendingPayment: number;
+  failedPayment: number;
+  suspended: number;
+}
+
+/**
+ * Bulk-fetch per-client billing summaries for a set of clients. Returns a map
+ * keyed by clientId. Used by the Clients list page to render the alert badges
+ * + MRR/active counts inline without N round-trips.
+ */
+export async function bulkClientSummaries(
+  clientIds: string[],
+): Promise<Map<string, ClientListItemSummary>> {
+  const summaries = new Map<string, ClientListItemSummary>();
+  if (clientIds.length === 0) return summaries;
+
+  const orders = await prisma.order.findMany({
+    where: { clientId: { in: clientIds } },
+    include: {
+      stripePayment: { select: { status: true } },
+      _count: { select: { users: { where: { status: { not: "deleted" } } } } },
+    },
+  });
+
+  for (const id of clientIds) {
+    summaries.set(id, {
+      activeOrders: 0,
+      activeAccounts: 0,
+      mrr: 0,
+      currency: null,
+      pendingPayment: 0,
+      failedPayment: 0,
+      suspended: 0,
+    });
+  }
+
+  for (const o of orders) {
+    const s = summaries.get(o.clientId);
+    if (!s) continue;
+
+    const isActive = o.status === "active" || o.status === "partially_active";
+    if (isActive) {
+      s.activeOrders++;
+      s.activeAccounts += o._count.users;
+      if (o.costPerSeat) {
+        const perSeatTotal = Number(o.costPerSeat) * o.totalSeats;
+        s.mrr += o.billingCycle === "yearly" ? perSeatTotal / 12 : perSeatTotal;
+      }
+      if (!s.currency) s.currency = o.currency;
+    }
+
+    const isStripePending =
+      o.paymentMethod === "stripe" && o.stripePayment?.status === "pending";
+    const isManualUnpaid = o.paymentMethod === "manual" && !o.manuallyPaid;
+    if (isActive && (isStripePending || isManualUnpaid)) {
+      s.pendingPayment++;
+    }
+
+    if (
+      o.paymentMethod === "stripe" &&
+      o.stripePayment &&
+      (o.stripePayment.status === "past_due" || o.stripePayment.status === "failed")
+    ) {
+      s.failedPayment++;
+    }
+
+    if (o.status === "suspended" || o.status === "pending_delete") {
+      s.suspended++;
+    }
+  }
+
+  // Round MRR to 2 decimals
+  for (const s of summaries.values()) {
+    s.mrr = Math.round(s.mrr * 100) / 100;
+  }
+
+  return summaries;
+}
+
 export async function listClients(q: ListClientsQuery = {}) {
   const limit = Math.min(q.limit ?? 50, 500);
   const offset = q.offset ?? 0;
@@ -27,7 +111,7 @@ export async function listClients(q: ListClientsQuery = {}) {
     }),
   };
 
-  const [items, total] = await Promise.all([
+  const [rows, total] = await Promise.all([
     prisma.client.findMany({
       where,
       include: {
@@ -41,6 +125,21 @@ export async function listClients(q: ListClientsQuery = {}) {
     }),
     prisma.client.count({ where }),
   ]);
+
+  const summaries = await bulkClientSummaries(rows.map((c) => c.id));
+  const items = rows.map((c) => ({
+    ...c,
+    summary:
+      summaries.get(c.id) ?? {
+        activeOrders: 0,
+        activeAccounts: 0,
+        mrr: 0,
+        currency: null,
+        pendingPayment: 0,
+        failedPayment: 0,
+        suspended: 0,
+      },
+  }));
 
   return { items, total, limit, offset };
 }

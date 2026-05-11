@@ -71,46 +71,90 @@ export default function ClientList() {
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Client</th>
-                <th className="px-md py-sm font-medium">Email</th>
                 <th className="px-md py-sm font-medium">Domain</th>
-                <th className="px-md py-sm font-medium">Admin Pool</th>
+                <th className="px-md py-sm font-medium text-right">Active Orders</th>
+                <th className="px-md py-sm font-medium text-right">Accounts</th>
+                <th className="px-md py-sm font-medium text-right">MRR</th>
+                <th className="px-md py-sm font-medium">Alerts</th>
                 <th className="px-md py-sm font-medium">Status</th>
-                <th className="px-md py-sm font-medium">Provisioned</th>
               </tr>
             </thead>
             <tbody className="text-body text-text-primary divide-y divide-border-base">
-              {list.data?.items.map((c) => (
-                <tr key={c.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm">
-                    <Link
-                      to={`/clients/${c.id}`}
-                      className="font-medium text-brand-primary hover:text-brand-primary-hover hover:underline"
-                    >
-                      {c.fullName}
-                    </Link>
-                    {c.companyName && (
-                      <div className="text-caption text-text-muted">{c.companyName}</div>
-                    )}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
-                    {c.email}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
-                    {c.primaryDomain}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
-                    {c.assignedAdmin?.displayName ?? "—"}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${statusBadge(c.status)}`}>
-                      {c.status}
-                    </span>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
-                    {c.provisionedAt ? new Date(c.provisionedAt).toLocaleDateString() : "—"}
-                  </td>
-                </tr>
-              ))}
+              {list.data?.items.map((c) => {
+                const s = c.summary;
+                return (
+                  <tr key={c.id} className="hover:bg-bg-app transition-colors">
+                    <td className="px-md py-sm">
+                      <Link
+                        to={`/clients/${c.id}`}
+                        className="font-medium text-brand-primary hover:text-brand-primary-hover hover:underline"
+                      >
+                        {c.fullName}
+                      </Link>
+                      <div className="text-caption text-text-muted font-mono">{c.email}</div>
+                      {c.companyName && (
+                        <div className="text-caption text-text-muted">{c.companyName}</div>
+                      )}
+                    </td>
+                    <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
+                      {c.primaryDomain}
+                    </td>
+                    <td className="px-md py-sm whitespace-nowrap text-right">
+                      <span className="font-medium">{s?.activeOrders ?? 0}</span>
+                    </td>
+                    <td className="px-md py-sm whitespace-nowrap text-right">
+                      <span className="font-medium">{s?.activeAccounts ?? 0}</span>
+                    </td>
+                    <td className="px-md py-sm whitespace-nowrap text-right font-mono text-[13px]">
+                      {s && s.mrr > 0 ? `${s.currency ?? "USD"} ${s.mrr.toFixed(2)}` : "—"}
+                    </td>
+                    <td className="px-md py-sm whitespace-nowrap">
+                      <div className="flex items-center gap-1">
+                        {s && s.pendingPayment > 0 && (
+                          <span
+                            title={`${s.pendingPayment} pending payment`}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] border bg-warning-bg text-status-warning-text border-warning/20"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">schedule</span>
+                            {s.pendingPayment}
+                          </span>
+                        )}
+                        {s && s.failedPayment > 0 && (
+                          <span
+                            title={`${s.failedPayment} failed payment`}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] border bg-danger-bg text-status-failed-text border-danger/20"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">credit_card_off</span>
+                            {s.failedPayment}
+                          </span>
+                        )}
+                        {s && s.suspended > 0 && (
+                          <span
+                            title={`${s.suspended} suspended`}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] border bg-danger-bg text-status-failed-text border-danger/20"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">block</span>
+                            {s.suspended}
+                          </span>
+                        )}
+                        {(!s ||
+                          (s.pendingPayment === 0 &&
+                            s.failedPayment === 0 &&
+                            s.suspended === 0)) && (
+                          <span className="text-text-muted text-caption">—</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-md py-sm whitespace-nowrap">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${statusBadge(c.status)}`}
+                      >
+                        {c.status}
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
