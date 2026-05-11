@@ -104,17 +104,57 @@ export async function createOrder(input: CreateOrderInput) {
     }
   }
 
-  // Validate domains: not already in another active order
+  // Validate domains. Reuse is allowed ONLY if the existing active order for
+  // that domain belongs to the same client — in that case we pin the new
+  // order's domain to the same admin pool. Different-client reuse stays
+  // blocked (a Google domain can only live in one workspace).
+  //
+  // For same-client reuse we also carry forward verification status + Google
+  // domain id so the new order doesn't make the client re-do DNS for a
+  // domain they already control.
+  const reusedDomainInfo = new Map<
+    string,
+    {
+      verificationStatus: "unverified" | "pending_dns" | "verifying" | "verified" | "failed";
+      verifiedAt: Date | null;
+      googleDomainId: string | null;
+    }
+  >();
+
   for (const d of input.domains) {
+    const lowerDomain = d.domain.toLowerCase();
     const existing = await prisma.orderDomain.findFirst({
       where: {
-        domain: d.domain.toLowerCase(),
+        domain: lowerDomain,
         removedAt: null,
         status: { not: "cancelled" },
       },
+      include: {
+        order: { select: { clientId: true, orderNumber: true } },
+      },
     });
     if (existing) {
-      throw new ConflictError(`Domain ${d.domain} is already in another active order`);
+      if (existing.order.clientId !== clientId) {
+        throw new ConflictError(
+          `Domain ${d.domain} is already in use by another client (order ${existing.order.orderNumber}). Domains cannot be shared across clients.`,
+        );
+      }
+      // Same client — auto-pin to the existing admin pool so Google stays
+      // consistent (a workspace owns the domain). Reject if staff manually
+      // picked a different pool.
+      if (existing.adminAccountId) {
+        if (d.adminAccountId && d.adminAccountId !== existing.adminAccountId) {
+          throw new ConflictError(
+            `Domain ${d.domain} is already on a different admin pool (from order ${existing.order.orderNumber}). New users for this domain must use the same admin pool.`,
+          );
+        }
+        d.adminAccountId = existing.adminAccountId;
+      }
+      reusedDomainInfo.set(lowerDomain, {
+        verificationStatus: existing.verificationStatus,
+        verifiedAt: existing.verifiedAt,
+        googleDomainId: existing.googleDomainId,
+      });
     }
     if (d.users.length === 0) {
       throw new Error(`Domain ${d.domain} must have at least 1 user`);
@@ -230,6 +270,7 @@ export async function createOrder(input: CreateOrderInput) {
     for (const d of input.domains) {
       const domainLower = d.domain.toLowerCase();
       const adminId = adminAssignments.get(domainLower)!;
+      const reused = reusedDomainInfo.get(domainLower);
       const od = await tx.orderDomain.create({
         data: {
           orderId: o.id,
@@ -237,7 +278,10 @@ export async function createOrder(input: CreateOrderInput) {
           adminAccountId: adminId,
           seatsRequested: d.users.length,
           status: "pending_provision",
-          verificationStatus: "unverified",
+          // Carry verification forward when same client reuses a domain
+          verificationStatus: reused?.verificationStatus ?? "unverified",
+          verifiedAt: reused?.verifiedAt ?? null,
+          googleDomainId: reused?.googleDomainId ?? null,
         },
       });
       for (const u of d.users) {
