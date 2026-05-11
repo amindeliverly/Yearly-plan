@@ -39,129 +39,154 @@ export default function BulkImportAdmins() {
   };
 
   const result = importMutation.data;
-  const errorMsg =
-    importMutation.error
-      ? (importMutation.error as { response?: { data?: { message?: string } }; message: string })
-          .response?.data?.message ??
-        (importMutation.error as { message?: string }).message
-      : null;
+  const errorMsg = importMutation.error
+    ? (importMutation.error as { response?: { data?: { message?: string } }; message: string })
+        .response?.data?.message ??
+      (importMutation.error as { message?: string }).message
+    : null;
 
   return (
-    <div className="max-w-4xl">
-      <Link to="/admin-pools" className="text-blue-600 text-sm hover:underline">
-        ← Back to admin pools
+    <div className="flex flex-col gap-lg max-w-4xl">
+      <Link
+        to="/admin-pools"
+        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
+      >
+        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+        Back to admin pools
       </Link>
-      <h1 className="text-2xl font-semibold mt-2 mb-2">Bulk Import Admin Pools</h1>
-      <p className="text-sm text-slate-600 mb-6">
-        Upload or paste a CSV with one admin pool per row. Existing pools (matched by primary
-        email or domain) will be skipped automatically.
-      </p>
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Bulk Import Admin Pools
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Upload or paste a CSV with one admin pool per row. Existing pools (matched by primary
+          email or domain) will be skipped automatically.
+        </p>
+      </div>
 
-      <div className="card mb-6">
-        <h2 className="text-base font-semibold mb-3">CSV format</h2>
-        <p className="text-xs text-slate-600 mb-2">
-          Required columns: <code>displayName, primaryEmail, domain, impersonationEmail</code>
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+        <h2 className="text-h3 font-h3 text-text-primary mb-sm">CSV format</h2>
+        <p className="text-caption text-text-secondary mb-1">
+          Required columns:{" "}
+          <code className="font-mono text-text-primary">
+            displayName, primaryEmail, domain, impersonationEmail
+          </code>
         </p>
-        <p className="text-xs text-slate-600 mb-3">
-          Optional columns: <code>customerId, totalLicenses, skuId, productId, notes</code>
+        <p className="text-caption text-text-secondary mb-md">
+          Optional columns:{" "}
+          <code className="font-mono text-text-primary">
+            customerId, totalLicenses, skuId, productId, notes
+          </code>
         </p>
-        <button type="button" className="btn-secondary text-xs" onClick={downloadExample}>
-          ⬇ Download example template
+        <button type="button" className="btn-secondary" onClick={downloadExample}>
+          <span className="material-symbols-outlined text-[18px]">download</span>
+          Download example template
         </button>
       </div>
 
-      <div className="card mb-6">
-        <h2 className="text-base font-semibold mb-3">Upload CSV</h2>
-        <div className="flex gap-3 mb-3">
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+        <h2 className="text-h3 font-h3 text-text-primary mb-md">Upload CSV</h2>
+        <div className="flex gap-sm mb-sm">
           <input
             type="file"
             accept=".csv,text/csv"
-            className="block w-full text-sm border border-slate-300 rounded p-2"
+            className="block w-full text-body border border-border-base rounded-lg p-2 file:mr-3 file:py-1 file:px-3 file:rounded file:border-0 file:bg-brand-primary file:text-white file:cursor-pointer hover:file:bg-brand-primary-hover"
             onChange={handleFileUpload}
           />
         </div>
-        <p className="text-xs text-slate-500 mb-2">…or paste CSV content directly:</p>
+        <p className="text-caption text-text-muted mb-1">…or paste CSV content directly:</p>
         <textarea
-          className="input font-mono text-xs"
+          className="input font-mono text-caption"
           rows={10}
           placeholder="displayName,primaryEmail,domain,impersonationEmail,..."
           value={csv}
           onChange={(e) => setCsv(e.target.value)}
         />
-        <div className="grid grid-cols-2 gap-3 mt-3">
-          <label className="flex items-center gap-2 text-sm">
+        <div className="grid grid-cols-2 gap-sm mt-md">
+          <label className="flex items-center gap-2 text-body text-text-primary">
             <input
               type="checkbox"
               checked={verify}
               onChange={(e) => setVerify(e.target.checked)}
+              className="accent-brand-primary"
             />
             Verify DWD before saving each (slower; calls Google for each row)
           </label>
-          <label className="flex items-center gap-2 text-sm">
+          <label className="flex items-center gap-2 text-body text-text-primary">
             <input
               type="checkbox"
               checked={autoSync}
               onChange={(e) => setAutoSync(e.target.checked)}
+              className="accent-brand-primary"
             />
             Auto-sync license count after creation
           </label>
         </div>
 
-        <div className="flex justify-end mt-4">
+        <div className="flex justify-end mt-md">
           <button
             type="button"
             className="btn-primary"
             disabled={!csv.trim() || importMutation.isPending}
             onClick={() => importMutation.mutate()}
           >
+            <span
+              className={`material-symbols-outlined text-[18px] ${importMutation.isPending ? "spinner" : ""}`}
+            >
+              upload
+            </span>
             {importMutation.isPending ? "Importing..." : "Import"}
           </button>
         </div>
 
         {errorMsg && (
-          <div className="bg-red-50 text-red-700 text-sm p-3 rounded mt-4">{errorMsg}</div>
+          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg mt-md">
+            {errorMsg}
+          </div>
         )}
       </div>
 
       {result && (
-        <div className="card">
-          <h2 className="text-base font-semibold mb-3">Results</h2>
-          <div className="grid grid-cols-4 gap-3 mb-4">
+        <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+          <h2 className="text-h3 font-h3 text-text-primary mb-md">Results</h2>
+          <div className="grid grid-cols-4 gap-sm mb-md">
             <Stat label="Total rows" value={result.total} />
-            <Stat label="Created" value={result.created} tone="text-emerald-700" />
-            <Stat label="Skipped" value={result.skipped} tone="text-slate-500" />
-            <Stat label="Failed" value={result.failed} tone="text-red-700" />
+            <Stat label="Created" value={result.created} tone="success" />
+            <Stat label="Skipped" value={result.skipped} tone="muted" />
+            <Stat label="Failed" value={result.failed} tone="danger" />
           </div>
 
-          <div className="overflow-x-auto max-h-96 border border-slate-200 rounded">
-            <table className="w-full text-sm">
-              <thead className="text-left text-slate-500 bg-slate-50 sticky top-0">
+          <div className="overflow-x-auto max-h-96 border border-border-base rounded-lg">
+            <table className="w-full text-left border-collapse">
+              <thead className="bg-bg-muted text-label text-text-secondary sticky top-0">
                 <tr>
-                  <th className="p-2">Row</th>
-                  <th>Domain</th>
-                  <th>Status</th>
-                  <th>Message</th>
+                  <th className="px-md py-sm font-medium">Row</th>
+                  <th className="px-md py-sm font-medium">Domain</th>
+                  <th className="px-md py-sm font-medium">Status</th>
+                  <th className="px-md py-sm font-medium">Message</th>
                 </tr>
               </thead>
-              <tbody>
+              <tbody className="text-body text-text-primary divide-y divide-border-base">
                 {result.items.map((item, i) => (
-                  <tr key={i} className="border-t border-slate-100">
-                    <td className="p-2 font-mono text-xs">{item.row}</td>
-                    <td className="font-mono text-xs">{item.domain}</td>
-                    <td>
+                  <tr key={i}>
+                    <td className="px-md py-sm font-mono text-caption">{item.row}</td>
+                    <td className="px-md py-sm font-mono text-caption">{item.domain}</td>
+                    <td className="px-md py-sm">
                       <span
-                        className={`badge ${
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
                           item.status === "created"
-                            ? "bg-emerald-100 text-emerald-700"
+                            ? "bg-success-bg text-status-active-text border-success/20"
                             : item.status === "skipped"
-                            ? "bg-slate-100 text-slate-500"
-                            : "bg-red-100 text-red-700"
+                              ? "bg-bg-muted text-text-muted border-border-base"
+                              : "bg-danger-bg text-status-failed-text border-danger/20"
                         }`}
                       >
                         {item.status}
                       </span>
                     </td>
-                    <td className="text-xs text-slate-600">{item.message ?? ""}</td>
+                    <td className="px-md py-sm text-caption text-text-secondary">
+                      {item.message ?? ""}
+                    </td>
                   </tr>
                 ))}
               </tbody>
@@ -173,11 +198,27 @@ export default function BulkImportAdmins() {
   );
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone?: string }) {
+function Stat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: "success" | "danger" | "muted";
+}) {
+  const valueColor =
+    tone === "success"
+      ? "text-status-active-text"
+      : tone === "danger"
+        ? "text-status-failed-text"
+        : tone === "muted"
+          ? "text-text-muted"
+          : "text-text-primary";
   return (
-    <div className="card !p-3">
-      <div className="text-xs uppercase text-slate-500">{label}</div>
-      <div className={`text-2xl font-semibold mt-1 ${tone ?? ""}`}>{value}</div>
+    <div className="bg-bg-surface border border-border-base rounded-lg p-md">
+      <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>
+      <div className={`text-h2 font-display mt-1 ${valueColor}`}>{value}</div>
     </div>
   );
 }

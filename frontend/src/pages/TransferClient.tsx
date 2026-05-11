@@ -28,10 +28,21 @@ export default function TransferClient() {
   });
 
   return (
-    <div className="max-w-2xl">
-      <h1 className="text-2xl font-semibold mb-6">Transfer Client to Own Admin</h1>
-      <div className="card space-y-4">
-        {error && <div className="bg-red-50 text-red-700 text-sm p-3 rounded">{error}</div>}
+    <div className="flex flex-col gap-lg max-w-2xl">
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Transfer Client to Own Admin
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Move a client to their own dedicated admin pool with super-admin access.
+        </p>
+      </div>
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
+        {error && (
+          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
+            {error}
+          </div>
+        )}
 
         <div>
           <label className="label">Client</label>
@@ -71,17 +82,23 @@ export default function TransferClient() {
           </select>
         </div>
 
-        <div className="bg-amber-50 text-amber-900 text-sm p-3 rounded">
-          The client's user will be created on the target admin and granted super admin access.
-          Only after that succeeds will the original user, license, and domain be removed from the source admin.
+        <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg flex gap-sm">
+          <span className="material-symbols-outlined text-[18px] flex-shrink-0">warning</span>
+          <span>
+            The client's user will be created on the target admin and granted super admin access.
+            Only after that succeeds will the original user, license, and domain be removed from the source admin.
+          </span>
         </div>
 
-        <div className="flex justify-end pt-2">
+        <div className="flex justify-end pt-sm">
           <button
             className="btn-primary"
             onClick={() => submit.mutate({ clientId, targetAdminId })}
             disabled={!clientId || !targetAdminId || submit.isPending}
           >
+            <span className={`material-symbols-outlined text-[18px] ${submit.isPending ? "spinner" : ""}`}>
+              swap_horiz
+            </span>
             {submit.isPending ? "Initiating..." : "Initiate Transfer"}
           </button>
         </div>

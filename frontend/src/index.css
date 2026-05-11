@@ -2,29 +2,57 @@
 @tailwind components;
 @tailwind utilities;
 
+@layer base {
+  html {
+    font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+  }
+  body {
+    font-feature-settings: "cv11", "ss01";
+  }
+  .material-symbols-outlined {
+    font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+    vertical-align: middle;
+  }
+}
+
 @layer components {
   .btn {
-    @apply inline-flex items-center justify-center rounded-md px-4 py-2 text-sm font-medium transition;
+    @apply inline-flex items-center justify-center gap-2 rounded-lg px-md py-sm text-label font-medium transition-colors;
   }
   .btn-primary {
-    @apply btn bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50;
+    @apply btn bg-brand-primary text-white hover:bg-brand-primary-hover disabled:opacity-50;
   }
   .btn-secondary {
-    @apply btn bg-slate-200 text-slate-900 hover:bg-slate-300;
+    @apply btn bg-white border border-border-base text-text-primary hover:bg-bg-app;
   }
   .btn-danger {
-    @apply btn bg-red-600 text-white hover:bg-red-700;
+    @apply btn bg-white border border-danger text-danger hover:bg-danger-bg;
+  }
+  .btn-danger-solid {
+    @apply btn bg-danger text-white hover:opacity-90;
   }
   .input {
-    @apply block w-full rounded-md border border-slate-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-1 focus:ring-blue-500;
+    @apply block w-full rounded-lg border border-border-base bg-white px-3 py-2 text-body text-text-primary placeholder:text-text-muted focus:border-brand-primary focus:outline-none focus:ring-1 focus:ring-brand-primary;
   }
   .label {
-    @apply block text-sm font-medium text-slate-700 mb-1;
+    @apply block text-label text-text-secondary mb-1;
   }
   .card {
-    @apply rounded-lg border border-slate-200 bg-white p-6 shadow-sm;
+    @apply rounded-xl border border-border-base bg-bg-surface p-lg shadow-sm;
   }
   .badge {
-    @apply inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium;
+    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium;
+  }
+  .spinner {
+    animation: spin 1s linear infinite;
+  }
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
   }
 }

@@ -5,20 +5,20 @@ import { orders } from "../api/endpoints";
 import type { DomainSearchResult, DomainVerifyStatus, OrderStatus } from "../api/types";
 
 const ORDER_BADGE: Record<OrderStatus, string> = {
-  pending: "bg-slate-100 text-slate-700",
-  provisioning: "bg-blue-100 text-blue-700",
-  active: "bg-emerald-100 text-emerald-700",
-  partially_active: "bg-amber-100 text-amber-800",
-  cancelled: "bg-slate-100 text-slate-500",
-  expired: "bg-orange-100 text-orange-800",
+  pending: "bg-bg-muted text-text-secondary border-border-base",
+  provisioning: "bg-info-bg text-status-pending-text border-info/20",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
+  cancelled: "bg-bg-muted text-text-muted border-border-base",
+  expired: "bg-danger-bg text-status-failed-text border-danger/20",
 };
 
 const VERIFY_BADGE: Record<DomainVerifyStatus, string> = {
-  unverified: "bg-slate-100 text-slate-700",
-  pending_dns: "bg-amber-100 text-amber-800",
-  verifying: "bg-blue-100 text-blue-700",
-  verified: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
+  unverified: "bg-bg-muted text-text-secondary border-border-base",
+  pending_dns: "bg-warning-bg text-status-warning-text border-warning/20",
+  verifying: "bg-info-bg text-status-pending-text border-info/20",
+  verified: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
 };
 
 export default function DomainSearch() {
@@ -43,28 +43,35 @@ export default function DomainSearch() {
   const notFoundCount = results?.filter((r) => !r.found).length ?? 0;
 
   return (
-    <div className="max-w-5xl">
-      <h1 className="text-2xl font-semibold mb-2">Domain Search</h1>
-      <p className="text-sm text-slate-600 mb-6">
-        Paste a list of domains (one per line, comma-separated, or space-separated). The system
-        will show which order, client, and admin pool each one belongs to.
-      </p>
+    <div className="flex flex-col gap-lg max-w-5xl">
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Domain Search
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Paste a list of domains (one per line, comma-separated, or space-separated). The system
+          will show which order, client, and admin pool each one belongs to.
+        </p>
+      </div>
 
-      <div className="card mb-6">
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
         <label className="label">Domains</label>
         <textarea
-          className="input font-mono text-sm"
+          className="input font-mono"
           rows={6}
           placeholder="site1.com&#10;site2.com&#10;site3.com"
           value={input}
           onChange={(e) => setInput(e.target.value)}
         />
-        <div className="flex justify-end mt-3">
+        <div className="flex justify-end mt-md">
           <button
             className="btn-primary"
             onClick={onSearch}
             disabled={!input.trim() || search.isPending}
           >
+            <span className={`material-symbols-outlined text-[18px] ${search.isPending ? "spinner" : ""}`}>
+              search
+            </span>
             {search.isPending ? "Searching..." : "Search"}
           </button>
         </div>
@@ -72,83 +79,101 @@ export default function DomainSearch() {
 
       {results && (
         <>
-          <div className="grid grid-cols-3 gap-4 mb-4 text-sm">
-            <div className="card">
-              <div className="text-xs uppercase text-slate-500">Total searched</div>
-              <div className="text-2xl font-semibold">{results.length}</div>
+          <div className="grid grid-cols-3 gap-md">
+            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-text-muted">
+                Total searched
+              </div>
+              <div className="text-h2 font-display mt-2 text-text-primary">{results.length}</div>
             </div>
-            <div className="card">
-              <div className="text-xs uppercase text-slate-500">Found</div>
-              <div className="text-2xl font-semibold text-emerald-700">{foundCount}</div>
+            <div className="bg-success-bg border border-success/20 rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-status-active-text flex items-center gap-1">
+                <span className="material-symbols-outlined text-[14px]">check_circle</span>
+                Found
+              </div>
+              <div className="text-h2 font-display mt-2 text-status-active-text">{foundCount}</div>
             </div>
-            <div className="card">
-              <div className="text-xs uppercase text-slate-500">Not found</div>
-              <div className="text-2xl font-semibold text-slate-700">{notFoundCount}</div>
+            <div className="bg-bg-muted border border-border-base rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-text-muted">Not found</div>
+              <div className="text-h2 font-display mt-2 text-text-secondary">{notFoundCount}</div>
             </div>
           </div>
 
-          <div className="space-y-3">
+          <div className="flex flex-col gap-sm">
             {results.map((r) => (
-              <div key={r.domain} className="card">
-                <div className="flex items-center gap-3 mb-2 flex-wrap">
-                  <h3 className="font-mono font-semibold">{r.domain}</h3>
-                  {!r.found && <span className="badge bg-slate-100 text-slate-700">not found</span>}
+              <div
+                key={r.domain}
+                className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg"
+              >
+                <div className="flex items-center gap-sm mb-sm flex-wrap">
+                  <h3 className="font-mono font-semibold text-text-primary">{r.domain}</h3>
+                  {!r.found && (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-caption border bg-bg-muted text-text-muted border-border-base">
+                      not found
+                    </span>
+                  )}
                 </div>
 
                 {r.found && (
                   <div className="overflow-x-auto">
-                    <table className="w-full text-sm">
-                      <thead className="text-left text-slate-500 border-b border-slate-200">
+                    <table className="w-full text-left border-collapse">
+                      <thead className="bg-bg-muted text-label text-text-secondary">
                         <tr>
-                          <th className="py-2">Order</th>
-                          <th>Client</th>
-                          <th>Admin Pool</th>
-                          <th>Seats</th>
-                          <th>Order Status</th>
-                          <th>DNS Verify</th>
-                          <th>Users</th>
+                          <th className="px-md py-sm font-medium">Order</th>
+                          <th className="px-md py-sm font-medium">Client</th>
+                          <th className="px-md py-sm font-medium">Admin Pool</th>
+                          <th className="px-md py-sm font-medium text-right">Seats</th>
+                          <th className="px-md py-sm font-medium">Order Status</th>
+                          <th className="px-md py-sm font-medium">DNS Verify</th>
+                          <th className="px-md py-sm font-medium">Users</th>
                         </tr>
                       </thead>
-                      <tbody>
+                      <tbody className="text-body text-text-primary divide-y divide-border-base">
                         {r.matches.map((m) => (
-                          <tr key={m.id} className="border-b border-slate-100">
-                            <td className="py-2">
+                          <tr key={m.id}>
+                            <td className="px-md py-sm">
                               <Link
                                 to={`/orders/${m.order.id}`}
-                                className="text-blue-600 hover:underline font-mono"
+                                className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
                               >
                                 {m.order.orderNumber}
                               </Link>
                             </td>
-                            <td>
+                            <td className="px-md py-sm">
                               <Link
                                 to={`/clients/${m.order.client.id}`}
-                                className="text-slate-900 hover:underline"
+                                className="text-text-primary hover:text-brand-primary hover:underline font-medium"
                               >
                                 {m.order.client.fullName}
                               </Link>
-                              <div className="text-xs text-slate-500">
+                              <div className="text-caption text-text-muted">
                                 {m.order.client.email}
                               </div>
                             </td>
-                            <td className="text-xs">
+                            <td className="px-md py-sm text-caption">
                               {m.adminAccount?.displayName ?? "—"}
                               {m.adminAccount && (
-                                <div className="text-slate-500">{m.adminAccount.domain}</div>
+                                <div className="text-text-muted font-mono">
+                                  {m.adminAccount.domain}
+                                </div>
                               )}
                             </td>
-                            <td>{m.seatsRequested}</td>
-                            <td>
-                              <span className={`badge ${ORDER_BADGE[m.order.status]}`}>
+                            <td className="px-md py-sm text-right">{m.seatsRequested}</td>
+                            <td className="px-md py-sm">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${ORDER_BADGE[m.order.status]}`}
+                              >
                                 {m.order.status}
                               </span>
                             </td>
-                            <td>
-                              <span className={`badge ${VERIFY_BADGE[m.verificationStatus]}`}>
+                            <td className="px-md py-sm">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${VERIFY_BADGE[m.verificationStatus]}`}
+                              >
                                 {m.verificationStatus.replace("_", " ")}
                               </span>
                             </td>
-                            <td className="text-xs">
+                            <td className="px-md py-sm text-caption">
                               {m.users.length} user{m.users.length === 1 ? "" : "s"}
                             </td>
                           </tr>

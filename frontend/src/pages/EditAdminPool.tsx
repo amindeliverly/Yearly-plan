@@ -58,20 +58,30 @@ export default function EditAdminPool() {
     },
   });
 
-  if (admin.isLoading) return <div>Loading...</div>;
-  if (!admin.data) return <div>Not found</div>;
+  if (admin.isLoading) return <div className="text-text-muted">Loading...</div>;
+  if (!admin.data) return <div className="text-text-muted">Not found</div>;
 
   return (
-    <div className="max-w-2xl">
-      <Link to="/admin-pools" className="text-blue-600 text-sm hover:underline">
-        ← Back to admin pools
+    <div className="flex flex-col gap-lg max-w-2xl">
+      <Link
+        to="/admin-pools"
+        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
+      >
+        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+        Back to admin pools
       </Link>
-      <h1 className="text-2xl font-semibold mt-2 mb-2">Edit: {admin.data.display_name}</h1>
-      <p className="text-sm text-slate-500 mb-6">
-        Domain: <code>{admin.data.domain}</code> · Primary email: <code>{admin.data.primary_email}</code>
-        <br />
-        <span className="text-xs">(Domain and primary email cannot be changed.)</span>
-      </p>
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Edit: {admin.data.display_name}
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Domain: <code className="font-mono text-text-primary">{admin.data.domain}</code> · Primary email:{" "}
+          <code className="font-mono text-text-primary">{admin.data.primary_email}</code>
+        </p>
+        <p className="text-caption text-text-muted">
+          (Domain and primary email cannot be changed.)
+        </p>
+      </div>
 
       <form
         onSubmit={(e) => {
@@ -79,9 +89,13 @@ export default function EditAdminPool() {
           setError(null);
           save.mutate();
         }}
-        className="card space-y-4"
+        className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md"
       >
-        {error && <div className="bg-red-50 text-red-700 text-sm p-3 rounded">{error}</div>}
+        {error && (
+          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
+            {error}
+          </div>
+        )}
 
         <div>
           <label className="label">Display name</label>
@@ -167,11 +181,14 @@ export default function EditAdminPool() {
           />
         </div>
 
-        <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+        <div className="flex justify-end gap-sm pt-md border-t border-border-base">
           <Link to="/admin-pools" className="btn-secondary">
             Cancel
           </Link>
           <button className="btn-primary" disabled={save.isPending}>
+            <span className={`material-symbols-outlined text-[18px] ${save.isPending ? "spinner" : ""}`}>
+              save
+            </span>
             {save.isPending ? "Saving..." : "Save Changes"}
           </button>
         </div>

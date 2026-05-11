@@ -3,20 +3,71 @@ import { clearToken } from "../api/client";
 import { useQuery } from "@tanstack/react-query";
 import { auth } from "../api/endpoints";
 
-const NAV = [
-  { to: "/", label: "License Inventory" },
-  { to: "/admin-pools", label: "Admin Pools" },
-  { to: "/orders", label: "Orders" },
-  { to: "/orders/new", label: "+ New Order" },
-  { to: "/clients", label: "Clients" },
-  { to: "/domain-health", label: "Domain Health" },
-  { to: "/domain-search", label: "Domain Search" },
-  { to: "/cancel", label: "Cancel by Domain" },
-  { to: "/transfer", label: "Transfer" },
-  { to: "/jobs", label: "Job Queue" },
-  { to: "/audit", label: "Activity" },
-  { to: "/renewals", label: "Renewals" },
+type StaffRole = "super_admin" | "admin" | "support" | "read_only";
+
+interface NavItem {
+  to: string;
+  label: string;
+  icon: string;
+  minRole?: StaffRole;
+}
+
+interface NavSection {
+  heading?: string;
+  items: NavItem[];
+}
+
+const ROLE_RANK: Record<StaffRole, number> = {
+  read_only: 0,
+  support: 1,
+  admin: 2,
+  super_admin: 3,
+};
+
+const SECTIONS: NavSection[] = [
+  {
+    items: [
+      { to: "/", label: "License Inventory", icon: "inventory_2" },
+      { to: "/admin-pools", label: "Admin Pools", icon: "groups" },
+      { to: "/orders", label: "Orders", icon: "receipt_long" },
+      { to: "/orders/new", label: "New Order", icon: "add_circle", minRole: "support" },
+    ],
+  },
+  {
+    heading: "Management",
+    items: [
+      { to: "/clients", label: "Clients", icon: "person_search" },
+      { to: "/domain-health", label: "Domain Health", icon: "monitor_heart" },
+      { to: "/domain-search", label: "Domain Search", icon: "search" },
+    ],
+  },
+  {
+    heading: "Operations",
+    items: [
+      { to: "/cancel", label: "Cancel by Domain", icon: "block", minRole: "support" },
+      { to: "/transfer", label: "Transfer", icon: "swap_horiz", minRole: "admin" },
+      { to: "/jobs", label: "Job Queue", icon: "queue" },
+      { to: "/audit", label: "Activity", icon: "timeline", minRole: "support" },
+      { to: "/renewals", label: "Renewals", icon: "autorenew" },
+    ],
+  },
+  {
+    heading: "Admin",
+    items: [
+      { to: "/staff", label: "Staff", icon: "badge", minRole: "super_admin" },
+      { to: "/permissions", label: "Permissions", icon: "shield" },
+    ],
+  },
 ];
+
+function userRank(role: string | undefined): number {
+  return role && role in ROLE_RANK ? ROLE_RANK[role as StaffRole] : -1;
+}
+
+function avatarInitials(email: string | undefined): string {
+  if (!email) return "?";
+  return email.slice(0, 2).toUpperCase();
+}
 
 export default function Layout() {
   const navigate = useNavigate();
@@ -27,44 +78,95 @@ export default function Layout() {
     navigate("/login");
   };
 
+  const rank = userRank(user?.role);
+  const visibleSections = SECTIONS.map((section) => ({
+    ...section,
+    items: section.items.filter(
+      (item) => !item.minRole || rank >= ROLE_RANK[item.minRole],
+    ),
+  })).filter((section) => section.items.length > 0);
+
   return (
-    <div className="min-h-screen flex">
-      <aside className="w-64 bg-slate-900 text-slate-100 flex flex-col">
-        <div className="p-6 border-b border-slate-800">
-          <h1 className="text-lg font-semibold">Admin & License</h1>
-          <p className="text-xs text-slate-400 mt-1">Workspace Manager</p>
+    <div className="min-h-screen">
+      <aside className="fixed left-0 top-0 h-full w-sidebar-width bg-[#0F172A] flex flex-col py-lg z-20 border-r border-slate-800">
+        <div className="px-md mb-xl">
+          <div className="flex items-center gap-sm">
+            <div className="w-8 h-8 bg-brand-primary rounded flex items-center justify-center text-white">
+              <span
+                className="material-symbols-outlined text-[20px]"
+                style={{ fontVariationSettings: "'FILL' 1" }}
+              >
+                terminal
+              </span>
+            </div>
+            <div className="flex flex-col">
+              <span className="text-white font-semibold text-[16px] leading-tight">
+                Admin Console
+              </span>
+              <span className="text-slate-400 text-caption">License Management</span>
+            </div>
+          </div>
         </div>
-        <nav className="flex-1 p-3 space-y-1">
-          {NAV.map((item) => (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === "/"}
-              className={({ isActive }) =>
-                `block px-3 py-2 rounded text-sm transition ${
-                  isActive
-                    ? "bg-slate-700 text-white"
-                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                }`
-              }
-            >
-              {item.label}
-            </NavLink>
+
+        <nav className="flex-1 overflow-y-auto px-xs space-y-1">
+          {visibleSections.map((section, idx) => (
+            <div key={section.heading ?? `section-${idx}`}>
+              {section.heading && (
+                <div className="pt-md pb-xs px-md text-[10px] uppercase tracking-wider text-slate-500 font-bold">
+                  {section.heading}
+                </div>
+              )}
+              {section.items.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  end={item.to === "/"}
+                  className={({ isActive }) =>
+                    `flex items-center gap-sm px-md py-sm rounded-lg transition-colors group ${
+                      isActive
+                        ? "text-white bg-slate-800/70 border-l-2 border-brand-primary pl-[14px]"
+                        : "text-slate-400 hover:bg-slate-800 hover:text-white"
+                    }`
+                  }
+                >
+                  <span className="material-symbols-outlined text-[20px]">
+                    {item.icon}
+                  </span>
+                  <span className="text-label">{item.label}</span>
+                </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
-        <div className="p-4 border-t border-slate-800 text-xs">
-          <div className="text-slate-300">{user?.email ?? ""}</div>
-          <div className="text-slate-500 mb-2">{user?.role ?? ""}</div>
-          <button
-            onClick={logout}
-            className="text-slate-400 hover:text-white underline"
-          >
-            Sign out
-          </button>
+
+        <div className="mt-auto px-md pt-lg border-t border-slate-800">
+          <div className="flex items-center gap-sm px-xs py-sm">
+            <div className="w-8 h-8 rounded-full bg-brand-primary text-white flex items-center justify-center text-caption font-semibold border border-slate-700">
+              {avatarInitials(user?.email)}
+            </div>
+            <div className="flex flex-col min-w-0 flex-1">
+              <span className="text-white text-label truncate">
+                {user?.email ?? ""}
+              </span>
+              <span className="text-slate-500 text-caption uppercase">
+                {user?.role?.replace("_", " ") ?? ""}
+              </span>
+            </div>
+            <button
+              onClick={logout}
+              title="Sign out"
+              className="text-slate-400 hover:text-white transition-colors"
+            >
+              <span className="material-symbols-outlined text-[20px]">logout</span>
+            </button>
+          </div>
         </div>
       </aside>
-      <main className="flex-1 overflow-y-auto p-8">
-        <Outlet />
+
+      <main className="ml-sidebar-width min-h-screen flex flex-col bg-bg-app">
+        <div className="flex-1 p-xl max-w-max-content-width mx-auto w-full">
+          <Outlet />
+        </div>
       </main>
     </div>
   );

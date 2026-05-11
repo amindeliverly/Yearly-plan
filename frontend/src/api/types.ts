@@ -6,6 +6,17 @@ export interface User {
   role: StaffRole;
 }
 
+export interface StaffUser {
+  id: string;
+  email: string;
+  fullName: string | null;
+  role: StaffRole;
+  isActive: boolean;
+  lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface AdminAccount {
   id: string;
   display_name: string;

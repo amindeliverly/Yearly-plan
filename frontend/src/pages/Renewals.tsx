@@ -7,39 +7,60 @@ export default function Renewals() {
     queryFn: () => subscriptions.list({ upcomingDays: 90, limit: 500 }),
   });
 
-  const grouped = list.data?.items.reduce((acc, s) => {
-    const date = s.renewalDate.slice(0, 10);
-    (acc[date] ??= []).push(s);
-    return acc;
-  }, {} as Record<string, typeof list.data.items>);
+  const grouped = list.data?.items.reduce(
+    (acc, s) => {
+      const date = s.renewalDate.slice(0, 10);
+      (acc[date] ??= []).push(s);
+      return acc;
+    },
+    {} as Record<string, typeof list.data.items>,
+  );
 
   return (
-    <div>
-      <h1 className="text-2xl font-semibold mb-6">Upcoming Renewals (90 days)</h1>
-      <div className="space-y-4">
+    <div className="flex flex-col gap-lg">
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Upcoming Renewals
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Admin pool and client subscriptions renewing in the next 90 days.
+        </p>
+      </div>
+
+      <div className="flex flex-col gap-md">
         {grouped &&
           Object.entries(grouped).map(([date, items]) => {
             const days = Math.ceil((new Date(date).getTime() - Date.now()) / (86400 * 1000));
+            const urgent = days <= 7;
             return (
-              <div key={date} className="card">
-                <div className="flex items-baseline justify-between mb-2">
-                  <h2 className="text-lg font-semibold">{date}</h2>
-                  <span className="text-xs text-slate-500">{days} days from now</span>
+              <div
+                key={date}
+                className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg"
+              >
+                <div className="flex items-baseline justify-between mb-sm">
+                  <h2 className="text-h3 font-h3 text-text-primary">{date}</h2>
+                  <span
+                    className={`text-caption ${urgent ? "text-status-failed-text font-medium" : "text-text-muted"}`}
+                  >
+                    {days} day{days === 1 ? "" : "s"} from now
+                  </span>
                 </div>
-                <ul className="text-sm space-y-2">
+                <ul className="divide-y divide-border-base">
                   {items.map((s) => (
-                    <li key={s.id} className="flex justify-between border-t border-slate-100 pt-2">
+                    <li key={s.id} className="flex justify-between items-center py-sm">
                       <div>
-                        <div className="font-medium">{s.subscriptionType}</div>
-                        <div className="text-xs text-slate-500">
+                        <div className="font-medium text-body text-text-primary">
+                          {s.subscriptionType}
+                        </div>
+                        <div className="text-caption text-text-muted">
                           {s.entityType} · {s.entityId.slice(0, 8)} · {s.seatsPurchased} seats
                         </div>
                       </div>
                       <span
-                        className={`badge ${
+                        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
                           s.entityType === "admin_account"
-                            ? "bg-purple-100 text-purple-700"
-                            : "bg-blue-100 text-blue-700"
+                            ? "bg-info-bg text-status-pending-text border-info/20"
+                            : "bg-success-bg text-status-active-text border-success/20"
                         }`}
                       >
                         {s.entityType}
@@ -51,9 +72,13 @@ export default function Renewals() {
             );
           })}
       </div>
-      {list.isLoading && <div className="py-8 text-center text-slate-500">Loading...</div>}
+      {list.isLoading && (
+        <div className="py-xl text-center text-text-muted">Loading...</div>
+      )}
       {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
-        <div className="card text-center text-slate-500">No upcoming renewals.</div>
+        <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-xl text-center text-text-muted">
+          No upcoming renewals.
+        </div>
       )}
     </div>
   );

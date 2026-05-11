@@ -2,10 +2,10 @@ import { useQuery } from "@tanstack/react-query";
 import { audit } from "../api/endpoints";
 
 const SEVERITY_BADGE: Record<string, string> = {
-  info: "bg-slate-100 text-slate-700",
-  warning: "bg-amber-100 text-amber-800",
-  error: "bg-red-100 text-red-700",
-  critical: "bg-red-200 text-red-900 font-semibold",
+  info: "bg-bg-muted text-text-secondary border-border-base",
+  warning: "bg-warning-bg text-status-warning-text border-warning/20",
+  error: "bg-danger-bg text-status-failed-text border-danger/20",
+  critical: "bg-danger-bg text-status-failed-text border-danger font-semibold",
 };
 
 export default function AuditLog() {
@@ -16,40 +16,59 @@ export default function AuditLog() {
   });
 
   return (
-    <div>
-      <h1 className="text-2xl font-semibold mb-6">Activity Feed</h1>
-      <div className="card">
-        <table className="w-full text-sm">
-          <thead className="text-left text-slate-500 border-b border-slate-200">
-            <tr>
-              <th className="py-2">Time</th>
-              <th>Event</th>
-              <th>Actor</th>
-              <th>Target</th>
-              <th>Severity</th>
-            </tr>
-          </thead>
-          <tbody>
-            {list.data?.items.map((e) => (
-              <tr key={e.id} className="border-b border-slate-100 hover:bg-slate-50 align-top">
-                <td className="py-2 text-xs text-slate-500 whitespace-nowrap">
-                  {new Date(e.createdAt).toLocaleString()}
-                </td>
-                <td className="font-mono text-xs">{e.eventType}</td>
-                <td className="text-xs">
-                  {e.actorEmail ?? <span className="text-slate-400">{e.actorType}</span>}
-                </td>
-                <td className="text-xs">
-                  {e.targetLabel ?? e.targetType ?? "—"}
-                </td>
-                <td>
-                  <span className={`badge ${SEVERITY_BADGE[e.severity]}`}>{e.severity}</span>
-                </td>
+    <div className="flex flex-col gap-lg">
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Activity Feed
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Recent system and staff actions across the platform.
+        </p>
+      </div>
+
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-bg-muted text-label text-text-secondary">
+              <tr>
+                <th className="px-md py-sm font-medium">Time</th>
+                <th className="px-md py-sm font-medium">Event</th>
+                <th className="px-md py-sm font-medium">Actor</th>
+                <th className="px-md py-sm font-medium">Target</th>
+                <th className="px-md py-sm font-medium">Severity</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
-        {list.isLoading && <div className="py-8 text-center text-slate-500">Loading...</div>}
+            </thead>
+            <tbody className="text-body text-text-primary divide-y divide-border-base">
+              {list.data?.items.map((e) => (
+                <tr key={e.id} className="hover:bg-bg-app transition-colors align-top">
+                  <td className="px-md py-sm text-caption text-text-muted whitespace-nowrap">
+                    {new Date(e.createdAt).toLocaleString()}
+                  </td>
+                  <td className="px-md py-sm font-mono text-caption">{e.eventType}</td>
+                  <td className="px-md py-sm text-caption">
+                    {e.actorEmail ?? <span className="text-text-muted">{e.actorType}</span>}
+                  </td>
+                  <td className="px-md py-sm text-caption">
+                    {e.targetLabel ?? e.targetType ?? "—"}
+                  </td>
+                  <td className="px-md py-sm">
+                    <span
+                      className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${SEVERITY_BADGE[e.severity]}`}
+                    >
+                      {e.severity}
+                    </span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        {list.isLoading && (
+          <div className="py-xl text-center text-text-muted">Loading...</div>
+        )}
+        {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
+          <div className="py-xl text-center text-text-muted">No activity yet.</div>
+        )}
       </div>
     </div>
   );

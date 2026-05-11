@@ -282,16 +282,27 @@ export default function NewOrder() {
 
   // ────────────────────────────────────────────────────────────────────
   return (
-    <div className="max-w-4xl">
-      <Link to="/orders" className="text-blue-600 text-sm hover:underline">← Back to orders</Link>
-      <h1 className="text-2xl font-semibold mt-2 mb-6">New Order</h1>
+    <div className="flex flex-col gap-lg max-w-4xl">
+      <Link
+        to="/orders"
+        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
+      >
+        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+        Back to orders
+      </Link>
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">New Order</h1>
+        <p className="text-body text-text-secondary mt-1">
+          Create a new client order with domains, users, and admin pool assignment.
+        </p>
+      </div>
 
-      <form onSubmit={onSubmit} className="space-y-6">
-        {error && <div className="bg-red-50 text-red-700 text-sm p-3 rounded">{error}</div>}
+      <form onSubmit={onSubmit} className="flex flex-col gap-md">
+        {error && <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">{error}</div>}
 
         {/* ─── Step 1: Client ─── */}
         <div className="card">
-          <h2 className="text-lg font-semibold mb-3">1. Client</h2>
+          <h2 className="text-h3 font-h3 text-text-primary mb-md">1. Client</h2>
           <div className="flex gap-3 mb-3">
             <button type="button" onClick={() => setClientMode("new")} className={clientMode === "new" ? "btn-primary" : "btn-secondary"}>New Client</button>
             <button type="button" onClick={() => setClientMode("existing")} className={clientMode === "existing" ? "btn-primary" : "btn-secondary"}>Existing Client</button>
@@ -319,7 +330,7 @@ export default function NewOrder() {
 
         {/* ─── Step 2: Plan & Billing ─── */}
         <div className="card">
-          <h2 className="text-lg font-semibold mb-3">2. Plan & Billing</h2>
+          <h2 className="text-h3 font-h3 text-text-primary mb-md">2. Plan & Billing</h2>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label">Plan *</label>
@@ -343,24 +354,24 @@ export default function NewOrder() {
             <div>
               <label className="label">Number of domains *</label>
               <input className="input" type="number" min={1} value={meta.numberOfDomains} onChange={(e) => setMeta({ ...meta, numberOfDomains: Math.max(1, Number(e.target.value)) })} disabled={userMode === "csv"} />
-              {userMode === "csv" && <p className="text-xs text-slate-500 mt-1">Driven by CSV in CSV mode.</p>}
+              {userMode === "csv" && <p className="text-caption text-text-muted mt-1">Driven by CSV in CSV mode.</p>}
             </div>
             <div>
               <label className="label">Accounts per domain *</label>
               <input className="input" type="number" min={1} value={meta.accountsPerDomain} onChange={(e) => setMeta({ ...meta, accountsPerDomain: Math.max(1, Number(e.target.value)) })} disabled={userMode === "csv"} />
-              {userMode === "csv" && <p className="text-xs text-slate-500 mt-1">Driven by CSV in CSV mode.</p>}
+              {userMode === "csv" && <p className="text-caption text-text-muted mt-1">Driven by CSV in CSV mode.</p>}
             </div>
           </div>
 
           {/* Pricing preview */}
-          <div className="bg-blue-50 border border-blue-200 rounded p-3 mt-4 text-sm">
+          <div className="bg-info-bg border border-info/20 rounded-lg p-md mt-md text-body">
             <div className="flex justify-between">
-              <span className="text-slate-700">
+              <span className="text-text-secondary">
                 {userMode === "csv"
                   ? `${builtDomains.length} domain${builtDomains.length === 1 ? "" : "s"} · ${totalSeats} seats (from CSV)`
                   : `${meta.numberOfDomains} × ${meta.accountsPerDomain} = ${meta.numberOfDomains * meta.accountsPerDomain} seats`}
               </span>
-              <span className="font-semibold text-blue-900">
+              <span className="font-semibold text-status-pending-text">
                 {meta.currency} {totalPrice.toFixed(2)} / {meta.billingCycle === "yearly" ? "year" : "month"}
               </span>
             </div>
@@ -375,16 +386,16 @@ export default function NewOrder() {
         {/* ─── Step 3: Domains, Admin Pools & Users ─── */}
         <div className="card">
           <div className="flex items-baseline justify-between mb-3">
-            <h2 className="text-lg font-semibold">3. Domains, Admin Pools & Users</h2>
-            <div className="text-sm text-slate-500">Total: <span className="font-semibold text-slate-900">{totalSeats}</span> seat{totalSeats === 1 ? "" : "s"} · {builtDomains.length} domain{builtDomains.length === 1 ? "" : "s"}</div>
+            <h2 className="text-h3 font-h3 text-text-primary">3. Domains, Admin Pools & Users</h2>
+            <div className="text-body text-text-secondary">Total: <span className="font-semibold text-text-primary">{totalSeats}</span> seat{totalSeats === 1 ? "" : "s"} · {builtDomains.length} domain{builtDomains.length === 1 ? "" : "s"}</div>
           </div>
 
           {/* Mode toggle */}
-          <div className="flex gap-2 mb-4 border-b border-slate-200">
-            <button type="button" onClick={() => setUserMode("template")} className={`px-3 py-2 text-sm font-medium border-b-2 transition ${userMode === "template" ? "border-blue-600 text-blue-600" : "border-transparent text-slate-500 hover:text-slate-900"}`}>
+          <div className="flex gap-sm mb-md border-b border-border-base">
+            <button type="button" onClick={() => setUserMode("template")} className={`px-3 py-2 text-sm font-medium border-b-2 transition ${userMode === "template" ? "border-brand-primary text-brand-primary" : "border-transparent text-text-muted hover:text-text-primary"}`}>
               Template (same users on all domains)
             </button>
-            <button type="button" onClick={() => setUserMode("csv")} className={`px-3 py-2 text-sm font-medium border-b-2 transition ${userMode === "csv" ? "border-blue-600 text-blue-600" : "border-transparent text-slate-500 hover:text-slate-900"}`}>
+            <button type="button" onClick={() => setUserMode("csv")} className={`px-3 py-2 text-sm font-medium border-b-2 transition ${userMode === "csv" ? "border-brand-primary text-brand-primary" : "border-transparent text-text-muted hover:text-text-primary"}`}>
               CSV (custom users per domain)
             </button>
           </div>
@@ -392,7 +403,7 @@ export default function NewOrder() {
           {userMode === "template" ? (
             <div className="space-y-4">
               {/* Password mode */}
-              <div className="bg-slate-50 rounded p-3 text-sm">
+              <div className="bg-bg-app rounded-lg p-md text-body">
                 <div className="flex gap-4">
                   <label className="flex items-center gap-2">
                     <input type="radio" checked={passwordMode === "auto"} onChange={() => setPasswordMode("auto")} />
@@ -419,7 +430,7 @@ export default function NewOrder() {
                 <h3 className="text-sm font-medium mb-2">Domains ({domainsDraft.length})</h3>
                 <div className="space-y-2">
                   {domainsDraft.map((d, di) => (
-                    <div key={di} className="border border-slate-200 rounded p-3 space-y-2">
+                    <div key={di} className="border border-border-base rounded-lg p-md space-y-sm">
                       <div className="flex items-baseline gap-2">
                         <input
                           className="input flex-1"
@@ -439,7 +450,7 @@ export default function NewOrder() {
                         </button>
                       </div>
                       {d.detectInfo && d.detectInfo.matches.length > 0 && (
-                        <div className="text-xs bg-emerald-50 text-emerald-800 p-2 rounded">
+                        <div className="text-caption bg-success-bg text-status-active-text p-sm rounded">
                           Found in: {d.detectInfo.matches.map((m) => m.displayName).join(", ")}
                         </div>
                       )}
@@ -490,7 +501,7 @@ export default function NewOrder() {
                     </div>
                   ))}
                 </div>
-                <p className="text-xs text-slate-500 mt-2">
+                <p className="text-caption text-text-muted mt-2">
                   Adjust "Accounts per domain" in Step 2 to add or remove user rows.
                 </p>
               </div>
@@ -498,12 +509,12 @@ export default function NewOrder() {
           ) : (
             // CSV mode
             <div className="space-y-3">
-              <div className="bg-slate-50 rounded p-3 text-sm">
+              <div className="bg-bg-app rounded-lg p-md text-body">
                 <div className="font-medium mb-2">Upload a CSV with these columns:</div>
                 <code className="block bg-white p-2 rounded text-xs">
                   domain,emailPrefix,fullName,password
                 </code>
-                <p className="text-xs text-slate-600 mt-2">
+                <p className="text-caption text-text-secondary mt-2">
                   Each row = one user. Group rows by domain. The <code>password</code> column is optional —
                   empty means auto-generated temporary password (force change at first login).
                   If filled, it becomes a permanent password.
@@ -516,7 +527,7 @@ export default function NewOrder() {
               <input
                 type="file"
                 accept=".csv,text/csv"
-                className="block w-full text-sm border border-slate-300 rounded p-2"
+                className="block w-full text-body border border-border-base rounded-lg p-2 file:mr-3 file:py-1 file:px-3 file:rounded file:border-0 file:bg-brand-primary file:text-white file:cursor-pointer hover:file:bg-brand-primary-hover"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
                   if (f) handleCsvUpload(f);
@@ -524,7 +535,7 @@ export default function NewOrder() {
               />
 
               {csvErrors.length > 0 && (
-                <div className="bg-red-50 text-red-700 text-xs p-3 rounded">
+                <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-caption p-md rounded-lg">
                   {csvErrors.map((e, i) => <div key={i}>{e}</div>)}
                 </div>
               )}
@@ -560,9 +571,9 @@ export default function NewOrder() {
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto max-h-64 border border-slate-200 rounded">
+                  <div className="overflow-x-auto max-h-64 border border-border-base rounded-lg">
                     <table className="w-full text-xs">
-                      <thead className="text-left text-slate-500 bg-slate-50 sticky top-0">
+                      <thead className="bg-bg-muted text-label text-text-secondary sticky top-0">
                         <tr>
                           <th className="p-2">Domain</th>
                           <th>Email</th>
@@ -572,7 +583,7 @@ export default function NewOrder() {
                       </thead>
                       <tbody>
                         {csvRows.slice(0, 100).map((r, i) => (
-                          <tr key={i} className="border-t border-slate-100">
+                          <tr key={i} className="border-t border-border-base">
                             <td className="p-2 font-mono">{r.domain}</td>
                             <td className="font-mono">{r.emailPrefix}@{r.domain}</td>
                             <td>{r.fullName}</td>
@@ -582,7 +593,7 @@ export default function NewOrder() {
                       </tbody>
                     </table>
                     {csvRows.length > 100 && (
-                      <div className="p-2 text-xs text-slate-500 text-center">
+                      <div className="p-2 text-caption text-text-muted text-center">
                         Showing first 100 of {csvRows.length} rows...
                       </div>
                     )}

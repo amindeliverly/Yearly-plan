@@ -41,7 +41,6 @@ export default function DomainHealth() {
 
   const items = list.data?.items ?? [];
 
-  // Build filter dropdowns from data
   const uniqueClients = useMemo(() => {
     const m = new Map<string, string>();
     items.forEach((i) => i.client && m.set(i.client.id, i.client.fullName));
@@ -62,7 +61,6 @@ export default function DomainHealth() {
     let out = items;
     if (filter !== "all") out = out.filter((i) => i.kind === filter);
 
-    // Order status filter — only applies to client_order rows; admin_pool rows pass through
     if (orderStatusFilter !== "all") {
       out = out.filter((i) => {
         if (i.kind === "admin_pool") return true;
@@ -104,11 +102,13 @@ export default function DomainHealth() {
   };
 
   return (
-    <div className="max-w-7xl">
-      <div className="flex items-baseline justify-between mb-6">
+    <div className="flex flex-col gap-lg max-w-7xl">
+      <div className="flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">Domain Health</h1>
-          <p className="text-sm text-slate-500 mt-1">
+          <h1 className="text-display font-display text-text-primary tracking-tight">
+            Domain Health
+          </h1>
+          <p className="text-body text-text-secondary mt-1">
             All admin pool primary domains & client order domains in one place — with live DNS checks.
           </p>
         </div>
@@ -117,25 +117,31 @@ export default function DomainHealth() {
           onClick={checkVisibleDomains}
           disabled={checkAll.isPending || filtered.length === 0}
         >
+          <span className={`material-symbols-outlined text-[18px] ${checkAll.isPending ? "spinner" : ""}`}>
+            monitor_heart
+          </span>
           {checkAll.isPending ? "Checking..." : `Check DNS (${filtered.length})`}
         </button>
       </div>
 
-      {/* Filters */}
-      <div className="card mb-6">
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-3">
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+        <div className="grid grid-cols-2 md:grid-cols-3 gap-md">
           <div>
-            <label className="text-xs text-slate-500">Search</label>
+            <label className="text-caption text-text-muted uppercase tracking-wider">Search</label>
             <input
-              className="input"
+              className="input mt-1"
               placeholder="Domain, client, admin, order..."
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
           <div>
-            <label className="text-xs text-slate-500">Type</label>
-            <select className="input" value={filter} onChange={(e) => setFilter(e.target.value as Filter)}>
+            <label className="text-caption text-text-muted uppercase tracking-wider">Type</label>
+            <select
+              className="input mt-1"
+              value={filter}
+              onChange={(e) => setFilter(e.target.value as Filter)}
+            >
               <option value="all">All ({items.length})</option>
               <option value="admin_pool">
                 Admin pool primary ({items.filter((i) => i.kind === "admin_pool").length})
@@ -146,8 +152,12 @@ export default function DomainHealth() {
             </select>
           </div>
           <div>
-            <label className="text-xs text-slate-500">Client</label>
-            <select className="input" value={clientFilter} onChange={(e) => setClientFilter(e.target.value)}>
+            <label className="text-caption text-text-muted uppercase tracking-wider">Client</label>
+            <select
+              className="input mt-1"
+              value={clientFilter}
+              onChange={(e) => setClientFilter(e.target.value)}
+            >
               <option value="">All clients</option>
               {uniqueClients.map(([id, name]) => (
                 <option key={id} value={id}>{name}</option>
@@ -155,8 +165,12 @@ export default function DomainHealth() {
             </select>
           </div>
           <div>
-            <label className="text-xs text-slate-500">Admin pool</label>
-            <select className="input" value={adminFilter} onChange={(e) => setAdminFilter(e.target.value)}>
+            <label className="text-caption text-text-muted uppercase tracking-wider">Admin pool</label>
+            <select
+              className="input mt-1"
+              value={adminFilter}
+              onChange={(e) => setAdminFilter(e.target.value)}
+            >
               <option value="">All admins</option>
               {uniqueAdmins.map(([id, name]) => (
                 <option key={id} value={id}>{name}</option>
@@ -164,8 +178,12 @@ export default function DomainHealth() {
             </select>
           </div>
           <div>
-            <label className="text-xs text-slate-500">Order</label>
-            <select className="input" value={orderFilter} onChange={(e) => setOrderFilter(e.target.value)}>
+            <label className="text-caption text-text-muted uppercase tracking-wider">Order</label>
+            <select
+              className="input mt-1"
+              value={orderFilter}
+              onChange={(e) => setOrderFilter(e.target.value)}
+            >
               <option value="">All orders</option>
               {uniqueOrders.map(([id, num]) => (
                 <option key={id} value={id}>{num}</option>
@@ -173,18 +191,24 @@ export default function DomainHealth() {
             </select>
           </div>
           <div>
-            <label className="text-xs text-slate-500">DNS Health</label>
-            <select className="input" value={healthFilter} onChange={(e) => setHealthFilter(e.target.value as never)}>
+            <label className="text-caption text-text-muted uppercase tracking-wider">DNS Health</label>
+            <select
+              className="input mt-1"
+              value={healthFilter}
+              onChange={(e) => setHealthFilter(e.target.value as never)}
+            >
               <option value="all">All</option>
               <option value="healthy">Healthy</option>
               <option value="issues">With issues</option>
               <option value="unchecked">Not yet checked</option>
             </select>
           </div>
-          <div>
-            <label className="text-xs text-slate-500">Order status (client domains only)</label>
+          <div className="md:col-span-3">
+            <label className="text-caption text-text-muted uppercase tracking-wider">
+              Order status (client domains only)
+            </label>
             <select
-              className="input"
+              className="input mt-1"
               value={orderStatusFilter}
               onChange={(e) => setOrderStatusFilter(e.target.value as OrderStatusFilter)}
             >
@@ -202,33 +226,34 @@ export default function DomainHealth() {
         </div>
       </div>
 
-      {/* Table */}
-      <div className="card">
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-slate-500 border-b border-slate-200">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
-                <th className="py-2">Domain</th>
-                <th>Type</th>
-                <th>Owner</th>
-                <th>Order</th>
-                <th>Admin Pool</th>
-                <th>Status</th>
-                <th>TXT verify</th>
-                <th>MX → Google</th>
-                <th>SPF</th>
+                <th className="px-md py-sm font-medium">Domain</th>
+                <th className="px-md py-sm font-medium">Type</th>
+                <th className="px-md py-sm font-medium">Owner</th>
+                <th className="px-md py-sm font-medium">Order</th>
+                <th className="px-md py-sm font-medium">Admin Pool</th>
+                <th className="px-md py-sm font-medium">Status</th>
+                <th className="px-md py-sm font-medium">TXT verify</th>
+                <th className="px-md py-sm font-medium">MX → Google</th>
+                <th className="px-md py-sm font-medium">SPF</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="text-body text-text-primary divide-y divide-border-base">
               {filtered.map((d) => (
                 <Row key={d.id} d={d} dns={dnsResults[d.domain]} />
               ))}
             </tbody>
           </table>
         </div>
-        {list.isLoading && <div className="py-8 text-center text-slate-500">Loading...</div>}
+        {list.isLoading && (
+          <div className="py-xl text-center text-text-muted">Loading...</div>
+        )}
         {!list.isLoading && filtered.length === 0 && (
-          <div className="py-8 text-center text-slate-500">No domains match the filters.</div>
+          <div className="py-xl text-center text-text-muted">No domains match the filters.</div>
         )}
       </div>
     </div>
@@ -237,61 +262,78 @@ export default function DomainHealth() {
 
 function Row({ d, dns }: { d: DomainHealthRow; dns?: DnsCheckResult }) {
   return (
-    <tr className="border-b border-slate-100 hover:bg-slate-50 align-top">
-      <td className="py-2 font-mono text-xs">{d.domain}</td>
-      <td>
-        <span className={`badge ${d.kind === "admin_pool" ? "bg-purple-100 text-purple-700" : "bg-blue-100 text-blue-700"}`}>
+    <tr className="hover:bg-bg-app transition-colors align-top">
+      <td className="px-md py-sm font-mono text-caption">{d.domain}</td>
+      <td className="px-md py-sm">
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
+            d.kind === "admin_pool"
+              ? "bg-info-bg text-status-pending-text border-info/20"
+              : "bg-success-bg text-status-active-text border-success/20"
+          }`}
+        >
           {kindLabel(d.kind)}
         </span>
       </td>
-      <td className="text-xs">
+      <td className="px-md py-sm text-caption">
         {d.client ? (
-          <Link to={`/clients/${d.client.id}`} className="text-blue-600 hover:underline">
+          <Link
+            to={`/clients/${d.client.id}`}
+            className="text-brand-primary hover:text-brand-primary-hover hover:underline"
+          >
             {d.client.fullName}
           </Link>
         ) : d.adminPool ? (
-          <span className="text-slate-700">{d.adminPool.primaryEmail}</span>
+          <span className="text-text-secondary">{d.adminPool.primaryEmail}</span>
         ) : (
           "—"
         )}
       </td>
-      <td className="text-xs">
+      <td className="px-md py-sm text-caption">
         {d.order ? (
           <div>
-            <Link to={`/orders/${d.order.id}`} className="text-blue-600 hover:underline font-mono">
+            <Link
+              to={`/orders/${d.order.id}`}
+              className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
+            >
               {d.order.orderNumber}
             </Link>
-            <div className="text-[10px] text-slate-500 mt-0.5">{d.order.status}</div>
+            <div className="text-[10px] text-text-muted mt-0.5">{d.order.status}</div>
           </div>
         ) : (
           "—"
         )}
       </td>
-      <td className="text-xs">
+      <td className="px-md py-sm text-caption">
         {d.adminPool ? (
-          <Link to={`/admin-pools/${d.adminPool.id}`} className="text-slate-700 hover:underline">
+          <Link
+            to={`/admin-pools/${d.adminPool.id}`}
+            className="text-text-secondary hover:text-brand-primary hover:underline"
+          >
             {d.adminPool.displayName}
           </Link>
         ) : (
           "—"
         )}
       </td>
-      <td>
-        <span className="badge bg-slate-100 text-slate-700">{d.status}</span>
+      <td className="px-md py-sm">
+        <span className="inline-flex items-center px-2 py-0.5 rounded text-caption border bg-bg-muted text-text-secondary border-border-base">
+          {d.status}
+        </span>
       </td>
-      <td>{check(dns?.txt.some((t) => t.isGoogleVerification))}</td>
-      <td>{check(dns?.hasGoogleMx)}</td>
-      <td>{check(dns?.hasGoogleSpf)}</td>
+      <td className="px-md py-sm">{check(dns?.txt.some((t) => t.isGoogleVerification))}</td>
+      <td className="px-md py-sm">{check(dns?.hasGoogleMx)}</td>
+      <td className="px-md py-sm">{check(dns?.hasGoogleSpf)}</td>
     </tr>
   );
 }
 
 function check(value: boolean | undefined) {
-  if (value === undefined) return <span className="text-slate-400 text-xs">—</span>;
+  if (value === undefined) return <span className="text-text-muted text-caption">—</span>;
   return value ? (
-    <span className="text-emerald-700 text-sm">✓</span>
+    <span className="material-symbols-outlined text-status-active-text text-[18px]">check_circle</span>
   ) : (
-    <span className="text-red-700 text-sm">✗</span>
+    <span className="material-symbols-outlined text-status-failed-text text-[18px]">cancel</span>
   );
 }
 

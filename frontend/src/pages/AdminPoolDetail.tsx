@@ -9,24 +9,24 @@ import type {
 } from "../api/types";
 
 const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
-  pending_provision: "bg-slate-100 text-slate-700",
-  provisioning: "bg-blue-100 text-blue-700",
-  active: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
-  cancelled: "bg-slate-100 text-slate-500",
+  pending_provision: "bg-bg-muted text-text-secondary border-border-base",
+  provisioning: "bg-info-bg text-status-pending-text border-info/20",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
+  cancelled: "bg-bg-muted text-text-muted border-border-base",
 };
 const USER_BADGE: Record<OrderUserStatus, string> = {
-  pending: "bg-slate-100 text-slate-700",
-  active: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
-  deleted: "bg-slate-100 text-slate-500",
+  pending: "bg-bg-muted text-text-secondary border-border-base",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
+  deleted: "bg-bg-muted text-text-muted border-border-base",
 };
 const VERIFY_BADGE: Record<DomainVerifyStatus, string> = {
-  unverified: "bg-slate-100 text-slate-700",
-  pending_dns: "bg-amber-100 text-amber-800",
-  verifying: "bg-blue-100 text-blue-700",
-  verified: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
+  unverified: "bg-bg-muted text-text-secondary border-border-base",
+  pending_dns: "bg-warning-bg text-status-warning-text border-warning/20",
+  verifying: "bg-info-bg text-status-pending-text border-info/20",
+  verified: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
 };
 
 type Tab = "active" | "cancelled" | "all";
@@ -47,88 +47,75 @@ export default function AdminPoolDetail() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-usage", id] }),
   });
 
-  if (usage.isLoading) return <div>Loading...</div>;
-  if (!usage.data) return <div>Not found</div>;
+  if (usage.isLoading) return <div className="text-text-muted">Loading...</div>;
+  if (!usage.data) return <div className="text-text-muted">Not found</div>;
   const u = usage.data;
 
   const filteredDomains =
     tab === "active"
       ? u.domains.filter((d) => d.status !== "cancelled")
       : tab === "cancelled"
-      ? u.domains.filter((d) => d.status === "cancelled")
-      : u.domains;
+        ? u.domains.filter((d) => d.status === "cancelled")
+        : u.domains;
 
   const filteredUsers =
     tab === "active"
       ? u.users.filter((x) => x.status !== "deleted")
       : tab === "cancelled"
-      ? u.users.filter((x) => x.status === "deleted")
-      : u.users;
+        ? u.users.filter((x) => x.status === "deleted")
+        : u.users;
 
   return (
-    <div className="max-w-6xl">
-      <Link to="/admin-pools" className="text-blue-600 text-sm hover:underline">
-        ← Back to admin pools
+    <div className="flex flex-col gap-lg max-w-6xl">
+      <Link
+        to="/admin-pools"
+        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
+      >
+        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+        Back to admin pools
       </Link>
-      <div className="flex items-baseline justify-between mt-2 mb-6">
+
+      <div className="flex items-end justify-between">
         <div>
-          <h1 className="text-2xl font-semibold">{u.admin.displayName}</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            {u.admin.domain} · {u.admin.primaryEmail}
-            {u.admin.skuId && ` · SKU ${u.admin.skuId}`}
+          <h1 className="text-display font-display text-text-primary tracking-tight">
+            {u.admin.displayName}
+          </h1>
+          <p className="text-body text-text-secondary mt-1">
+            <span className="font-mono">{u.admin.domain}</span> · {u.admin.primaryEmail}
+            {u.admin.skuId && <span className="text-text-muted"> · SKU {u.admin.skuId}</span>}
           </p>
         </div>
-        <div className="flex gap-2">
-          <button
-            className="btn-secondary"
-            onClick={() => sync.mutate()}
-            disabled={sync.isPending}
-          >
+        <div className="flex gap-sm">
+          <button className="btn-secondary" onClick={() => sync.mutate()} disabled={sync.isPending}>
+            <span className={`material-symbols-outlined text-[18px] ${sync.isPending ? "spinner" : ""}`}>
+              sync
+            </span>
             {sync.isPending ? "Syncing..." : "Sync now"}
           </button>
           <Link to={`/admin-pools/${u.admin.id}/edit`} className="btn-secondary">
+            <span className="material-symbols-outlined text-[18px]">edit</span>
             Edit
           </Link>
         </div>
       </div>
 
-      <div className="grid grid-cols-4 gap-3 mb-6">
-        <Stat
-          label="Active Domains"
-          value={u.stats.activeDomains}
-          tone="text-emerald-700"
-        />
-        <Stat
-          label="Active Users"
-          value={u.stats.activeUsers}
-          tone="text-emerald-700"
-        />
-        <Stat
-          label="Cancelled Domains"
-          value={u.stats.cancelledDomains}
-          tone="text-slate-500"
-        />
-        <Stat
-          label="Cancelled Users"
-          value={u.stats.cancelledUsers}
-          tone="text-slate-500"
-        />
+      <div className="grid grid-cols-4 gap-md">
+        <Stat label="Active Domains" value={u.stats.activeDomains} tone="success" />
+        <Stat label="Active Users" value={u.stats.activeUsers} tone="success" />
+        <Stat label="Cancelled Domains" value={u.stats.cancelledDomains} tone="muted" />
+        <Stat label="Cancelled Users" value={u.stats.cancelledUsers} tone="muted" />
         <Stat label="Total Licenses" value={u.admin.totalLicenses} />
         <Stat label="Used Right Now" value={u.stats.activeUsers} />
         <Stat
           label="Free"
           value={u.admin.totalLicenses - u.stats.activeUsers}
-          tone={
-            u.admin.totalLicenses - u.stats.activeUsers <= 2
-              ? "text-red-700"
-              : "text-emerald-700"
-          }
+          tone={u.admin.totalLicenses - u.stats.activeUsers <= 2 ? "danger" : "success"}
         />
         <Stat label="Unique Clients" value={u.stats.uniqueClientsActive} />
       </div>
 
-      <div className="card">
-        <div className="flex gap-2 mb-4 border-b border-slate-200">
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
+        <div className="px-md py-sm border-b border-border-base flex gap-sm">
           <TabBtn
             label={`Active (${u.stats.activeDomains}/${u.stats.activeUsers})`}
             active={tab === "active"}
@@ -144,7 +131,7 @@ export default function AdminPoolDetail() {
             active={tab === "all"}
             onClick={() => setTab("all")}
           />
-          <div className="ml-auto flex gap-2">
+          <div className="ml-auto flex gap-sm">
             <TabBtn
               label="Domains view"
               active={view === "domains"}
@@ -167,69 +154,73 @@ export default function AdminPoolDetail() {
     </div>
   );
 
-  function DomainsTable({
-    rows,
-  }: {
-    rows: typeof u.domains;
-  }) {
+  function DomainsTable({ rows }: { rows: typeof u.domains }) {
     if (rows.length === 0) {
-      return <div className="py-8 text-center text-slate-500">No domains.</div>;
+      return <div className="py-xl text-center text-text-muted">No domains.</div>;
     }
     return (
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-left text-slate-500 border-b border-slate-200">
+        <table className="w-full text-left border-collapse">
+          <thead className="bg-bg-muted text-label text-text-secondary">
             <tr>
-              <th className="py-2">Domain</th>
-              <th>Client</th>
-              <th>Order</th>
-              <th>Users</th>
-              <th>Status</th>
-              <th>Verify</th>
-              <th>Added</th>
-              <th>Removed</th>
-              <th>Duration</th>
+              <th className="px-md py-sm font-medium">Domain</th>
+              <th className="px-md py-sm font-medium">Client</th>
+              <th className="px-md py-sm font-medium">Order</th>
+              <th className="px-md py-sm font-medium">Users</th>
+              <th className="px-md py-sm font-medium">Status</th>
+              <th className="px-md py-sm font-medium">Verify</th>
+              <th className="px-md py-sm font-medium">Added</th>
+              <th className="px-md py-sm font-medium">Removed</th>
+              <th className="px-md py-sm font-medium">Duration</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="text-body text-text-primary divide-y divide-border-base">
             {rows.map((d) => (
-              <tr key={d.id} className="border-b border-slate-100 hover:bg-slate-50">
-                <td className="py-2 font-mono text-xs">{d.domain}</td>
-                <td>
+              <tr key={d.id} className="hover:bg-bg-app transition-colors">
+                <td className="px-md py-sm font-mono text-caption">{d.domain}</td>
+                <td className="px-md py-sm">
                   <Link
                     to={`/clients/${d.order.client.id}`}
-                    className="text-blue-600 hover:underline"
+                    className="text-brand-primary hover:text-brand-primary-hover hover:underline"
                   >
                     {d.order.client.fullName}
                   </Link>
-                  <div className="text-xs text-slate-500">{d.order.client.email}</div>
+                  <div className="text-caption text-text-muted">{d.order.client.email}</div>
                 </td>
-                <td>
+                <td className="px-md py-sm">
                   <Link
                     to={`/orders/${d.order.id}`}
-                    className="text-blue-600 hover:underline font-mono text-xs"
+                    className="font-mono text-caption text-brand-primary hover:text-brand-primary-hover hover:underline"
                   >
                     {d.order.orderNumber}
                   </Link>
                 </td>
-                <td className="text-xs">
+                <td className="px-md py-sm text-caption">
                   {d.activeUserCount}/{d.userCount}
                 </td>
-                <td>
-                  <span className={`badge ${DOMAIN_BADGE[d.status]}`}>{d.status}</span>
+                <td className="px-md py-sm">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${DOMAIN_BADGE[d.status]}`}
+                  >
+                    {d.status}
+                  </span>
                 </td>
-                <td>
-                  <span className={`badge ${VERIFY_BADGE[d.verificationStatus]}`}>
+                <td className="px-md py-sm">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${VERIFY_BADGE[d.verificationStatus]}`}
+                  >
                     {d.verificationStatus}
                   </span>
                 </td>
-                <td className="text-xs text-slate-500">
+                <td className="px-md py-sm text-caption text-text-muted">
                   {d.addedAt && new Date(d.addedAt).toLocaleDateString()}
                 </td>
-                <td className="text-xs text-slate-500">
+                <td className="px-md py-sm text-caption text-text-muted">
                   {d.removedAt && new Date(d.removedAt).toLocaleDateString()}
                 </td>
-                <td className="text-xs">{d.durationDays !== null ? `${d.durationDays}d` : "—"}</td>
+                <td className="px-md py-sm text-caption">
+                  {d.durationDays !== null ? `${d.durationDays}d` : "—"}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -238,62 +229,64 @@ export default function AdminPoolDetail() {
     );
   }
 
-  function UsersTable({
-    rows,
-  }: {
-    rows: typeof u.users;
-  }) {
+  function UsersTable({ rows }: { rows: typeof u.users }) {
     if (rows.length === 0) {
-      return <div className="py-8 text-center text-slate-500">No users.</div>;
+      return <div className="py-xl text-center text-text-muted">No users.</div>;
     }
     return (
       <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead className="text-left text-slate-500 border-b border-slate-200">
+        <table className="w-full text-left border-collapse">
+          <thead className="bg-bg-muted text-label text-text-secondary">
             <tr>
-              <th className="py-2">Email</th>
-              <th>Name</th>
-              <th>Domain</th>
-              <th>Client</th>
-              <th>Order</th>
-              <th>Status</th>
-              <th>Provisioned</th>
-              <th>Deleted</th>
-              <th>Duration</th>
+              <th className="px-md py-sm font-medium">Email</th>
+              <th className="px-md py-sm font-medium">Name</th>
+              <th className="px-md py-sm font-medium">Domain</th>
+              <th className="px-md py-sm font-medium">Client</th>
+              <th className="px-md py-sm font-medium">Order</th>
+              <th className="px-md py-sm font-medium">Status</th>
+              <th className="px-md py-sm font-medium">Provisioned</th>
+              <th className="px-md py-sm font-medium">Deleted</th>
+              <th className="px-md py-sm font-medium">Duration</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="text-body text-text-primary divide-y divide-border-base">
             {rows.map((x) => (
-              <tr key={x.id} className="border-b border-slate-100 hover:bg-slate-50">
-                <td className="py-2 font-mono text-xs">{x.email}</td>
-                <td className="text-xs">{x.fullName}</td>
-                <td className="text-xs">{x.domain}</td>
-                <td>
+              <tr key={x.id} className="hover:bg-bg-app transition-colors">
+                <td className="px-md py-sm font-mono text-caption">{x.email}</td>
+                <td className="px-md py-sm text-caption">{x.fullName}</td>
+                <td className="px-md py-sm font-mono text-caption text-text-secondary">{x.domain}</td>
+                <td className="px-md py-sm">
                   <Link
                     to={`/clients/${x.order.client.id}`}
-                    className="text-blue-600 hover:underline"
+                    className="text-brand-primary hover:text-brand-primary-hover hover:underline"
                   >
                     {x.order.client.fullName}
                   </Link>
                 </td>
-                <td>
+                <td className="px-md py-sm">
                   <Link
                     to={`/orders/${x.order.id}`}
-                    className="text-blue-600 hover:underline font-mono text-xs"
+                    className="font-mono text-caption text-brand-primary hover:text-brand-primary-hover hover:underline"
                   >
                     {x.order.orderNumber}
                   </Link>
                 </td>
-                <td>
-                  <span className={`badge ${USER_BADGE[x.status]}`}>{x.status}</span>
+                <td className="px-md py-sm">
+                  <span
+                    className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${USER_BADGE[x.status]}`}
+                  >
+                    {x.status}
+                  </span>
                 </td>
-                <td className="text-xs text-slate-500">
+                <td className="px-md py-sm text-caption text-text-muted">
                   {x.provisionedAt && new Date(x.provisionedAt).toLocaleDateString()}
                 </td>
-                <td className="text-xs text-slate-500">
+                <td className="px-md py-sm text-caption text-text-muted">
                   {x.deletedAt && new Date(x.deletedAt).toLocaleDateString()}
                 </td>
-                <td className="text-xs">{x.durationDays !== null ? `${x.durationDays}d` : "—"}</td>
+                <td className="px-md py-sm text-caption">
+                  {x.durationDays !== null ? `${x.durationDays}d` : "—"}
+                </td>
               </tr>
             ))}
           </tbody>
@@ -303,11 +296,27 @@ export default function AdminPoolDetail() {
   }
 }
 
-function Stat({ label, value, tone }: { label: string; value: number; tone?: string }) {
+function Stat({
+  label,
+  value,
+  tone,
+}: {
+  label: string;
+  value: number;
+  tone?: "success" | "danger" | "muted";
+}) {
+  const valueColor =
+    tone === "success"
+      ? "text-status-active-text"
+      : tone === "danger"
+        ? "text-status-failed-text"
+        : tone === "muted"
+          ? "text-text-muted"
+          : "text-text-primary";
   return (
-    <div className="card !p-4">
-      <div className="text-xs uppercase text-slate-500">{label}</div>
-      <div className={`text-2xl font-semibold mt-1 ${tone ?? ""}`}>{value}</div>
+    <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
+      <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>
+      <div className={`text-h2 font-display mt-1 ${valueColor}`}>{value}</div>
     </div>
   );
 }
@@ -324,10 +333,10 @@ function TabBtn({
   return (
     <button
       onClick={onClick}
-      className={`px-3 py-2 text-sm font-medium border-b-2 transition ${
+      className={`px-sm py-sm text-label font-medium border-b-2 transition ${
         active
-          ? "border-blue-600 text-blue-600"
-          : "border-transparent text-slate-500 hover:text-slate-900"
+          ? "border-brand-primary text-brand-primary"
+          : "border-transparent text-text-muted hover:text-text-primary"
       }`}
     >
       {label}

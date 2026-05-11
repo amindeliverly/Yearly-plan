@@ -5,12 +5,12 @@ import { orders } from "../api/endpoints";
 import type { OrderStatus } from "../api/types";
 
 const STATUS_BADGE: Record<OrderStatus, string> = {
-  pending: "bg-slate-100 text-slate-700",
-  provisioning: "bg-blue-100 text-blue-700",
-  active: "bg-emerald-100 text-emerald-700",
-  partially_active: "bg-amber-100 text-amber-800",
-  cancelled: "bg-slate-100 text-slate-500",
-  expired: "bg-orange-100 text-orange-800",
+  pending: "bg-bg-muted text-text-secondary border-border-base",
+  provisioning: "bg-info-bg text-status-pending-text border-info/20",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
+  cancelled: "bg-bg-muted text-text-muted border-border-base",
+  expired: "bg-danger-bg text-status-failed-text border-danger/20",
 };
 
 export default function Orders() {
@@ -19,8 +19,7 @@ export default function Orders() {
 
   const list = useQuery({
     queryKey: ["orders", { search, status }],
-    queryFn: () =>
-      orders.list({ search, ...(status && { status }), limit: 200 }),
+    queryFn: () => orders.list({ search, ...(status && { status }), limit: 200 }),
     refetchInterval: status === "provisioning" || status === "pending" ? 5000 : false,
   });
 
@@ -36,52 +35,83 @@ export default function Orders() {
   });
 
   return (
-    <div>
-      <div className="flex items-baseline justify-between mb-6">
-        <h1 className="text-2xl font-semibold">Orders</h1>
+    <div className="flex flex-col gap-lg">
+      <div className="flex justify-between items-end">
+        <div>
+          <h1 className="text-display font-display text-text-primary tracking-tight">Orders</h1>
+          <p className="text-body text-text-secondary mt-1">
+            Subscriptions and provisioning jobs across all clients.
+          </p>
+        </div>
         <Link to="/orders/new" className="btn-primary">
-          + New Order
+          <span className="material-symbols-outlined text-[18px]">add</span>
+          New Order
         </Link>
       </div>
 
-      <div className="grid grid-cols-3 gap-4 mb-6">
+      <div className="grid grid-cols-3 gap-md">
         <button
           onClick={() => setStatus("")}
-          className={`card text-left ${status === "" ? "ring-2 ring-blue-500" : ""}`}
+          className={`bg-bg-surface border rounded-lg p-md shadow-sm text-left transition-all ${
+            status === ""
+              ? "border-brand-primary ring-2 ring-brand-primary/20"
+              : "border-border-base hover:border-text-muted"
+          }`}
         >
-          <div className="text-xs uppercase text-slate-500">All orders</div>
-          <div className="text-3xl font-semibold mt-1">{list.data?.total ?? "—"}</div>
+          <div className="text-caption uppercase tracking-wider text-text-muted">All orders</div>
+          <div className="text-h2 font-display mt-2 text-text-primary">
+            {list.data?.total ?? "—"}
+          </div>
         </button>
         <button
           onClick={() => setStatus("pending")}
-          className={`card text-left ${status === "pending" ? "ring-2 ring-amber-500" : ""}`}
+          className={`bg-warning-bg border rounded-lg p-md shadow-sm text-left transition-all ${
+            status === "pending"
+              ? "border-warning ring-2 ring-warning/20"
+              : "border-warning/20 hover:border-warning"
+          }`}
         >
-          <div className="text-xs uppercase text-slate-500">Pending</div>
-          <div className="text-3xl font-semibold mt-1 text-amber-700">
+          <div className="text-caption uppercase tracking-wider text-status-warning-text flex items-center gap-1">
+            <span className="material-symbols-outlined text-[14px]">schedule</span>
+            Pending
+          </div>
+          <div className="text-h2 font-display mt-2 text-status-warning-text">
             {pendingCount.data?.total ?? "—"}
           </div>
         </button>
         <button
           onClick={() => setStatus("provisioning")}
-          className={`card text-left ${status === "provisioning" ? "ring-2 ring-blue-500" : ""}`}
+          className={`bg-info-bg border rounded-lg p-md shadow-sm text-left transition-all ${
+            status === "provisioning"
+              ? "border-info ring-2 ring-info/20"
+              : "border-info/20 hover:border-info"
+          }`}
         >
-          <div className="text-xs uppercase text-slate-500">Provisioning</div>
-          <div className="text-3xl font-semibold mt-1 text-blue-700">
+          <div className="text-caption uppercase tracking-wider text-status-pending-text flex items-center gap-1">
+            <span className="material-symbols-outlined text-[14px] spinner">sync</span>
+            Provisioning
+          </div>
+          <div className="text-h2 font-display mt-2 text-status-pending-text">
             {provisioningCount.data?.total ?? "—"}
           </div>
         </button>
       </div>
 
-      <div className="card">
-        <div className="flex gap-3 mb-4">
-          <input
-            className="input flex-1"
-            placeholder="Search by order #, client, email, or domain..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden flex flex-col">
+        <div className="p-md border-b border-border-base flex justify-between items-center gap-md">
+          <div className="relative flex-1 max-w-md">
+            <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
+              search
+            </span>
+            <input
+              className="w-full pl-10 pr-4 py-2 bg-bg-surface border border-border-base rounded text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary"
+              placeholder="Search by order #, client, email, or domain..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
           <select
-            className="input w-48"
+            className="bg-bg-surface border border-border-base rounded py-1.5 pl-3 pr-8 text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary cursor-pointer"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
@@ -96,46 +126,58 @@ export default function Orders() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-slate-500 border-b border-slate-200">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
-                <th className="py-2">Order #</th>
-                <th>Client</th>
-                <th>Domains</th>
-                <th>Seats</th>
-                <th>Plan</th>
-                <th>Status</th>
-                <th>Created</th>
-                <th>Renewal</th>
+                <th className="px-md py-sm font-medium">Order #</th>
+                <th className="px-md py-sm font-medium">Client</th>
+                <th className="px-md py-sm font-medium">Domains</th>
+                <th className="px-md py-sm font-medium text-right">Seats</th>
+                <th className="px-md py-sm font-medium">Plan</th>
+                <th className="px-md py-sm font-medium">Status</th>
+                <th className="px-md py-sm font-medium">Created</th>
+                <th className="px-md py-sm font-medium">Renewal</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="text-body text-text-primary divide-y divide-border-base">
               {list.data?.items.map((o) => (
-                <tr key={o.id} className="border-b border-slate-100 hover:bg-slate-50 align-top">
-                  <td className="py-2 font-medium">
-                    <Link to={`/orders/${o.id}`} className="text-blue-600 hover:underline font-mono">
+                <tr key={o.id} className="hover:bg-bg-app transition-colors align-top">
+                  <td className="px-md py-sm whitespace-nowrap">
+                    <Link
+                      to={`/orders/${o.id}`}
+                      className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
+                    >
                       {o.orderNumber}
                     </Link>
                   </td>
-                  <td>
-                    <Link to={`/clients/${o.client.id}`} className="text-slate-900 hover:underline">
+                  <td className="px-md py-sm">
+                    <Link
+                      to={`/clients/${o.client.id}`}
+                      className="text-text-primary hover:text-brand-primary hover:underline font-medium"
+                    >
                       {o.client.fullName}
                     </Link>
-                    <div className="text-xs text-slate-500">{o.client.email}</div>
+                    <div className="text-caption text-text-muted">{o.client.email}</div>
                   </td>
-                  <td className="text-xs">
+                  <td className="px-md py-sm font-mono text-[13px] text-text-secondary">
                     {o.domains.slice(0, 3).map((d) => d.domain).join(", ")}
-                    {o.domains.length > 3 && ` +${o.domains.length - 3}`}
+                    {o.domains.length > 3 && (
+                      <span className="text-text-muted"> +{o.domains.length - 3}</span>
+                    )}
                   </td>
-                  <td>{o.totalSeats}</td>
-                  <td className="text-xs">{o.subscriptionType}</td>
-                  <td>
-                    <span className={`badge ${STATUS_BADGE[o.status]}`}>{o.status}</span>
+                  <td className="px-md py-sm whitespace-nowrap text-right">{o.totalSeats}</td>
+                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
+                    {o.subscriptionType}
                   </td>
-                  <td className="text-xs text-slate-500">
+                  <td className="px-md py-sm whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${STATUS_BADGE[o.status]}`}>
+                      {o.status}
+                    </span>
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
                     {new Date(o.createdAt).toLocaleDateString()}
                   </td>
-                  <td className="text-xs text-slate-500">
+                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
                     {new Date(o.renewalDate).toLocaleDateString()}
                   </td>
                 </tr>
@@ -143,9 +185,11 @@ export default function Orders() {
             </tbody>
           </table>
         </div>
-        {list.isLoading && <div className="py-8 text-center text-slate-500">Loading...</div>}
+        {list.isLoading && (
+          <div className="py-xl text-center text-text-muted">Loading...</div>
+        )}
         {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
-          <div className="py-8 text-center text-slate-500">No orders.</div>
+          <div className="py-xl text-center text-text-muted">No orders.</div>
         )}
       </div>
     </div>

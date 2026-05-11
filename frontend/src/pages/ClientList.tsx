@@ -2,18 +2,20 @@ import { useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { clients } from "../api/endpoints";
+import { usePermission } from "../hooks/usePermission";
 
-const STATUS_BADGE: Record<string, string> = {
-  active: "bg-emerald-100 text-emerald-700",
-  cancelled: "bg-slate-100 text-slate-700",
-  pending_cancel: "bg-amber-100 text-amber-800",
-  suspended: "bg-red-100 text-red-700",
-  transferred: "bg-blue-100 text-blue-700",
-};
+function statusBadge(status: string): string {
+  if (status === "active") return "bg-success-bg text-status-active-text border-success/20";
+  if (status === "pending_cancel") return "bg-warning-bg text-status-warning-text border-warning/20";
+  if (status === "suspended") return "bg-danger-bg text-status-failed-text border-danger/20";
+  if (status === "transferred") return "bg-info-bg text-status-pending-text border-info/20";
+  return "bg-bg-muted text-text-secondary border-border-base";
+}
 
 export default function ClientList() {
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<string>("");
+  const perm = usePermission();
 
   const list = useQuery({
     queryKey: ["clients", { search, status }],
@@ -21,21 +23,37 @@ export default function ClientList() {
   });
 
   return (
-    <div>
-      <div className="flex items-baseline justify-between mb-6">
-        <h1 className="text-2xl font-semibold">Clients</h1>
-        <Link to="/orders/new" className="btn-primary">+ New Order / Client</Link>
+    <div className="flex flex-col gap-lg">
+      <div className="flex justify-between items-end">
+        <div>
+          <h1 className="text-display font-display text-text-primary tracking-tight">Clients</h1>
+          <p className="text-body text-text-secondary mt-1">
+            All clients with active or historical Google Workspace orders.
+          </p>
+        </div>
+        {perm.isSupport && (
+          <Link to="/orders/new" className="btn-primary">
+            <span className="material-symbols-outlined text-[18px]">add</span>
+            New Order / Client
+          </Link>
+        )}
       </div>
-      <div className="card">
-        <div className="flex gap-3 mb-4">
-          <input
-            className="input flex-1"
-            placeholder="Search by name, email, domain, or company..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden flex flex-col">
+        <div className="p-md border-b border-border-base flex justify-between items-center gap-md">
+          <div className="relative flex-1 max-w-md">
+            <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
+              search
+            </span>
+            <input
+              className="w-full pl-10 pr-4 py-2 bg-bg-surface border border-border-base rounded text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary"
+              placeholder="Search by name, email, domain, or company..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
           <select
-            className="input w-48"
+            className="bg-bg-surface border border-border-base rounded py-1.5 pl-3 pr-8 text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary cursor-pointer"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
@@ -49,37 +67,46 @@ export default function ClientList() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-slate-500 border-b border-slate-200">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
-                <th className="py-2">Client</th>
-                <th>Email</th>
-                <th>Domain</th>
-                <th>Admin Pool</th>
-                <th>Status</th>
-                <th>Provisioned</th>
+                <th className="px-md py-sm font-medium">Client</th>
+                <th className="px-md py-sm font-medium">Email</th>
+                <th className="px-md py-sm font-medium">Domain</th>
+                <th className="px-md py-sm font-medium">Admin Pool</th>
+                <th className="px-md py-sm font-medium">Status</th>
+                <th className="px-md py-sm font-medium">Provisioned</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="text-body text-text-primary divide-y divide-border-base">
               {list.data?.items.map((c) => (
-                <tr key={c.id} className="border-b border-slate-100 hover:bg-slate-50">
-                  <td className="py-2 font-medium">
-                    <Link to={`/clients/${c.id}`} className="text-blue-600 hover:underline">
+                <tr key={c.id} className="hover:bg-bg-app transition-colors">
+                  <td className="px-md py-sm">
+                    <Link
+                      to={`/clients/${c.id}`}
+                      className="font-medium text-brand-primary hover:text-brand-primary-hover hover:underline"
+                    >
                       {c.fullName}
                     </Link>
                     {c.companyName && (
-                      <div className="text-xs text-slate-500">{c.companyName}</div>
+                      <div className="text-caption text-text-muted">{c.companyName}</div>
                     )}
                   </td>
-                  <td>{c.email}</td>
-                  <td>{c.primaryDomain}</td>
-                  <td className="text-xs">{c.assignedAdmin?.displayName ?? "—"}</td>
-                  <td>
-                    <span className={`badge ${STATUS_BADGE[c.status] ?? "bg-slate-100"}`}>
+                  <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
+                    {c.email}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
+                    {c.primaryDomain}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
+                    {c.assignedAdmin?.displayName ?? "—"}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${statusBadge(c.status)}`}>
                       {c.status}
                     </span>
                   </td>
-                  <td className="text-xs text-slate-500">
+                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
                     {c.provisionedAt ? new Date(c.provisionedAt).toLocaleDateString() : "—"}
                   </td>
                 </tr>
@@ -87,9 +114,11 @@ export default function ClientList() {
             </tbody>
           </table>
         </div>
-        {list.isLoading && <div className="py-8 text-center text-slate-500">Loading...</div>}
+        {list.isLoading && (
+          <div className="py-xl text-center text-text-muted">Loading...</div>
+        )}
         {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
-          <div className="py-8 text-center text-slate-500">No clients found.</div>
+          <div className="py-xl text-center text-text-muted">No clients found.</div>
         )}
       </div>
     </div>

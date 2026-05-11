@@ -44,17 +44,29 @@ export default function CancelClient() {
 
   if (scheduled) {
     return (
-      <div className="max-w-2xl">
-        <h1 className="text-2xl font-semibold mb-6">Cancellation Scheduled</h1>
-        <div className="card bg-amber-50 border-amber-200">
-          <div className="font-semibold text-amber-900">Pending cancellation — undo window active</div>
-          <p className="text-sm text-slate-700 mt-2">
+      <div className="flex flex-col gap-lg max-w-2xl">
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Cancellation Scheduled
+        </h1>
+        <div className="bg-warning-bg border border-warning/20 rounded-xl shadow-sm p-lg">
+          <div className="flex items-center gap-sm text-h3 font-h3 text-status-warning-text">
+            <span className="material-symbols-outlined text-[20px]">schedule</span>
+            Pending cancellation — undo window active
+          </div>
+          <p className="text-body text-text-secondary mt-sm">
             The Google Workspace user and domain will be removed at:
           </p>
-          <p className="font-mono text-sm mt-1">{new Date(scheduled.scheduledFor).toLocaleString()}</p>
-          <p className="text-xs text-slate-500 mt-3">Job ID: {scheduled.jobId}</p>
-          <div className="flex gap-3 mt-4">
-            <button onClick={() => cancel.mutate(scheduled.jobId)} className="btn-secondary" disabled={cancel.isPending}>
+          <p className="font-mono text-body text-text-primary mt-1">
+            {new Date(scheduled.scheduledFor).toLocaleString()}
+          </p>
+          <p className="text-caption text-text-muted mt-md">Job ID: {scheduled.jobId}</p>
+          <div className="flex gap-sm mt-md">
+            <button
+              onClick={() => cancel.mutate(scheduled.jobId)}
+              className="btn-secondary"
+              disabled={cancel.isPending}
+            >
+              <span className="material-symbols-outlined text-[18px]">undo</span>
               {cancel.isPending ? "Undoing..." : "Undo Cancellation"}
             </button>
           </div>
@@ -64,11 +76,17 @@ export default function CancelClient() {
   }
 
   return (
-    <div className="max-w-2xl">
-      <h1 className="text-2xl font-semibold mb-6">Cancel Client</h1>
-      <div className="card mb-6">
+    <div className="flex flex-col gap-lg max-w-2xl">
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">Cancel Client</h1>
+        <p className="text-body text-text-secondary mt-1">
+          Look up a domain in your admin pools, then schedule its cancellation.
+        </p>
+      </div>
+
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
         <label className="label">Client domain</label>
-        <div className="flex gap-3">
+        <div className="flex gap-sm">
           <input
             className="input flex-1"
             value={domain}
@@ -80,52 +98,65 @@ export default function CancelClient() {
             onClick={() => lookup.mutate(domain)}
             disabled={!domain || lookup.isPending}
           >
+            <span className={`material-symbols-outlined text-[18px] ${lookup.isPending ? "spinner" : ""}`}>
+              search
+            </span>
             Look up
           </button>
         </div>
-        {error && <div className="text-red-700 text-sm mt-3">{error}</div>}
+        {error && (
+          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-sm rounded-lg mt-sm">
+            {error}
+          </div>
+        )}
       </div>
 
       {looked && (
-        <div className="card bg-red-50 border-red-200">
-          <h2 className="text-lg font-semibold text-red-900 mb-3">Confirm cancellation</h2>
-          <dl className="text-sm space-y-2">
-            <div className="flex">
-              <dt className="w-32 text-slate-600">Client:</dt>
-              <dd className="font-medium">{looked.client.fullName}</dd>
-            </div>
-            <div className="flex">
-              <dt className="w-32 text-slate-600">Email:</dt>
-              <dd>{looked.client.email}</dd>
-            </div>
-            <div className="flex">
-              <dt className="w-32 text-slate-600">Domain:</dt>
-              <dd>{looked.domain}</dd>
-            </div>
-            <div className="flex">
-              <dt className="w-32 text-slate-600">Admin pool:</dt>
-              <dd>{looked.adminAccount.displayName} ({looked.adminAccount.domain})</dd>
-            </div>
-            <div className="flex">
-              <dt className="w-32 text-slate-600">Provisioned:</dt>
-              <dd>{looked.client.provisionedAt && new Date(looked.client.provisionedAt).toLocaleString()}</dd>
-            </div>
+        <div className="bg-danger-bg border border-danger/20 rounded-xl shadow-sm p-lg">
+          <h2 className="text-h3 font-h3 text-status-failed-text mb-md flex items-center gap-sm">
+            <span className="material-symbols-outlined text-[20px]">warning</span>
+            Confirm cancellation
+          </h2>
+          <dl className="flex flex-col gap-sm">
+            <Row k="Client" v={looked.client.fullName} />
+            <Row k="Email" v={looked.client.email} />
+            <Row k="Domain" v={looked.domain} mono />
+            <Row
+              k="Admin pool"
+              v={`${looked.adminAccount.displayName} (${looked.adminAccount.domain})`}
+            />
+            <Row
+              k="Provisioned"
+              v={looked.client.provisionedAt ? new Date(looked.client.provisionedAt).toLocaleString() : "—"}
+            />
           </dl>
-          <p className="text-xs text-slate-600 mt-4">
+          <p className="text-caption text-text-secondary mt-md">
             The Google user will be deleted, the license freed, and the domain removed from the admin
             pool. You will have 15 minutes to undo this action before the change is committed to Google.
           </p>
-          <div className="flex gap-3 mt-4">
+          <div className="flex gap-sm mt-md">
             <button
-              className="btn-danger"
+              className="btn-danger-solid"
               onClick={() => submit.mutate({ domain: looked.domain })}
               disabled={submit.isPending}
             >
+              <span className={`material-symbols-outlined text-[18px] ${submit.isPending ? "spinner" : ""}`}>
+                cancel
+              </span>
               {submit.isPending ? "Scheduling..." : "Confirm Cancel"}
             </button>
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+function Row({ k, v, mono }: { k: string; v: string; mono?: boolean }) {
+  return (
+    <div className="flex">
+      <dt className="w-32 text-caption text-text-muted uppercase tracking-wider">{k}</dt>
+      <dd className={`text-body text-text-primary ${mono ? "font-mono" : ""}`}>{v}</dd>
     </div>
   );
 }

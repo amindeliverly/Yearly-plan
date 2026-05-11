@@ -1,27 +1,86 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { admins, licenses } from "../api/endpoints";
+import { usePermission } from "../hooks/usePermission";
 
-function StatPill({ label, value, tone }: { label: string; value: number; tone?: string }) {
+function StatTile({
+  label,
+  value,
+  icon,
+  tone,
+}: {
+  label: string;
+  value: number | string;
+  icon?: string;
+  tone?: "neutral" | "success" | "warning" | "danger";
+}) {
+  const styles = {
+    neutral: {
+      wrap: "bg-bg-surface border-border-base",
+      label: "text-text-muted",
+      value: "text-text-primary",
+    },
+    success: {
+      wrap: "bg-success-bg border-success/20",
+      label: "text-status-active-text",
+      value: "text-status-active-text",
+    },
+    warning: {
+      wrap: "bg-warning-bg border-warning/20",
+      label: "text-status-warning-text",
+      value: "text-status-warning-text",
+    },
+    danger: {
+      wrap: "bg-danger-bg border-danger/20",
+      label: "text-status-failed-text",
+      value: "text-status-failed-text",
+    },
+  }[tone ?? "neutral"];
+
   return (
-    <div className="card flex-1">
-      <div className="text-xs uppercase text-slate-500">{label}</div>
-      <div className={`text-3xl font-semibold mt-1 ${tone ?? ""}`}>{value}</div>
+    <div className={`border ${styles.wrap} rounded-lg p-sm shadow-sm flex flex-col justify-between`}>
+      <div className={`text-caption uppercase tracking-wider flex items-center gap-1 ${styles.label}`}>
+        {icon && <span className="material-symbols-outlined text-[14px]">{icon}</span>}
+        {label}
+      </div>
+      <div className={`text-h2 font-display mt-2 ${styles.value}`}>{value}</div>
     </div>
   );
 }
 
-function freeColor(free: number | null): string {
-  if (free === null) return "bg-slate-100 text-slate-700";
-  if (free <= 2) return "bg-red-100 text-red-700";
-  if (free <= 5) return "bg-amber-100 text-amber-800";
-  return "bg-emerald-100 text-emerald-700";
+function freeBadge(free: number | null): string {
+  if (free === null) return "bg-bg-muted text-text-muted";
+  if (free <= 2) return "bg-danger-bg text-status-failed-text font-bold";
+  if (free <= 5) return "bg-warning-bg text-status-warning-text font-bold";
+  return "bg-success-bg text-status-active-text font-bold";
+}
+
+function statusBadge(status: string): string {
+  if (status === "active") return "bg-success-bg text-status-active-text border-success/20";
+  if (status === "suspended") return "bg-warning-bg text-status-warning-text border-warning/20";
+  return "bg-bg-muted text-text-secondary border-border-base";
+}
+
+function relativeTime(iso: string | null | undefined): string {
+  if (!iso) return "never";
+  const diff = Date.now() - new Date(iso).getTime();
+  const minutes = Math.floor(diff / 60_000);
+  if (minutes < 1) return "just now";
+  if (minutes < 60) return `${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} hr ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days} day${days > 1 ? "s" : ""} ago`;
+  return new Date(iso).toLocaleDateString();
 }
 
 export default function LicenseInventory() {
   const [search, setSearch] = useState("");
-  const [order, setOrder] = useState<"free_licenses_asc" | "free_licenses_desc" | "name">("free_licenses_asc");
+  const [order, setOrder] = useState<"free_licenses_asc" | "free_licenses_desc" | "name">(
+    "free_licenses_asc",
+  );
   const qc = useQueryClient();
+  const perm = usePermission();
 
   const summary = useQuery({ queryKey: ["license-summary"], queryFn: licenses.summary });
   const list = useQuery({
@@ -48,98 +107,134 @@ export default function LicenseInventory() {
   });
 
   return (
-    <div>
-      <div className="flex items-baseline justify-between mb-6">
-        <h1 className="text-2xl font-semibold">License Inventory</h1>
-        <button
-          className="btn-secondary"
-          onClick={() => syncAll.mutate()}
-          disabled={syncAll.isPending}
-        >
-          {syncAll.isPending ? "Triggering..." : "Sync All Now"}
-        </button>
+    <div className="flex flex-col gap-lg">
+      <div className="flex justify-between items-end">
+        <div>
+          <h1 className="text-display font-display text-text-primary tracking-tight">
+            License Inventory
+          </h1>
+          <p className="text-body text-text-secondary mt-1">
+            Overview of your Google Workspace admin pools and license allocations.
+          </p>
+        </div>
+        {perm.isAdmin && (
+          <button
+            className="btn-primary"
+            onClick={() => syncAll.mutate()}
+            disabled={syncAll.isPending}
+          >
+            <span className={`material-symbols-outlined text-[18px] ${syncAll.isPending ? "spinner" : ""}`}>
+              sync
+            </span>
+            {syncAll.isPending ? "Triggering..." : "Sync All Now"}
+          </button>
+        )}
       </div>
 
       {summary.data && (
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mb-8">
-          <StatPill label="Active Admins" value={summary.data.totalAdmins} />
-          <StatPill label="Total Capacity" value={summary.data.totalCapacity} />
-          <StatPill label="In Use" value={summary.data.totalUsed} />
-          <StatPill label="Free Licenses" value={summary.data.totalFree} tone="text-emerald-700" />
-          <StatPill label="Critical (≤2 free)" value={summary.data.critical} tone="text-red-700" />
-          <StatPill label="Low (3-5 free)" value={summary.data.low} tone="text-amber-700" />
-          <StatPill label="Healthy (≥6 free)" value={summary.data.healthy} tone="text-emerald-700" />
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-md">
+          <StatTile label="Active Admins" value={summary.data.totalAdmins} />
+          <StatTile label="Total Capacity" value={summary.data.totalCapacity} />
+          <StatTile label="In Use" value={summary.data.totalUsed} />
+          <StatTile label="Free Licenses" value={summary.data.totalFree} tone="success" />
+          <StatTile label="Critical (≤2)" value={summary.data.critical} icon="error" tone="danger" />
+          <StatTile label="Low (3-5)" value={summary.data.low} icon="warning" tone="warning" />
+          <StatTile label="Healthy (≥6)" value={summary.data.healthy} icon="check_circle" tone="success" />
         </div>
       )}
 
-      <div className="card">
-        <div className="flex gap-3 mb-4">
-          <input
-            className="input flex-1"
-            placeholder="Search by name, domain, or email..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-          <select
-            className="input w-56"
-            value={order}
-            onChange={(e) => setOrder(e.target.value as never)}
-          >
-            <option value="free_licenses_asc">Lowest free first</option>
-            <option value="free_licenses_desc">Highest free first</option>
-            <option value="name">Name A→Z</option>
-          </select>
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden flex flex-col">
+        <div className="p-md border-b border-border-base flex justify-between items-center gap-md">
+          <div className="relative flex-1 max-w-md">
+            <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
+              search
+            </span>
+            <input
+              className="w-full pl-10 pr-4 py-2 bg-bg-surface border border-border-base rounded text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary transition-all"
+              placeholder="Search pools or domains..."
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          <label className="text-label text-text-secondary flex items-center gap-2">
+            Sort by:
+            <select
+              className="bg-bg-surface border border-border-base rounded py-1.5 pl-3 pr-8 text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary cursor-pointer"
+              value={order}
+              onChange={(e) => setOrder(e.target.value as never)}
+            >
+              <option value="free_licenses_asc">Lowest free first</option>
+              <option value="free_licenses_desc">Highest free first</option>
+              <option value="name">Name (A-Z)</option>
+            </select>
+          </label>
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-sm">
-            <thead className="text-left text-slate-500 border-b border-slate-200">
+          <table className="w-full text-left border-collapse">
+            <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
-                <th className="py-2">Name</th>
-                <th>Domain</th>
-                <th>Total</th>
-                <th>Used</th>
-                <th>Free</th>
-                <th>Last Sync</th>
-                <th>Status</th>
-                <th></th>
+                <th className="px-md py-sm font-medium">Name</th>
+                <th className="px-md py-sm font-medium">Domain</th>
+                <th className="px-md py-sm font-medium text-right">Total</th>
+                <th className="px-md py-sm font-medium text-right">Used</th>
+                <th className="px-md py-sm font-medium text-right">Free</th>
+                <th className="px-md py-sm font-medium">Last Sync</th>
+                <th className="px-md py-sm font-medium">Status</th>
+                <th className="px-md py-sm font-medium text-right">Actions</th>
               </tr>
             </thead>
-            <tbody>
+            <tbody className="text-body text-text-primary divide-y divide-border-base">
               {list.data?.items.map((a) => (
-                <tr key={a.id} className="border-b border-slate-100 hover:bg-slate-50">
-                  <td className="py-2 font-medium">{a.display_name}</td>
-                  <td>{a.domain}</td>
-                  <td>{a.total_licenses}</td>
-                  <td>{a.used_licenses ?? "—"}</td>
-                  <td>
-                    <span className={`badge ${freeColor(a.free_licenses)}`}>
+                <tr key={a.id} className="hover:bg-bg-app transition-colors group">
+                  <td className="px-md py-sm whitespace-nowrap font-medium text-text-primary">
+                    {a.display_name}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap font-mono text-text-secondary text-[13px]">
+                    {a.domain}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap text-right">{a.total_licenses}</td>
+                  <td className="px-md py-sm whitespace-nowrap text-right">
+                    {a.used_licenses ?? "—"}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap text-right">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-label ${freeBadge(a.free_licenses)}`}>
                       {a.free_licenses ?? "—"}
                     </span>
                   </td>
-                  <td className="text-xs text-slate-500">
-                    {a.license_synced_at ? new Date(a.license_synced_at).toLocaleString() : "never"}
+                  <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
+                    {relativeTime(a.license_synced_at)}
                   </td>
-                  <td>
-                    <span className={`badge ${a.status === "active" ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-700"}`}>
+                  <td className="px-md py-sm whitespace-nowrap">
+                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${statusBadge(a.status)}`}>
                       {a.status}
                     </span>
                   </td>
-                  <td>
-                    <button
-                      onClick={() => syncOne.mutate(a.id)}
-                      className="text-blue-600 hover:underline text-xs"
-                      disabled={syncOne.isPending}
-                    >
-                      Sync
-                    </button>
+                  <td className="px-md py-sm whitespace-nowrap text-right">
+                    {perm.isSupport && (
+                      <button
+                        onClick={() => syncOne.mutate(a.id)}
+                        disabled={syncOne.isPending}
+                        title="Sync pool"
+                        className="text-text-muted hover:text-brand-primary transition-colors p-1 rounded hover:bg-brand-primary/10 disabled:opacity-50"
+                      >
+                        <span className={`material-symbols-outlined text-[18px] ${syncOne.isPending ? "spinner" : ""}`}>
+                          sync
+                        </span>
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
-        {list.isLoading && <div className="py-8 text-center text-slate-500">Loading...</div>}
+        {list.isLoading && (
+          <div className="py-xl text-center text-text-muted">Loading...</div>
+        )}
+        {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
+          <div className="py-xl text-center text-text-muted">No admin pools found.</div>
+        )}
       </div>
     </div>
   );

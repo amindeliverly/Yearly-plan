@@ -11,6 +11,8 @@ import type {
   ListResult,
   OrderRow,
   ProvisioningJob,
+  StaffRole,
+  StaffUser,
   Subscription,
   User,
 } from "./types";
@@ -126,6 +128,28 @@ export const domains = {
     api.get<{ items: DomainHealthRow[] }>("/api/domains").then((r) => r.data),
   checkDns: (domainList: string[]) =>
     api.post<{ results: DnsCheckResult[] }>("/api/domains/check-dns", { domains: domainList }).then((r) => r.data),
+};
+
+export const staff = {
+  list: (params?: { search?: string; role?: StaffRole; active?: boolean }) =>
+    api
+      .get<{ items: StaffUser[] }>("/api/staff", {
+        params: {
+          ...(params?.search && { search: params.search }),
+          ...(params?.role && { role: params.role }),
+          ...(params?.active !== undefined && { active: String(params.active) }),
+        },
+      })
+      .then((r) => r.data),
+  get: (id: string) => api.get<StaffUser>(`/api/staff/${id}`).then((r) => r.data),
+  create: (data: { email: string; fullName?: string; role: StaffRole }) =>
+    api.post<StaffUser>("/api/staff", data).then((r) => r.data),
+  update: (
+    id: string,
+    data: { fullName?: string | null; role?: StaffRole; isActive?: boolean },
+  ) => api.patch<StaffUser>(`/api/staff/${id}`, data).then((r) => r.data),
+  deactivate: (id: string) =>
+    api.delete<StaffUser>(`/api/staff/${id}`).then((r) => r.data),
 };
 
 export const audit = {

@@ -19,6 +19,7 @@ import { notificationRouter } from "./modules/notifications/notification.routes.
 import { auditRouter } from "./modules/audit/audit.routes.js";
 import { orderRouter } from "./modules/orders/order.routes.js";
 import { domainsRouter } from "./modules/domains/domains.routes.js";
+import { staffRouter } from "./modules/staff/staff.routes.js";
 
 export function createApp() {
   const app = express();
@@ -60,6 +61,7 @@ export function createApp() {
   app.use("/api/clients", clientRouter);
   app.use("/api/orders", writeLimiter, orderRouter);
   app.use("/api/domains", domainsRouter);
+  app.use("/api/staff", staffRouter);
   app.use("/api/provisioning", writeLimiter, provisioningRouter);
   app.use("/api/transfer", writeLimiter, transferRouter);
   app.use("/api/subscriptions", subscriptionRouter);

@@ -6,7 +6,7 @@ interface Props {
   message: React.ReactNode;
   confirmLabel?: string;
   confirmTone?: "danger" | "primary";
-  requireText?: string; // user must type this exactly to enable confirm
+  requireText?: string;
   onConfirm: () => void;
   onClose: () => void;
   busy?: boolean;
@@ -31,15 +31,19 @@ export default function ConfirmModal({
   const enabled = !busy && (!requireText || typed === requireText);
 
   return (
-    <div className="fixed inset-0 bg-slate-900/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl max-w-md w-full p-6">
-        <h2 className="text-lg font-semibold mb-2">{title}</h2>
-        <div className="text-sm text-slate-600 mb-4">{message}</div>
+    <div className="fixed inset-0 bg-text-primary/50 flex items-center justify-center z-50 p-md">
+      <div className="bg-bg-surface rounded-xl shadow-xl max-w-md w-full p-lg">
+        <h2 className="text-h3 font-h3 text-text-primary mb-sm">{title}</h2>
+        <div className="text-body text-text-secondary mb-md">{message}</div>
 
         {requireText && (
-          <div className="mb-4">
-            <label className="text-xs text-slate-600 block mb-1">
-              Type <code className="bg-slate-100 px-1">{requireText}</code> to confirm:
+          <div className="mb-md">
+            <label className="text-caption text-text-secondary block mb-1">
+              Type{" "}
+              <code className="font-mono bg-bg-muted text-text-primary px-1 rounded">
+                {requireText}
+              </code>{" "}
+              to confirm:
             </label>
             <input
               className="input"
@@ -51,16 +55,18 @@ export default function ConfirmModal({
         )}
 
         {errorMessage && (
-          <div className="bg-red-50 text-red-700 text-sm p-3 rounded mb-4">{errorMessage}</div>
+          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg mb-md">
+            {errorMessage}
+          </div>
         )}
 
-        <div className="flex justify-end gap-2">
+        <div className="flex justify-end gap-sm">
           <button onClick={onClose} className="btn-secondary" disabled={busy}>
             Cancel
           </button>
           <button
             onClick={onConfirm}
-            className={confirmTone === "danger" ? "btn-danger" : "btn-primary"}
+            className={confirmTone === "danger" ? "btn-danger-solid" : "btn-primary"}
             disabled={!enabled}
           >
             {busy ? "Working..." : confirmLabel}

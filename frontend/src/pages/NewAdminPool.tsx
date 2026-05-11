@@ -75,19 +75,32 @@ export default function NewAdminPool() {
   };
 
   return (
-    <div className="max-w-2xl">
-      <Link to="/admin-pools" className="text-blue-600 text-sm hover:underline">
-        ← Back to admin pools
+    <div className="flex flex-col gap-lg max-w-2xl">
+      <Link
+        to="/admin-pools"
+        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
+      >
+        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+        Back to admin pools
       </Link>
-      <h1 className="text-2xl font-semibold mt-2 mb-2">Add Admin Pool</h1>
-      <p className="text-sm text-slate-600 mb-6">
-        Step 1: enter the workspace's super-admin email and click <strong>Verify DWD</strong>.
-        The other fields will auto-fill from the API response.
-      </p>
+      <div>
+        <h1 className="text-display font-display text-text-primary tracking-tight">
+          Add Admin Pool
+        </h1>
+        <p className="text-body text-text-secondary mt-1">
+          Step 1: enter the workspace's super-admin email and click <strong>Verify DWD</strong>.
+          The other fields will auto-fill from the API response.
+        </p>
+      </div>
 
-      <form onSubmit={onSubmit} className="card space-y-4">
+      <form
+        onSubmit={onSubmit}
+        className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md"
+      >
         {error && (
-          <div className="bg-red-50 text-red-700 text-sm p-3 rounded">{error}</div>
+          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
+            {error}
+          </div>
         )}
 
         <div>
@@ -113,27 +126,34 @@ export default function NewAdminPool() {
               {verify.isPending ? "Verifying..." : "Verify DWD"}
             </button>
           </div>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-caption text-text-muted mt-1">
             This is the workspace's super-admin email. The service account will impersonate this user via DWD.
           </p>
           {verifyResult?.ok && (
-            <div className="bg-emerald-50 text-emerald-800 text-sm p-3 rounded mt-2">
-              ✓ DWD working. Customer ID: <code>{verifyResult.customerId}</code>
-              {verifyResult.customerDomain && ` · domain: ${verifyResult.customerDomain}`}
-              <div className="text-xs mt-1">Other fields below have been auto-filled.</div>
+            <div className="bg-success-bg border border-success/20 text-status-active-text text-body p-md rounded-lg mt-sm flex items-start gap-sm">
+              <span className="material-symbols-outlined text-[18px] mt-0.5">check_circle</span>
+              <div>
+                DWD working. Customer ID:{" "}
+                <code className="font-mono">{verifyResult.customerId}</code>
+                {verifyResult.customerDomain && ` · domain: ${verifyResult.customerDomain}`}
+                <div className="text-caption mt-1">Other fields below have been auto-filled.</div>
+              </div>
             </div>
           )}
           {verifyResult && !verifyResult.ok && (
-            <div className="bg-red-50 text-red-700 text-sm p-3 rounded mt-2">
-              ✗ {verifyResult.error}
-              {verifyResult.hint && (
-                <div className="text-xs mt-1 text-red-600">{verifyResult.hint}</div>
-              )}
+            <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg mt-sm flex items-start gap-sm">
+              <span className="material-symbols-outlined text-[18px] mt-0.5">cancel</span>
+              <div>
+                {verifyResult.error}
+                {verifyResult.hint && (
+                  <div className="text-caption mt-1 opacity-80">{verifyResult.hint}</div>
+                )}
+              </div>
             </div>
           )}
         </div>
 
-        <hr className="border-slate-200" />
+        <hr className="border-border-base" />
 
         <div>
           <label className="label">Display name *</label>
@@ -144,7 +164,7 @@ export default function NewAdminPool() {
             value={form.displayName}
             onChange={(e) => setForm({ ...form, displayName: e.target.value })}
           />
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-caption text-text-muted mt-1">
             Internal label — for your own reference (won't be sent to Google).
           </p>
         </div>
@@ -160,7 +180,7 @@ export default function NewAdminPool() {
               value={form.primaryEmail}
               onChange={(e) => setForm({ ...form, primaryEmail: e.target.value })}
             />
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-caption text-text-muted mt-1">
               Usually same as super-admin email above.
             </p>
           </div>
@@ -173,7 +193,7 @@ export default function NewAdminPool() {
               value={form.domain}
               onChange={(e) => setForm({ ...form, domain: e.target.value })}
             />
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-caption text-text-muted mt-1">
               Workspace's primary domain.
             </p>
           </div>
@@ -191,7 +211,7 @@ export default function NewAdminPool() {
                 setForm({ ...form, totalLicenses: Number(e.target.value) })
               }
             />
-            <p className="text-xs text-slate-500 mt-1">
+            <p className="text-caption text-text-muted mt-1">
               <strong>Total seats you purchased</strong> on this Workspace (not "free" — total).
               After saving, the system will call Google to count how many are <em>already in use</em>
               {" "}and compute Free = Total − Used.
@@ -224,7 +244,7 @@ export default function NewAdminPool() {
             <option value="Google-Apps-For-Business">G Suite Basic (legacy)</option>
             <option value="Google-Apps-Unlimited">G Suite Business (legacy)</option>
           </select>
-          <p className="text-xs text-slate-500 mt-1">
+          <p className="text-caption text-text-muted mt-1">
             Leave as "Use system default" unless this pool has a different Workspace plan than the global default.
           </p>
         </div>
@@ -239,11 +259,14 @@ export default function NewAdminPool() {
           />
         </div>
 
-        <div className="flex justify-end gap-3 pt-4 border-t border-slate-200">
+        <div className="flex justify-end gap-sm pt-md border-t border-border-base">
           <Link to="/admin-pools" className="btn-secondary">
             Cancel
           </Link>
           <button type="submit" className="btn-primary" disabled={create.isPending}>
+            <span className={`material-symbols-outlined text-[18px] ${create.isPending ? "spinner" : ""}`}>
+              add_circle
+            </span>
             {create.isPending ? "Creating..." : "Create Admin Pool"}
           </button>
         </div>

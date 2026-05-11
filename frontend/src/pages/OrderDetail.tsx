@@ -3,43 +3,45 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { orders } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
+import { usePermission } from "../hooks/usePermission";
 import type { DomainVerifyStatus, OrderDomainStatus, OrderStatus, OrderUserStatus } from "../api/types";
 
 const ORDER_BADGE: Record<OrderStatus, string> = {
-  pending: "bg-slate-100 text-slate-700",
-  provisioning: "bg-blue-100 text-blue-700",
-  active: "bg-emerald-100 text-emerald-700",
-  partially_active: "bg-amber-100 text-amber-800",
-  cancelled: "bg-slate-100 text-slate-500",
-  expired: "bg-orange-100 text-orange-800",
+  pending: "bg-bg-muted text-text-secondary border-border-base",
+  provisioning: "bg-info-bg text-status-pending-text border-info/20",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
+  cancelled: "bg-bg-muted text-text-muted border-border-base",
+  expired: "bg-danger-bg text-status-failed-text border-danger/20",
 };
 
 const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
-  pending_provision: "bg-slate-100 text-slate-700",
-  provisioning: "bg-blue-100 text-blue-700",
-  active: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
-  cancelled: "bg-slate-100 text-slate-500",
+  pending_provision: "bg-bg-muted text-text-secondary border-border-base",
+  provisioning: "bg-info-bg text-status-pending-text border-info/20",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
+  cancelled: "bg-bg-muted text-text-muted border-border-base",
 };
 
 const USER_BADGE: Record<OrderUserStatus, string> = {
-  pending: "bg-slate-100 text-slate-700",
-  active: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
-  deleted: "bg-slate-100 text-slate-500",
+  pending: "bg-bg-muted text-text-secondary border-border-base",
+  active: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
+  deleted: "bg-bg-muted text-text-muted border-border-base",
 };
 
 const VERIFY_BADGE: Record<DomainVerifyStatus, string> = {
-  unverified: "bg-slate-100 text-slate-700",
-  pending_dns: "bg-amber-100 text-amber-800",
-  verifying: "bg-blue-100 text-blue-700",
-  verified: "bg-emerald-100 text-emerald-700",
-  failed: "bg-red-100 text-red-700",
+  unverified: "bg-bg-muted text-text-secondary border-border-base",
+  pending_dns: "bg-warning-bg text-status-warning-text border-warning/20",
+  verifying: "bg-info-bg text-status-pending-text border-info/20",
+  verified: "bg-success-bg text-status-active-text border-success/20",
+  failed: "bg-danger-bg text-status-failed-text border-danger/20",
 };
 
 export default function OrderDetail() {
   const { id } = useParams<{ id: string }>();
   const qc = useQueryClient();
+  const perm = usePermission();
 
   const order = useQuery({
     queryKey: ["order", id],
@@ -65,7 +67,6 @@ export default function OrderDetail() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["order", id] }),
   });
 
-  // Cancel state
   const [cancelKind, setCancelKind] = useState<
     | { kind: "order" }
     | { kind: "domain"; id: string; domain: string; userCount: number }
@@ -102,26 +103,68 @@ export default function OrderDetail() {
       setCancelError(err.response?.data?.message ?? err.message),
   });
 
-  if (order.isLoading) return <div>Loading...</div>;
-  if (!order.data) return <div>Not found</div>;
+  if (order.isLoading) return <div className="text-text-muted">Loading...</div>;
+  if (!order.data) return <div className="text-text-muted">Not found</div>;
   const o = order.data;
 
   return (
-    <div className="max-w-5xl">
-      <Link to="/orders" className="text-blue-600 text-sm hover:underline">← Back to orders</Link>
-      <div className="flex items-baseline justify-between mt-2 mb-6">
-        <h1 className="text-2xl font-semibold font-mono">{o.orderNumber}</h1>
-        <span className={`badge ${ORDER_BADGE[o.status]} text-sm`}>{o.status}</span>
+    <div className="flex flex-col gap-lg max-w-5xl">
+      <Link
+        to="/orders"
+        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
+      >
+        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
+        Back to orders
+      </Link>
+
+      <div className="flex items-end justify-between">
+        <div className="flex items-center gap-md">
+          <h1 className="text-display font-display font-mono text-text-primary tracking-tight">
+            {o.orderNumber}
+          </h1>
+          <span className={`inline-flex items-center px-3 py-1 rounded text-label border ${ORDER_BADGE[o.status]}`}>
+            {o.status}
+          </span>
+        </div>
+        <div className="flex gap-sm">
+          {perm.isAdmin && o.status === "partially_active" && (
+            <button
+              className="btn-secondary"
+              onClick={() => retry.mutate()}
+              disabled={retry.isPending}
+            >
+              <span className={`material-symbols-outlined text-[18px] ${retry.isPending ? "spinner" : ""}`}>
+                refresh
+              </span>
+              {retry.isPending ? "Retrying..." : "Retry failed users"}
+            </button>
+          )}
+          {perm.isAdmin && o.status !== "cancelled" && (
+            <button
+              className="btn-danger"
+              onClick={() => {
+                setCancelError(null);
+                setCancelKind({ kind: "order" });
+              }}
+            >
+              <span className="material-symbols-outlined text-[18px]">cancel</span>
+              Cancel Order
+            </button>
+          )}
+        </div>
       </div>
 
-      <div className="card mb-6">
-        <h2 className="text-lg font-semibold mb-3">Order Info</h2>
-        <dl className="grid grid-cols-2 gap-y-2 gap-x-6 text-sm">
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+        <h2 className="text-h3 font-h3 text-text-primary mb-md">Order Info</h2>
+        <dl className="grid grid-cols-2 gap-y-sm gap-x-lg">
           <Row k="Client">
-            <Link to={`/clients/${o.client.id}`} className="text-blue-600 hover:underline">
+            <Link
+              to={`/clients/${o.client.id}`}
+              className="text-brand-primary hover:text-brand-primary-hover hover:underline"
+            >
               {o.client.fullName}
             </Link>
-            <span className="text-slate-500"> ({o.client.email})</span>
+            <span className="text-text-muted"> ({o.client.email})</span>
           </Row>
           <Row k="Plan">{o.subscriptionType}</Row>
           <Row k="Total seats">{o.totalSeats}</Row>
@@ -131,48 +174,28 @@ export default function OrderDetail() {
           <Row k="Start">{new Date(o.startDate).toLocaleDateString()}</Row>
           <Row k="Renewal">{new Date(o.renewalDate).toLocaleDateString()}</Row>
         </dl>
-        <div className="mt-4 flex justify-end gap-2">
-          {o.status === "partially_active" && (
-            <button
-              className="btn-secondary"
-              onClick={() => retry.mutate()}
-              disabled={retry.isPending}
-            >
-              {retry.isPending ? "Retrying..." : "Retry failed users"}
-            </button>
-          )}
-          {o.status !== "cancelled" && (
-            <button
-              className="btn-danger"
-              onClick={() => {
-                setCancelError(null);
-                setCancelKind({ kind: "order" });
-              }}
-            >
-              Cancel Order
-            </button>
-          )}
-        </div>
       </div>
 
       <DnsRecordsBlock domains={o.domains} orderNumber={o.orderNumber} />
 
-      <h2 className="text-lg font-semibold mb-3">Domains & Users</h2>
-      <div className="space-y-4">
+      <h2 className="text-h3 font-h3 text-text-primary">Domains & Users</h2>
+      <div className="flex flex-col gap-md">
         {o.domains.map((d) => (
-          <div key={d.id} className="card">
-            <div className="flex items-center gap-3 flex-wrap">
-              <h3 className="font-mono font-semibold">{d.domain}</h3>
-              <span className={`badge ${DOMAIN_BADGE[d.status]}`}>{d.status}</span>
-              <span className={`badge ${VERIFY_BADGE[d.verificationStatus]}`}>
+          <div key={d.id} className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+            <div className="flex items-center gap-sm flex-wrap">
+              <h3 className="font-mono font-semibold text-text-primary">{d.domain}</h3>
+              <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${DOMAIN_BADGE[d.status]}`}>
+                {d.status}
+              </span>
+              <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${VERIFY_BADGE[d.verificationStatus]}`}>
                 {d.verificationStatus.replace("_", " ")}
               </span>
-              <span className="text-sm text-slate-500 ml-auto">
+              <span className="text-caption text-text-muted ml-auto">
                 {d.adminAccount?.displayName ?? "(no admin)"} · {d.users.length} user{d.users.length === 1 ? "" : "s"}
               </span>
-              {d.status !== "cancelled" && (
+              {perm.isAdmin && d.status !== "cancelled" && (
                 <button
-                  className="text-red-600 hover:underline text-xs"
+                  className="text-caption text-danger hover:underline inline-flex items-center gap-1"
                   onClick={() => {
                     setCancelError(null);
                     setCancelKind({
@@ -183,89 +206,104 @@ export default function OrderDetail() {
                     });
                   }}
                 >
+                  <span className="material-symbols-outlined text-[14px]">cancel</span>
                   Cancel domain
                 </button>
               )}
             </div>
 
             {d.verificationStatus !== "verified" && d.verificationToken && (
-              <div className="bg-amber-50 border border-amber-200 rounded p-3 mt-3 text-sm">
-                <div className="font-medium text-amber-900 mb-1">DNS verification required</div>
-                <p className="text-amber-800 mb-2 text-xs">
-                  Send this TXT record to the client. They must add it at their DNS provider for <code>{d.domain}</code>:
+              <div className="bg-warning-bg border border-warning/20 rounded-lg p-md mt-md text-body">
+                <div className="text-label font-medium text-status-warning-text mb-1 flex items-center gap-1">
+                  <span className="material-symbols-outlined text-[16px]">warning</span>
+                  DNS verification required
+                </div>
+                <p className="text-status-warning-text mb-sm text-caption">
+                  Send this TXT record to the client. They must add it at their DNS provider for <code className="font-mono">{d.domain}</code>:
                 </p>
-                <div className="bg-white border border-amber-300 rounded p-2 font-mono text-xs">
-                  <div><strong>Host:</strong> @ &nbsp; <strong>Type:</strong> TXT</div>
-                  <div><strong>Value:</strong> <span className="select-all">{d.verificationToken}</span></div>
+                <div className="bg-bg-surface border border-warning/30 rounded p-sm font-mono text-caption space-y-1">
+                  <div><span className="text-text-muted">Host:</span> @ &nbsp; <span className="text-text-muted">Type:</span> TXT</div>
+                  <div><span className="text-text-muted">Value:</span> <span className="select-all break-all">{d.verificationToken}</span></div>
                 </div>
                 {d.verifyLastError && (
-                  <div className="text-red-700 text-xs mt-2">Last attempt: {d.verifyLastError}</div>
+                  <div className="text-status-failed-text text-caption mt-sm">
+                    Last attempt: {d.verifyLastError}
+                  </div>
                 )}
-                <div className="flex gap-2 mt-3">
+                <div className="flex gap-sm mt-sm">
+                  {perm.isSupport && (
+                    <button
+                      className="btn-primary"
+                      onClick={() => verify.mutate(d.id)}
+                      disabled={verify.isPending}
+                    >
+                      <span className={`material-symbols-outlined text-[16px] ${verify.isPending ? "spinner" : ""}`}>
+                        {verify.isPending ? "sync" : "verified"}
+                      </span>
+                      {verify.isPending ? "Verifying..." : "Verify Now"}
+                    </button>
+                  )}
+                  {perm.isSupport && (
+                    <button
+                      className="btn-secondary"
+                      onClick={() => regenerate.mutate(d.id)}
+                      disabled={regenerate.isPending}
+                    >
+                      <span className="material-symbols-outlined text-[16px]">refresh</span>
+                      Regenerate token
+                    </button>
+                  )}
                   <button
-                    className="btn-primary text-xs px-3 py-1.5"
-                    onClick={() => verify.mutate(d.id)}
-                    disabled={verify.isPending}
-                  >
-                    {verify.isPending ? "Verifying..." : "Verify Now"}
-                  </button>
-                  <button
-                    className="btn-secondary text-xs px-3 py-1.5"
-                    onClick={() => regenerate.mutate(d.id)}
-                    disabled={regenerate.isPending}
-                  >
-                    Regenerate token
-                  </button>
-                  <button
-                    className="btn-secondary text-xs px-3 py-1.5"
+                    className="btn-secondary"
                     onClick={() => navigator.clipboard.writeText(d.verificationToken!)}
                   >
+                    <span className="material-symbols-outlined text-[16px]">content_copy</span>
                     Copy token
                   </button>
                 </div>
               </div>
             )}
 
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full text-sm">
-                <thead className="text-left text-slate-500 border-b border-slate-200">
+            <div className="mt-md overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead className="bg-bg-muted text-label text-text-secondary">
                   <tr>
-                    <th className="py-2">Email</th>
-                    <th>Name</th>
-                    <th>Status</th>
-                    <th>Provisioned</th>
-                    <th>Temp Password</th>
-                    <th>Error</th>
-                    <th></th>
+                    <th className="px-sm py-sm font-medium">Email</th>
+                    <th className="px-sm py-sm font-medium">Name</th>
+                    <th className="px-sm py-sm font-medium">Status</th>
+                    <th className="px-sm py-sm font-medium">Provisioned</th>
+                    <th className="px-sm py-sm font-medium">Temp Password</th>
+                    <th className="px-sm py-sm font-medium">Error</th>
+                    <th className="px-sm py-sm font-medium text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody>
+                <tbody className="text-body text-text-primary divide-y divide-border-base">
                   {d.users.map((u) => (
-                    <tr key={u.id} className="border-b border-slate-100">
-                      <td className="py-2 font-mono text-xs">{u.email}</td>
-                      <td className="text-xs">{u.fullName}</td>
-                      <td>
-                        <span className={`badge ${USER_BADGE[u.status]}`}>{u.status}</span>
+                    <tr key={u.id} className="hover:bg-bg-app transition-colors">
+                      <td className="px-sm py-sm font-mono text-caption">{u.email}</td>
+                      <td className="px-sm py-sm text-caption">{u.fullName}</td>
+                      <td className="px-sm py-sm">
+                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${USER_BADGE[u.status]}`}>
+                          {u.status}
+                        </span>
                       </td>
-                      <td className="text-xs text-slate-500">
-                        {u.provisionedAt
-                          ? new Date(u.provisionedAt).toLocaleDateString()
-                          : "—"}
+                      <td className="px-sm py-sm text-caption text-text-muted">
+                        {u.provisionedAt ? new Date(u.provisionedAt).toLocaleDateString() : "—"}
                       </td>
-                      <td className="text-xs">
+                      <td className="px-sm py-sm text-caption">
                         {u.tempPassword ? (
                           <span className="select-all font-mono">{u.tempPassword}</span>
                         ) : (
-                          "—"
+                          <span className="text-text-muted">—</span>
                         )}
                       </td>
-                      <td className="text-xs text-red-700 truncate max-w-xs">
+                      <td className="px-sm py-sm text-caption text-status-failed-text truncate max-w-xs">
                         {u.errorMessage ?? ""}
                       </td>
-                      <td>
-                        {u.status === "active" || u.status === "failed" ? (
+                      <td className="px-sm py-sm text-right">
+                        {perm.isSupport && (u.status === "active" || u.status === "failed") ? (
                           <button
-                            className="text-red-600 hover:underline text-xs"
+                            className="text-caption text-danger hover:underline inline-flex items-center gap-1"
                             onClick={() => {
                               setCancelError(null);
                               setCancelKind({ kind: "user", id: u.id, email: u.email });
@@ -291,8 +329,8 @@ export default function OrderDetail() {
           <>
             <p>This will <strong>delete every user</strong> across all domains, free their licenses, and remove every domain from each admin pool. This cannot be undone.</p>
             <p className="mt-2">
-              {o.domains.length} domain{o.domains.length === 1 ? "" : "s"} ·
-              {" "}{o.totalSeats} seat{o.totalSeats === 1 ? "" : "s"}
+              {o.domains.length} domain{o.domains.length === 1 ? "" : "s"} ·{" "}
+              {o.totalSeats} seat{o.totalSeats === 1 ? "" : "s"}
             </p>
           </>
         }
@@ -352,8 +390,8 @@ export default function OrderDetail() {
 function Row({ k, children }: { k: string; children: React.ReactNode }) {
   return (
     <>
-      <dt className="text-slate-500">{k}</dt>
-      <dd>{children}</dd>
+      <dt className="text-caption text-text-muted uppercase tracking-wider">{k}</dt>
+      <dd className="text-body text-text-primary">{children}</dd>
     </>
   );
 }
@@ -386,10 +424,7 @@ function DnsRecordsBlock({
   const csv =
     "domain,host,type,value\n" +
     records
-      .map(
-        (d) =>
-          `${d.domain},@,TXT,"${d.verificationToken}"`,
-      )
+      .map((d) => `${d.domain},@,TXT,"${d.verificationToken}"`)
       .join("\n");
 
   const copy = async () => {
@@ -408,41 +443,44 @@ function DnsRecordsBlock({
   };
 
   return (
-    <div className="card mb-6 bg-amber-50 border-amber-200">
-      <div className="flex items-baseline justify-between mb-3">
-        <h2 className="text-lg font-semibold text-amber-900">
+    <div className="bg-warning-bg border border-warning/20 rounded-xl shadow-sm p-lg">
+      <div className="flex items-baseline justify-between mb-md">
+        <h2 className="text-h3 font-h3 text-status-warning-text flex items-center gap-1">
+          <span className="material-symbols-outlined text-[20px]">warning</span>
           DNS verification records ({records.length})
         </h2>
-        <div className="flex gap-2">
-          <button type="button" className="btn-secondary text-xs" onClick={copy}>
-            ⎘ Copy all
+        <div className="flex gap-sm">
+          <button type="button" className="btn-secondary" onClick={copy}>
+            <span className="material-symbols-outlined text-[16px]">content_copy</span>
+            Copy all
           </button>
-          <button type="button" className="btn-secondary text-xs" onClick={download}>
-            ⬇ Download CSV
+          <button type="button" className="btn-secondary" onClick={download}>
+            <span className="material-symbols-outlined text-[16px]">download</span>
+            Download CSV
           </button>
         </div>
       </div>
-      <p className="text-xs text-amber-800 mb-3">
+      <p className="text-caption text-status-warning-text mb-md">
         Send these TXT records to the client. They must add each one at the DNS provider for that
         domain. Once propagated, click "Verify Now" beside each domain below.
       </p>
       <div className="overflow-x-auto">
-        <table className="w-full text-xs">
-          <thead className="text-left text-amber-800 border-b border-amber-300">
+        <table className="w-full text-left border-collapse">
+          <thead className="bg-warning-bg/50 text-label text-status-warning-text">
             <tr>
-              <th className="py-2">Domain</th>
-              <th>Host</th>
-              <th>Type</th>
-              <th>Value</th>
+              <th className="px-sm py-sm font-medium">Domain</th>
+              <th className="px-sm py-sm font-medium">Host</th>
+              <th className="px-sm py-sm font-medium">Type</th>
+              <th className="px-sm py-sm font-medium">Value</th>
             </tr>
           </thead>
-          <tbody>
+          <tbody className="text-caption divide-y divide-warning/20">
             {records.map((d) => (
-              <tr key={d.domain} className="border-b border-amber-200/50">
-                <td className="py-2 font-mono">{d.domain}</td>
-                <td className="font-mono">@</td>
-                <td className="font-mono">TXT</td>
-                <td className="font-mono select-all break-all">{d.verificationToken}</td>
+              <tr key={d.domain}>
+                <td className="px-sm py-sm font-mono">{d.domain}</td>
+                <td className="px-sm py-sm font-mono">@</td>
+                <td className="px-sm py-sm font-mono">TXT</td>
+                <td className="px-sm py-sm font-mono select-all break-all">{d.verificationToken}</td>
               </tr>
             ))}
           </tbody>
