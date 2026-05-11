@@ -1,4 +1,6 @@
 export type StaffRole = "super_admin" | "admin" | "support" | "read_only";
+export type PaymentMethod = "stripe" | "manual";
+export type ManualPaymentGateway = "bank" | "wise" | "others";
 
 export interface User {
   sub: string;
@@ -13,6 +15,19 @@ export interface StaffUser {
   role: StaffRole;
   isActive: boolean;
   lastLoginAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface Employee {
+  id: string;
+  fullName: string;
+  email: string;
+  phone: string | null;
+  role: string | null;
+  isActive: boolean;
+  joinedAt: string | null;
+  notes: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -115,7 +130,10 @@ export type OrderStatus =
   | "provisioning"
   | "active"
   | "partially_active"
+  | "suspended"
+  | "pending_delete"
   | "cancelled"
+  | "deleted"
   | "expired";
 
 export type DomainVerifyStatus =
@@ -181,6 +199,25 @@ export interface OrderRow {
   status: OrderStatus;
   autoRenew: boolean;
   notes: string | null;
+  platform: string | null;
+  groupName: string | null;
+  groupLink: string | null;
+  dealClosedById: string | null;
+  dealClosedBy?: {
+    id: string;
+    fullName: string;
+    email: string;
+    role: string | null;
+  } | null;
+  paymentMethod: PaymentMethod;
+  manualPaymentGateway: ManualPaymentGateway | null;
+  manualBillingInfo: string | null;
+  manuallyPaid: boolean;
+  manuallyPaidAt: string | null;
+  suspendedAt: string | null;
+  scheduledSuspendAt: string | null;
+  scheduledDeleteAt: string | null;
+  reactivatedAt: string | null;
   createdAt: string;
   client: {
     id: string;

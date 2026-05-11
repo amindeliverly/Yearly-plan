@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   getClient,
   getClientByDomain,
+  getClientSummary,
   listClients,
   softDeleteClient,
   updateClient,
@@ -32,6 +33,14 @@ export async function listClientsController(req: Request, res: Response): Promis
 export async function getClientController(req: Request, res: Response): Promise<void> {
   const client = await getClient(req.params.id!);
   res.json(client);
+}
+
+export async function getClientSummaryController(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const summary = await getClientSummary(req.params.id!);
+  res.json(summary);
 }
 
 export async function lookupByDomainController(req: Request, res: Response): Promise<void> {

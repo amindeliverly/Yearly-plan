@@ -39,6 +39,16 @@ const envSchema = z.object({
   FRONTEND_URL: z.string().url().default("http://localhost:5173"),
   CORS_ORIGINS: z.string().default("http://localhost:5173"),
   CANCEL_UNDO_WINDOW_SECONDS: z.coerce.number().default(900),
+
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  STRIPE_API_VERSION: z.string().default("2024-06-20"),
+
+  // Billing lifecycle (days)
+  BILLING_NEW_ORDER_SUSPEND_DAYS: z.coerce.number().default(7),
+  BILLING_NEW_ORDER_DELETE_DAYS: z.coerce.number().default(9),
+  BILLING_RENEWAL_SUSPEND_DAYS: z.coerce.number().default(3),
+  BILLING_RENEWAL_DELETE_DAYS: z.coerce.number().default(7),
 });
 
 const parsed = envSchema.safeParse(process.env);

@@ -7,6 +7,7 @@ import type {
   DnsCheckResult,
   DomainHealthRow,
   DomainSearchResult,
+  Employee,
   LicenseSummary,
   ListResult,
   OrderRow,
@@ -85,11 +86,29 @@ export const licenses = {
     api.get(`/api/licenses/admin/${adminId}/history`).then((r) => r.data),
 };
 
+export interface ClientSummary {
+  clientId: string;
+  totals: {
+    totalOrders: number;
+    activeOrders: number;
+    activeAccounts: number;
+    mrr: number;
+    currency: string;
+  };
+  alerts: {
+    pendingPayment: number;
+    failedPayment: number;
+    suspended: number;
+  };
+}
+
 export const clients = {
   list: (params?: Record<string, string | number>) =>
     api.get<ListResult<Client>>("/api/clients", { params }).then((r) => r.data),
   get: (id: string) =>
     api.get<Client>(`/api/clients/${id}`).then((r) => r.data),
+  summary: (id: string) =>
+    api.get<ClientSummary>(`/api/clients/${id}/summary`).then((r) => r.data),
   byDomain: (domain: string) =>
     api.get(`/api/clients/by-domain`, { params: { domain } }).then((r) => r.data),
 };
@@ -152,6 +171,103 @@ export const staff = {
     api.delete<StaffUser>(`/api/staff/${id}`).then((r) => r.data),
 };
 
+export const employees = {
+  list: (params?: { search?: string; active?: boolean }) =>
+    api
+      .get<{ items: Employee[] }>("/api/employees", {
+        params: {
+          ...(params?.search && { search: params.search }),
+          ...(params?.active !== undefined && { active: String(params.active) }),
+        },
+      })
+      .then((r) => r.data),
+  get: (id: string) => api.get<Employee>(`/api/employees/${id}`).then((r) => r.data),
+  create: (data: {
+    fullName: string;
+    email: string;
+    phone?: string;
+    role?: string;
+    joinedAt?: string;
+    notes?: string;
+  }) => api.post<Employee>("/api/employees", data).then((r) => r.data),
+  update: (
+    id: string,
+    data: {
+      fullName?: string;
+      email?: string;
+      phone?: string | null;
+      role?: string | null;
+      isActive?: boolean;
+      joinedAt?: string | null;
+      notes?: string | null;
+    },
+  ) => api.patch<Employee>(`/api/employees/${id}`, data).then((r) => r.data),
+  deactivate: (id: string) =>
+    api.post<Employee>(`/api/employees/${id}/deactivate`).then((r) => r.data),
+  delete: (id: string) => api.delete(`/api/employees/${id}`).then(() => undefined),
+};
+
+export interface OrderBilling {
+  orderId: string;
+  orderNumber: string;
+  paymentMethod: "stripe" | "manual";
+  totalSeats: number;
+  costPerSeat: string | null;
+  currency: string;
+  totalAmount: number | null;
+  billingCycle: "monthly" | "yearly";
+  manualPaymentGateway: "bank" | "wise" | "others" | null;
+  manualBillingInfo: string | null;
+  manuallyPaid: boolean;
+  manuallyPaidAt: string | null;
+  suspendedAt: string | null;
+  scheduledSuspendAt: string | null;
+  scheduledDeleteAt: string | null;
+  stripeConfigured: boolean;
+  stripe: {
+    stripeCustomerId: string | null;
+    stripePaymentLinkUrl: string | null;
+    stripeSubscriptionId: string | null;
+    status: "pending" | "paid" | "past_due" | "failed" | "cancelled" | "refunded";
+    lastPaidAt: string | null;
+    lastFailedAt: string | null;
+    failureReason: string | null;
+  } | null;
+}
+
+export const billing = {
+  get: (orderId: string) =>
+    api.get<OrderBilling>(`/api/billing/orders/${orderId}`).then((r) => r.data),
+  createStripeLink: (orderId: string) =>
+    api
+      .post<{ stripePaymentLinkUrl: string }>(
+        `/api/billing/orders/${orderId}/stripe/payment-link`,
+      )
+      .then((r) => r.data),
+  markManuallyPaid: (orderId: string, manuallyPaid: boolean) =>
+    api
+      .post(`/api/billing/orders/${orderId}/manual/paid`, { manuallyPaid })
+      .then((r) => r.data),
+  suspend: (orderId: string) =>
+    api.post(`/api/billing/orders/${orderId}/suspend`).then((r) => r.data),
+  reactivate: (orderId: string) =>
+    api.post(`/api/billing/orders/${orderId}/reactivate`).then((r) => r.data),
+  lifecycleDelete: (orderId: string) =>
+    api.post(`/api/billing/orders/${orderId}/lifecycle-delete`).then((r) => r.data),
+  dashboardCounts: () =>
+    api
+      .get<{ pendingBills: number; failedPayments: number; suspendedAccounts: number }>(
+        "/api/billing/dashboard/counts",
+      )
+      .then((r) => r.data),
+  pendingBills: () =>
+    api.get<{ items: OrderRow[] }>("/api/billing/dashboard/pending-bills").then((r) => r.data),
+  failedPayments: () =>
+    api.get<{ items: OrderRow[] }>("/api/billing/dashboard/failed-payments").then((r) => r.data),
+  suspended: () =>
+    api.get<{ items: OrderRow[] }>("/api/billing/dashboard/suspended").then((r) => r.data),
+};
+
 export const audit = {
   list: (params?: Record<string, string | number>) =>
     api.get<ListResult<AuditLog>>("/api/audit", { params }).then((r) => r.data),
@@ -188,6 +304,20 @@ export const orders = {
     api.post<{ ok: boolean; errors: string[] }>(
       `/api/orders/users/${userId}/cancel`,
     ).then((r) => r.data),
+  latestForClient: (clientId: string) =>
+    api
+      .get<{
+        order: {
+          subscriptionType: string;
+          costPerSeat: string | null;
+          currency: string;
+          paymentMethod: "stripe" | "manual";
+          platform: string | null;
+        } | null;
+      }>(`/api/orders/latest-for-client/${clientId}`)
+      .then((r) => r.data),
+  update: (id: string, data: Record<string, unknown>) =>
+    api.patch<OrderRow>(`/api/orders/${id}`, data).then((r) => r.data),
 };
 
 export const adminMutations = {

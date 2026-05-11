@@ -13,6 +13,9 @@ const ORDER_BADGE: Record<OrderStatus, string> = {
   partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
   cancelled: "bg-bg-muted text-text-muted border-border-base",
   expired: "bg-danger-bg text-status-failed-text border-danger/20",
+  suspended: "bg-warning-bg text-status-warning-text border-warning/20",
+  pending_delete: "bg-danger-bg text-status-failed-text border-danger/20",
+  deleted: "bg-bg-muted text-text-muted border-border-base",
 };
 
 export default function ClientDetail() {
@@ -26,6 +29,10 @@ export default function ClientDetail() {
   const client = useQuery({
     queryKey: ["client", id],
     queryFn: () => clients.get(id!),
+  });
+  const summary = useQuery({
+    queryKey: ["client-summary", id],
+    queryFn: () => clients.summary(id!),
   });
   const ordersQuery = useQuery({
     queryKey: ["orders", "by-client", id],
@@ -82,6 +89,83 @@ export default function ClientDetail() {
           </button>
         )}
       </div>
+
+      {summary.data && (
+        <>
+          <div className="grid grid-cols-4 gap-md">
+            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-text-muted">
+                Active Orders
+              </div>
+              <div className="text-h2 font-display mt-1 text-text-primary">
+                {summary.data.totals.activeOrders}
+                <span className="text-caption text-text-muted ml-1">
+                  / {summary.data.totals.totalOrders} total
+                </span>
+              </div>
+            </div>
+            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-text-muted">
+                Active Accounts
+              </div>
+              <div className="text-h2 font-display mt-1 text-text-primary">
+                {summary.data.totals.activeAccounts}
+              </div>
+            </div>
+            <div className="bg-success-bg border border-success/20 rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-status-active-text flex items-center gap-1">
+                <span className="material-symbols-outlined text-[14px]">attach_money</span>
+                MRR
+              </div>
+              <div className="text-h2 font-display mt-1 text-status-active-text">
+                {summary.data.totals.currency} {summary.data.totals.mrr.toFixed(2)}
+              </div>
+            </div>
+            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
+              <div className="text-caption uppercase tracking-wider text-text-muted">Currency</div>
+              <div className="text-h2 font-display mt-1 text-text-primary">
+                {summary.data.totals.currency}
+              </div>
+            </div>
+          </div>
+
+          {(summary.data.alerts.pendingPayment > 0 ||
+            summary.data.alerts.failedPayment > 0 ||
+            summary.data.alerts.suspended > 0) && (
+            <div className="bg-warning-bg border border-warning/20 rounded-xl shadow-sm p-md flex flex-wrap items-center gap-md">
+              <span className="material-symbols-outlined text-[24px] text-status-warning-text">
+                warning
+              </span>
+              <div className="flex flex-wrap gap-md text-body">
+                {summary.data.alerts.pendingPayment > 0 && (
+                  <div className="flex items-center gap-1">
+                    <span className="font-semibold text-status-warning-text">
+                      {summary.data.alerts.pendingPayment}
+                    </span>
+                    <span className="text-text-secondary">pending payment</span>
+                  </div>
+                )}
+                {summary.data.alerts.failedPayment > 0 && (
+                  <div className="flex items-center gap-1">
+                    <span className="font-semibold text-status-failed-text">
+                      {summary.data.alerts.failedPayment}
+                    </span>
+                    <span className="text-text-secondary">failed payment</span>
+                  </div>
+                )}
+                {summary.data.alerts.suspended > 0 && (
+                  <div className="flex items-center gap-1">
+                    <span className="font-semibold text-status-failed-text">
+                      {summary.data.alerts.suspended}
+                    </span>
+                    <span className="text-text-secondary">suspended</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
         <h2 className="text-h3 font-h3 text-text-primary mb-md">Client Info</h2>

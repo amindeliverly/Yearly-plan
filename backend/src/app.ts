@@ -20,6 +20,10 @@ import { auditRouter } from "./modules/audit/audit.routes.js";
 import { orderRouter } from "./modules/orders/order.routes.js";
 import { domainsRouter } from "./modules/domains/domains.routes.js";
 import { staffRouter } from "./modules/staff/staff.routes.js";
+import { employeesRouter } from "./modules/employees/employees.routes.js";
+import { billingRouter } from "./modules/billing/billing.routes.js";
+import { stripeWebhookController } from "./modules/billing/billing.controller.js";
+import { asyncHandler } from "./lib/asyncHandler.js";
 
 export function createApp() {
   const app = express();
@@ -32,6 +36,14 @@ export function createApp() {
       credentials: true,
     }),
   );
+  // Stripe webhook needs the raw body for signature verification — must be
+  // registered BEFORE express.json() applies the body parser.
+  app.post(
+    "/api/billing/stripe/webhook",
+    express.raw({ type: "application/json" }),
+    asyncHandler(stripeWebhookController),
+  );
+
   app.use(express.json({ limit: "1mb" }));
   app.use(pinoHttp({ logger }));
 
@@ -62,6 +74,8 @@ export function createApp() {
   app.use("/api/orders", writeLimiter, orderRouter);
   app.use("/api/domains", domainsRouter);
   app.use("/api/staff", staffRouter);
+  app.use("/api/employees", employeesRouter);
+  app.use("/api/billing", billingRouter);
   app.use("/api/provisioning", writeLimiter, provisioningRouter);
   app.use("/api/transfer", writeLimiter, transferRouter);
   app.use("/api/subscriptions", subscriptionRouter);

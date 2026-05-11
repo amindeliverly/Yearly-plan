@@ -12,6 +12,8 @@ import BulkImportAdmins from "./pages/BulkImportAdmins";
 import DomainHealth from "./pages/DomainHealth";
 import Staff from "./pages/Staff";
 import Permissions from "./pages/Permissions";
+import Employees from "./pages/Employees";
+import BillingDashboard from "./pages/BillingDashboard";
 import Orders from "./pages/Orders";
 import OrderDetail from "./pages/OrderDetail";
 import NewOrder from "./pages/NewOrder";
@@ -49,6 +51,10 @@ export default function App() {
           <Route path="domain-health" element={<DomainHealth />} />
           <Route path="staff" element={<Staff />} />
           <Route path="permissions" element={<Permissions />} />
+          <Route path="employees" element={<Employees />} />
+          <Route path="billing/pending" element={<BillingDashboard tab="pending-bills" />} />
+          <Route path="billing/failed" element={<BillingDashboard tab="failed-payments" />} />
+          <Route path="billing/suspended" element={<BillingDashboard tab="suspended" />} />
           <Route path="orders" element={<Orders />} />
           <Route
             path="orders/new"

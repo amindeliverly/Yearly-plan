@@ -57,6 +57,72 @@ export async function getClient(id: string) {
   return client;
 }
 
+/**
+ * Aggregate billing/account stats for a client — used by the ClientDetail
+ * "summary" card. Active orders, active user accounts, monthly MRR estimate,
+ * and counts of pending/failed payments + suspended orders.
+ */
+export async function getClientSummary(clientId: string) {
+  const client = await prisma.client.findUnique({ where: { id: clientId } });
+  if (!client) throw new NotFoundError("Client");
+
+  const orders = await prisma.order.findMany({
+    where: { clientId },
+    include: {
+      stripePayment: true,
+      _count: { select: { users: { where: { status: { not: "deleted" } } } } },
+    },
+  });
+
+  const activeOrders = orders.filter(
+    (o) => o.status === "active" || o.status === "partially_active",
+  );
+
+  const activeAccounts = activeOrders.reduce((sum, o) => sum + o._count.users, 0);
+
+  // MRR: normalise yearly orders to monthly. Active orders only.
+  const mrr = activeOrders.reduce((sum, o) => {
+    if (!o.costPerSeat) return sum;
+    const perSeat = Number(o.costPerSeat);
+    const monthly = o.billingCycle === "yearly" ? (perSeat * o.totalSeats) / 12 : perSeat * o.totalSeats;
+    return sum + monthly;
+  }, 0);
+
+  const pendingPayment = orders.filter(
+    (o) =>
+      (o.status === "active" || o.status === "pending" || o.status === "partially_active") &&
+      ((o.paymentMethod === "stripe" && o.stripePayment?.status === "pending") ||
+        (o.paymentMethod === "manual" && !o.manuallyPaid)),
+  ).length;
+
+  const failedPayment = orders.filter(
+    (o) =>
+      o.paymentMethod === "stripe" &&
+      o.stripePayment &&
+      (o.stripePayment.status === "past_due" || o.stripePayment.status === "failed"),
+  ).length;
+
+  const suspended = orders.filter(
+    (o) => o.status === "suspended" || o.status === "pending_delete",
+  ).length;
+
+  return {
+    clientId,
+    totals: {
+      totalOrders: orders.length,
+      activeOrders: activeOrders.length,
+      activeAccounts,
+      mrr: Math.round(mrr * 100) / 100,
+      currency: activeOrders[0]?.currency ?? "USD",
+    },
+    alerts: {
+      pendingPayment,
+      failedPayment,
+      suspended,
+    },
+  };
+}
+
 export async function getClientByDomain(domain: string) {
   const lower = domain.toLowerCase();
   const clientDomain = await prisma.clientDomain.findFirst({

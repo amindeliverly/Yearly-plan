@@ -1,10 +1,11 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
-import { orders } from "../api/endpoints";
+import { billing, orders } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
 import { usePermission } from "../hooks/usePermission";
 import type { DomainVerifyStatus, OrderDomainStatus, OrderStatus, OrderUserStatus } from "../api/types";
+import type { OrderBilling } from "../api/endpoints";
 
 const ORDER_BADGE: Record<OrderStatus, string> = {
   pending: "bg-bg-muted text-text-secondary border-border-base",
@@ -13,6 +14,9 @@ const ORDER_BADGE: Record<OrderStatus, string> = {
   partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
   cancelled: "bg-bg-muted text-text-muted border-border-base",
   expired: "bg-danger-bg text-status-failed-text border-danger/20",
+  suspended: "bg-warning-bg text-status-warning-text border-warning/20",
+  pending_delete: "bg-danger-bg text-status-failed-text border-danger/20",
+  deleted: "bg-bg-muted text-text-muted border-border-base",
 };
 
 const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
@@ -175,6 +179,8 @@ export default function OrderDetail() {
           <Row k="Renewal">{new Date(o.renewalDate).toLocaleDateString()}</Row>
         </dl>
       </div>
+
+      <BillingCard orderId={o.id} />
 
       <DnsRecordsBlock domains={o.domains} orderNumber={o.orderNumber} />
 
@@ -486,6 +492,262 @@ function DnsRecordsBlock({
           </tbody>
         </table>
       </div>
+    </div>
+  );
+}
+
+function BillingCard({ orderId }: { orderId: string }) {
+  const qc = useQueryClient();
+  const perm = usePermission();
+  const [error, setError] = useState<string | null>(null);
+
+  const q = useQuery({
+    queryKey: ["billing", orderId],
+    queryFn: () => billing.get(orderId),
+  });
+
+  const createLink = useMutation({
+    mutationFn: () => billing.createStripeLink(orderId),
+    onSuccess: () => {
+      setError(null);
+      qc.invalidateQueries({ queryKey: ["billing", orderId] });
+    },
+    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
+      setError(err.response?.data?.message ?? err.message),
+  });
+
+  const markPaid = useMutation({
+    mutationFn: (paid: boolean) => billing.markManuallyPaid(orderId, paid),
+    onSuccess: () => {
+      setError(null);
+      qc.invalidateQueries({ queryKey: ["billing", orderId] });
+      qc.invalidateQueries({ queryKey: ["order", orderId] });
+    },
+    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
+      setError(err.response?.data?.message ?? err.message),
+  });
+
+  if (q.isLoading) {
+    return (
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
+        <div className="text-text-muted">Loading billing...</div>
+      </div>
+    );
+  }
+  if (!q.data) return null;
+  const b: OrderBilling = q.data;
+
+  return (
+    <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
+      <div className="flex items-center justify-between">
+        <h2 className="text-h3 font-h3 text-text-primary">Billing</h2>
+        <span
+          className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
+            b.paymentMethod === "stripe"
+              ? "bg-info-bg text-status-pending-text border-info/20"
+              : "bg-bg-muted text-text-secondary border-border-base"
+          }`}
+        >
+          <span className="material-symbols-outlined text-[14px] mr-1">
+            {b.paymentMethod === "stripe" ? "credit_card" : "account_balance"}
+          </span>
+          {b.paymentMethod}
+        </span>
+      </div>
+
+      <div className="grid grid-cols-3 gap-md">
+        <Stat
+          label="Total"
+          value={
+            b.totalAmount !== null
+              ? `${b.currency} ${b.totalAmount.toFixed(2)}`
+              : "—"
+          }
+        />
+        <Stat label="Seats × cost" value={`${b.totalSeats} × ${b.costPerSeat ?? "—"}`} />
+        <Stat label="Cycle" value={b.billingCycle} />
+      </div>
+
+      {error && (
+        <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
+          {error}
+        </div>
+      )}
+
+      {b.paymentMethod === "stripe" && (
+        <>
+          {!b.stripeConfigured && (
+            <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg flex gap-sm">
+              <span className="material-symbols-outlined text-[18px]">warning</span>
+              <span>
+                Stripe is not configured. Add <code className="font-mono">STRIPE_SECRET_KEY</code>{" "}
+                and <code className="font-mono">STRIPE_WEBHOOK_SECRET</code> to backend{" "}
+                <code className="font-mono">.env</code> to enable payment-link generation.
+              </span>
+            </div>
+          )}
+
+          {b.stripe?.stripePaymentLinkUrl ? (
+            <div className="flex flex-col gap-sm">
+              <div className="text-caption text-text-muted uppercase tracking-wider">
+                Stripe payment link
+              </div>
+              <div className="flex gap-sm">
+                <input
+                  className="input font-mono text-caption flex-1"
+                  readOnly
+                  value={b.stripe.stripePaymentLinkUrl}
+                  onClick={(e) => (e.target as HTMLInputElement).select()}
+                />
+                <button
+                  className="btn-secondary"
+                  onClick={() =>
+                    navigator.clipboard.writeText(b.stripe!.stripePaymentLinkUrl!)
+                  }
+                >
+                  <span className="material-symbols-outlined text-[18px]">content_copy</span>
+                  Copy link
+                </button>
+                <a
+                  href={b.stripe.stripePaymentLinkUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="btn-secondary"
+                >
+                  <span className="material-symbols-outlined text-[18px]">open_in_new</span>
+                  Open
+                </a>
+              </div>
+              <div className="flex items-center gap-sm text-caption text-text-muted">
+                <span>Status:</span>
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded border ${
+                    b.stripe.status === "paid"
+                      ? "bg-success-bg text-status-active-text border-success/20"
+                      : b.stripe.status === "past_due" || b.stripe.status === "failed"
+                        ? "bg-danger-bg text-status-failed-text border-danger/20"
+                        : "bg-bg-muted text-text-secondary border-border-base"
+                  }`}
+                >
+                  {b.stripe.status}
+                </span>
+                {b.stripe.lastPaidAt && (
+                  <span>· last paid {new Date(b.stripe.lastPaidAt).toLocaleDateString()}</span>
+                )}
+                {b.stripe.failureReason && (
+                  <span className="text-status-failed-text">· {b.stripe.failureReason}</span>
+                )}
+              </div>
+            </div>
+          ) : (
+            <div className="text-body text-text-secondary">No payment link yet.</div>
+          )}
+
+          {perm.isSupport && b.stripeConfigured && (
+            <div>
+              <button
+                className="btn-primary"
+                onClick={() => createLink.mutate()}
+                disabled={createLink.isPending}
+              >
+                <span
+                  className={`material-symbols-outlined text-[18px] ${createLink.isPending ? "spinner" : ""}`}
+                >
+                  link
+                </span>
+                {createLink.isPending
+                  ? "Generating..."
+                  : b.stripe?.stripePaymentLinkUrl
+                    ? "Refresh payment link"
+                    : "Generate payment link"}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+
+      {b.paymentMethod === "manual" && (
+        <>
+          <div className="grid grid-cols-2 gap-md">
+            <Stat label="Gateway" value={b.manualPaymentGateway ?? "—"} />
+            <Stat
+              label="Status"
+              value={
+                <span
+                  className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
+                    b.manuallyPaid
+                      ? "bg-success-bg text-status-active-text border-success/20"
+                      : "bg-warning-bg text-status-warning-text border-warning/20"
+                  }`}
+                >
+                  {b.manuallyPaid ? "Paid" : "Unpaid"}
+                </span>
+              }
+            />
+          </div>
+          {b.manualBillingInfo && (
+            <div>
+              <div className="text-caption text-text-muted uppercase tracking-wider mb-1">
+                Billing info
+              </div>
+              <pre className="bg-bg-app border border-border-base text-caption font-mono p-md rounded-lg whitespace-pre-wrap">
+                {b.manualBillingInfo}
+              </pre>
+            </div>
+          )}
+          {perm.isSupport && (
+            <div className="flex gap-sm">
+              {!b.manuallyPaid ? (
+                <button
+                  className="btn-primary"
+                  onClick={() => markPaid.mutate(true)}
+                  disabled={markPaid.isPending}
+                >
+                  <span className="material-symbols-outlined text-[18px]">paid</span>
+                  Mark as paid
+                </button>
+              ) : (
+                <button
+                  className="btn-secondary"
+                  onClick={() => markPaid.mutate(false)}
+                  disabled={markPaid.isPending}
+                >
+                  <span className="material-symbols-outlined text-[18px]">undo</span>
+                  Unmark paid
+                </button>
+              )}
+            </div>
+          )}
+        </>
+      )}
+
+      {(b.scheduledSuspendAt || b.scheduledDeleteAt) && (
+        <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg">
+          <div className="flex items-center gap-1 font-medium mb-1">
+            <span className="material-symbols-outlined text-[16px]">schedule</span>
+            Lifecycle timers
+          </div>
+          {b.scheduledSuspendAt && (
+            <div className="text-caption">
+              Auto-suspend at {new Date(b.scheduledSuspendAt).toLocaleString()}
+            </div>
+          )}
+          {b.scheduledDeleteAt && (
+            <div className="text-caption">
+              Auto-delete at {new Date(b.scheduledDeleteAt).toLocaleString()}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Stat({ label, value }: { label: string; value: React.ReactNode }) {
+  return (
+    <div>
+      <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>
+      <div className="text-body text-text-primary mt-0.5">{value}</div>
     </div>
   );
 }

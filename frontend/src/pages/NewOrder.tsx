@@ -2,7 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import Papa from "papaparse";
-import { admins, clients, orders } from "../api/endpoints";
+import { admins, clients, employees, orders } from "../api/endpoints";
+import type { ManualPaymentGateway, PaymentMethod } from "../api/types";
 
 interface UserDraft {
   emailPrefix: string;
@@ -47,6 +48,27 @@ export default function NewOrder() {
     numberOfDomains: 1,
     accountsPerDomain: 1,
     notes: "",
+  });
+
+  // Step 2b — Sales context
+  const [sales, setSales] = useState({
+    platform: "",
+    groupName: "",
+    groupLink: "",
+    dealClosedById: "",
+  });
+
+  // Step 2c — Payment method
+  const [payment, setPayment] = useState<{
+    method: PaymentMethod;
+    manualGateway: ManualPaymentGateway | "";
+    manualInfo: string;
+    manuallyPaid: boolean;
+  }>({
+    method: "stripe",
+    manualGateway: "",
+    manualInfo: "",
+    manuallyPaid: false,
   });
 
   // Step 3 — Domains & Users
@@ -97,6 +119,34 @@ export default function NewOrder() {
     queryFn: () => clients.list({ search: clientSearch, limit: 20 }),
     enabled: clientMode === "existing",
   });
+
+  const employeeList = useQuery({
+    queryKey: ["employees", "for-order"],
+    queryFn: () => employees.list({ active: true }),
+  });
+
+  // Auto-fill plan + cost from existing client's latest order
+  useEffect(() => {
+    if (clientMode !== "existing" || !clientId) return;
+    let cancelled = false;
+    orders.latestForClient(clientId).then((r) => {
+      if (cancelled || !r.order) return;
+      setMeta((m) => ({
+        ...m,
+        subscriptionType: r.order!.subscriptionType,
+        costPerSeat: r.order!.costPerSeat ? Number(r.order!.costPerSeat) : 0,
+        currency: r.order!.currency,
+        billingCycle: "monthly",
+      }));
+      setPayment((p) => ({ ...p, method: r.order!.paymentMethod }));
+      if (r.order!.platform) {
+        setSales((s) => ({ ...s, platform: r.order!.platform ?? "" }));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [clientMode, clientId]);
 
   const detect = useMutation({
     mutationFn: ({ domain }: { domain: string; di: number }) => admins.detectDomain(domain),
@@ -179,6 +229,16 @@ export default function NewOrder() {
         currency: meta.currency,
         notes: meta.notes || undefined,
         domains: builtDomains,
+        platform: sales.platform || undefined,
+        groupName: sales.groupName || undefined,
+        groupLink: sales.groupLink || undefined,
+        dealClosedById: sales.dealClosedById || undefined,
+        paymentMethod: payment.method,
+        ...(payment.method === "manual" && {
+          manualPaymentGateway: payment.manualGateway || undefined,
+          manualBillingInfo: payment.manualInfo || undefined,
+          manuallyPaid: payment.manuallyPaid,
+        }),
       }),
     onSuccess: (data) => navigate(`/orders/${data.order.id}`),
     onError: (err: { response?: { data?: { message?: string } }; message: string }) => {
@@ -381,6 +441,145 @@ export default function NewOrder() {
             <label className="label">Notes</label>
             <textarea className="input" rows={2} value={meta.notes} onChange={(e) => setMeta({ ...meta, notes: e.target.value })} />
           </div>
+        </div>
+
+        {/* ─── Step 2b: Sales context ─── */}
+        <div className="card">
+          <h2 className="text-h3 font-h3 text-text-primary mb-md">Sales Context</h2>
+          <div className="grid grid-cols-2 gap-sm">
+            <div>
+              <label className="label">Platform</label>
+              <input
+                className="input"
+                placeholder="e.g. Facebook, Instagram, WhatsApp"
+                value={sales.platform}
+                onChange={(e) => setSales({ ...sales, platform: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="label">Group / Source name</label>
+              <input
+                className="input"
+                placeholder="e.g. Marketing Pros Group"
+                value={sales.groupName}
+                onChange={(e) => setSales({ ...sales, groupName: e.target.value })}
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="label">Group link</label>
+              <input
+                className="input"
+                placeholder="https://..."
+                value={sales.groupLink}
+                onChange={(e) => setSales({ ...sales, groupLink: e.target.value })}
+              />
+            </div>
+            <div className="col-span-2">
+              <label className="label">Deal closed by</label>
+              <select
+                className="input"
+                value={sales.dealClosedById}
+                onChange={(e) => setSales({ ...sales, dealClosedById: e.target.value })}
+              >
+                <option value="">— select employee —</option>
+                {employeeList.data?.items.map((emp) => (
+                  <option key={emp.id} value={emp.id}>
+                    {emp.fullName}
+                    {emp.role ? ` · ${emp.role}` : ""}
+                  </option>
+                ))}
+              </select>
+              {(employeeList.data?.items.length ?? 0) === 0 && (
+                <p className="text-caption text-text-muted mt-1">
+                  No employees yet — add them in the Employees page first.
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* ─── Step 2c: Payment method ─── */}
+        <div className="card">
+          <h2 className="text-h3 font-h3 text-text-primary mb-md">Payment Method</h2>
+          <div className="flex gap-sm mb-md">
+            <button
+              type="button"
+              onClick={() => setPayment({ ...payment, method: "stripe" })}
+              className={
+                payment.method === "stripe"
+                  ? "btn-primary"
+                  : "btn-secondary"
+              }
+            >
+              <span className="material-symbols-outlined text-[18px]">credit_card</span>
+              Stripe (default)
+            </button>
+            <button
+              type="button"
+              onClick={() => setPayment({ ...payment, method: "manual" })}
+              className={
+                payment.method === "manual"
+                  ? "btn-primary"
+                  : "btn-secondary"
+              }
+            >
+              <span className="material-symbols-outlined text-[18px]">account_balance</span>
+              Manual
+            </button>
+          </div>
+
+          {payment.method === "stripe" && (
+            <p className="text-caption text-text-secondary">
+              A Stripe payment link will be auto-generated after the order is created. The link
+              and "Copy link" button appear on the order detail page.
+            </p>
+          )}
+
+          {payment.method === "manual" && (
+            <div className="flex flex-col gap-sm">
+              <div>
+                <label className="label">Payment gateway *</label>
+                <select
+                  className="input"
+                  value={payment.manualGateway}
+                  onChange={(e) =>
+                    setPayment({
+                      ...payment,
+                      manualGateway: e.target.value as ManualPaymentGateway | "",
+                    })
+                  }
+                >
+                  <option value="">— select gateway —</option>
+                  <option value="bank">Bank transfer</option>
+                  <option value="wise">Wise</option>
+                  <option value="others">Others</option>
+                </select>
+              </div>
+              <div>
+                <label className="label">Billing info / instructions</label>
+                <textarea
+                  className="input font-mono"
+                  rows={4}
+                  placeholder={
+                    "e.g.\nAccount name: ABC Co.\nIBAN: ...\nReference: ORD-2026-0142"
+                  }
+                  value={payment.manualInfo}
+                  onChange={(e) => setPayment({ ...payment, manualInfo: e.target.value })}
+                />
+              </div>
+              <label className="flex items-center gap-2 text-body text-text-primary">
+                <input
+                  type="checkbox"
+                  checked={payment.manuallyPaid}
+                  onChange={(e) =>
+                    setPayment({ ...payment, manuallyPaid: e.target.checked })
+                  }
+                  className="accent-brand-primary"
+                />
+                Already paid (client paid upfront)
+              </label>
+            </div>
+          )}
         </div>
 
         {/* ─── Step 3: Domains, Admin Pools & Users ─── */}

@@ -1,7 +1,7 @@
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { clearToken } from "../api/client";
 import { useQuery } from "@tanstack/react-query";
-import { auth } from "../api/endpoints";
+import { auth, billing } from "../api/endpoints";
 
 type StaffRole = "super_admin" | "admin" | "support" | "read_only";
 
@@ -10,6 +10,7 @@ interface NavItem {
   label: string;
   icon: string;
   minRole?: StaffRole;
+  badgeKey?: "pendingBills" | "failedPayments" | "suspendedAccounts";
 }
 
 interface NavSection {
@@ -52,8 +53,17 @@ const SECTIONS: NavSection[] = [
     ],
   },
   {
+    heading: "Billing",
+    items: [
+      { to: "/billing/pending", label: "Pending Bills", icon: "schedule", badgeKey: "pendingBills" },
+      { to: "/billing/failed", label: "Failed Payments", icon: "credit_card_off", badgeKey: "failedPayments" },
+      { to: "/billing/suspended", label: "Suspended Accounts", icon: "block", badgeKey: "suspendedAccounts" },
+    ],
+  },
+  {
     heading: "Admin",
     items: [
+      { to: "/employees", label: "Employees", icon: "groups_2" },
       { to: "/staff", label: "Staff", icon: "badge", minRole: "super_admin" },
       { to: "/permissions", label: "Permissions", icon: "shield" },
     ],
@@ -72,6 +82,11 @@ function avatarInitials(email: string | undefined): string {
 export default function Layout() {
   const navigate = useNavigate();
   const { data: user } = useQuery({ queryKey: ["me"], queryFn: auth.me });
+  const { data: counts } = useQuery({
+    queryKey: ["billing-counts"],
+    queryFn: billing.dashboardCounts,
+    refetchInterval: 60_000,
+  });
 
   const logout = () => {
     clearToken();
@@ -132,7 +147,12 @@ export default function Layout() {
                   <span className="material-symbols-outlined text-[20px]">
                     {item.icon}
                   </span>
-                  <span className="text-label">{item.label}</span>
+                  <span className="text-label flex-1">{item.label}</span>
+                  {item.badgeKey && counts && counts[item.badgeKey] > 0 && (
+                    <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded-full bg-danger text-white text-[10px] font-bold">
+                      {counts[item.badgeKey]}
+                    </span>
+                  )}
                 </NavLink>
               ))}
             </div>

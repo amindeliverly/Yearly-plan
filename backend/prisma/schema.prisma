@@ -123,18 +123,55 @@ model Order {
   status              OrderStatus @default(pending)
   autoRenew           Boolean  @default(true) @map("auto_renew")
   notes               String?
+
+  // Sales context
+  platform            String?
+  groupName           String?  @map("group_name")
+  groupLink           String?  @map("group_link")
+  dealClosedById      String?  @map("deal_closed_by_id")
+
+  // Billing
+  paymentMethod       PaymentMethod @default(stripe) @map("payment_method")
+  manualPaymentGateway  ManualPaymentGateway? @map("manual_payment_gateway")
+  manualBillingInfo     String? @map("manual_billing_info")
+  manuallyPaid          Boolean @default(false) @map("manually_paid")
+  manuallyPaidAt        DateTime? @map("manually_paid_at")
+
+  // Lifecycle (suspend/delete workflow — Phase 5 will populate)
+  suspendedAt         DateTime? @map("suspended_at")
+  scheduledSuspendAt  DateTime? @map("scheduled_suspend_at")
+  scheduledDeleteAt   DateTime? @map("scheduled_delete_at")
+  reactivatedAt       DateTime? @map("reactivated_at")
+
   createdAt           DateTime @default(now()) @map("created_at")
   updatedAt           DateTime @updatedAt @map("updated_at")
 
   client              Client        @relation(fields: [clientId], references: [id])
+  dealClosedBy        Employee?     @relation("OrderDealClosedBy", fields: [dealClosedById], references: [id])
   domains             OrderDomain[]
   users               OrderUser[]
+  stripePayment       StripePayment?
 
   @@index([clientId])
   @@index([status])
   @@index([renewalDate])
   @@index([orderNumber])
+  @@index([paymentMethod])
+  @@index([dealClosedById])
+  @@index([scheduledSuspendAt])
+  @@index([scheduledDeleteAt])
   @@map("orders")
+}
+
+enum PaymentMethod {
+  stripe
+  manual
+}
+
+enum ManualPaymentGateway {
+  bank
+  wise
+  others
 }
 
 enum OrderStatus {
@@ -142,7 +179,10 @@ enum OrderStatus {
   provisioning      // jobs in flight
   active            // all good
   partially_active  // some domains/users failed
+  suspended         // bills overdue — services paused
+  pending_delete    // in grace period before permanent removal
   cancelled
+  deleted           // permanently removed
   expired
 }
 
@@ -419,6 +459,28 @@ enum StaffRole {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
+// Employees — company employees (sales, support staff) who close deals
+// Distinct from StaffUser (which is for dashboard login).
+// ─────────────────────────────────────────────────────────────────────────────
+model Employee {
+  id              String   @id @default(uuid())
+  fullName        String   @map("full_name")
+  email           String   @unique
+  phone           String?
+  role            String?
+  isActive        Boolean  @default(true) @map("is_active")
+  joinedAt        DateTime? @map("joined_at") @db.Date
+  notes           String?
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  ordersDealClosed Order[] @relation("OrderDealClosedBy")
+
+  @@index([isActive])
+  @@map("employees")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
 // Notification Rules and Log
 // ─────────────────────────────────────────────────────────────────────────────
 model NotificationRule {
@@ -466,4 +528,58 @@ enum NotificationStatus {
   sent
   failed
   suppressed
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Stripe Payments — one row per Stripe-paid order
+// ─────────────────────────────────────────────────────────────────────────────
+model StripePayment {
+  id                    String   @id @default(uuid())
+  orderId               String   @unique @map("order_id")
+  stripeCustomerId      String?  @map("stripe_customer_id")
+  stripeProductId       String?  @map("stripe_product_id")
+  stripePriceId         String?  @map("stripe_price_id")
+  stripePaymentLinkId   String?  @map("stripe_payment_link_id")
+  stripePaymentLinkUrl  String?  @map("stripe_payment_link_url")
+  stripeSubscriptionId  String?  @map("stripe_subscription_id")
+  stripeInvoiceId       String?  @map("stripe_invoice_id")
+  status                StripePaymentStatus @default(pending)
+  lastPaidAt            DateTime? @map("last_paid_at")
+  lastFailedAt          DateTime? @map("last_failed_at")
+  failureReason         String?  @map("failure_reason")
+  createdAt             DateTime @default(now()) @map("created_at")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  order                 Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([stripeCustomerId])
+  @@index([stripeSubscriptionId])
+  @@index([status])
+  @@map("stripe_payments")
+}
+
+enum StripePaymentStatus {
+  pending          // payment link issued, not yet paid
+  paid             // one-off paid OR subscription active
+  past_due         // recurring payment failed once, retrying
+  failed           // recurring payment failed terminally
+  cancelled
+  refunded
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Stripe Webhook Events — idempotency log
+// ─────────────────────────────────────────────────────────────────────────────
+model StripeWebhookEvent {
+  id          String   @id @default(uuid())
+  stripeId    String   @unique @map("stripe_id")
+  eventType   String   @map("event_type")
+  payload     Json
+  processedAt DateTime? @map("processed_at")
+  errorMessage String? @map("error_message")
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@index([eventType])
+  @@index([processedAt])
+  @@map("stripe_webhook_events")
 }

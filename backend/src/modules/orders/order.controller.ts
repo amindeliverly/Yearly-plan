@@ -1,7 +1,15 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
-import { createOrder, getOrder, listOrders, searchByDomains } from "./order.service.js";
+import {
+  createOrder,
+  getOrder,
+  latestOrderForClient,
+  listOrders,
+  searchByDomains,
+  updateOrder,
+} from "./order.service.js";
 import { enqueueOrderProvisioning } from "./orderProvisioningEngine.js";
+import { scheduleStripeNewOrder } from "../billing/billing-lifecycle.service.js";
 import { regenerateToken, verifyOrderDomain } from "./domainVerify.service.js";
 import {
   cancelOrder,
@@ -41,6 +49,18 @@ const createOrderSchema = z.object({
   startDate: z.coerce.date().optional(),
   notes: z.string().optional(),
   domains: z.array(domainInputSchema).min(1),
+
+  // Sales context
+  platform: z.string().optional(),
+  groupName: z.string().optional(),
+  groupLink: z.string().optional(),
+  dealClosedById: z.string().uuid().optional(),
+
+  // Billing
+  paymentMethod: z.enum(["stripe", "manual"]).optional(),
+  manualPaymentGateway: z.enum(["bank", "wise", "others"]).optional(),
+  manualBillingInfo: z.string().optional(),
+  manuallyPaid: z.boolean().optional(),
 });
 
 export async function createOrderController(req: Request, res: Response): Promise<void> {
@@ -60,6 +80,12 @@ export async function createOrderController(req: Request, res: Response): Promis
     },
     ip: req.ip,
   });
+  // For Stripe orders, set the new-order lifecycle timers (auto-suspend +7d, auto-delete +9d).
+  // Manual orders don't auto-suspend — staff acts from the dashboard alerts.
+  if (order.paymentMethod === "stripe" && !data.manuallyPaid) {
+    await scheduleStripeNewOrder(order.id);
+  }
+
   // Auto-enqueue for provisioning
   const enqueue = await enqueueOrderProvisioning(order.id, req.user?.sub, req.user?.email);
   res.status(202).json({ order, jobId: enqueue.jobId });
@@ -68,8 +94,19 @@ export async function createOrderController(req: Request, res: Response): Promis
 const listOrdersSchema = z.object({
   clientId: z.string().uuid().optional(),
   status: z
-    .enum(["pending", "provisioning", "active", "partially_active", "cancelled", "expired"])
+    .enum([
+      "pending",
+      "provisioning",
+      "active",
+      "partially_active",
+      "suspended",
+      "pending_delete",
+      "cancelled",
+      "deleted",
+      "expired",
+    ])
     .optional(),
+  paymentMethod: z.enum(["stripe", "manual"]).optional(),
   search: z.string().optional(),
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
@@ -143,4 +180,41 @@ export async function cancelOrderUserController(req: Request, res: Response): Pr
     actorEmail: req.user?.email,
   });
   res.json(result);
+}
+
+export async function latestOrderForClientController(
+  req: Request,
+  res: Response,
+): Promise<void> {
+  const order = await latestOrderForClient(req.params.clientId!);
+  res.json({ order });
+}
+
+const updateOrderSchema = z.object({
+  paymentMethod: z.enum(["stripe", "manual"]).optional(),
+  manualPaymentGateway: z.enum(["bank", "wise", "others"]).nullable().optional(),
+  manualBillingInfo: z.string().nullable().optional(),
+  manuallyPaid: z.boolean().optional(),
+  platform: z.string().nullable().optional(),
+  groupName: z.string().nullable().optional(),
+  groupLink: z.string().nullable().optional(),
+  dealClosedById: z.string().uuid().nullable().optional(),
+  notes: z.string().nullable().optional(),
+});
+
+export async function updateOrderController(req: Request, res: Response): Promise<void> {
+  const data = updateOrderSchema.parse(req.body);
+  const order = await updateOrder(req.params.id!, data);
+  await writeAudit({
+    eventType: "order.updated",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "order",
+    targetId: order.id,
+    targetLabel: order.orderNumber,
+    payload: data,
+    ip: req.ip,
+  });
+  res.json(order);
 }

@@ -1,6 +1,12 @@
 import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError, CapacityError } from "../../lib/errors.js";
-import type { OrderStatus, BillingCycle, Prisma } from "@prisma/client";
+import type {
+  OrderStatus,
+  BillingCycle,
+  PaymentMethod,
+  ManualPaymentGateway,
+  Prisma,
+} from "@prisma/client";
 
 /**
  * Reusable order-number generator: ORD-YYYY-NNNN
@@ -47,6 +53,18 @@ export interface CreateOrderInput {
   currency?: string;
   startDate?: Date;
   notes?: string;
+
+  // Sales context
+  platform?: string;
+  groupName?: string;
+  groupLink?: string;
+  dealClosedById?: string;
+
+  // Billing
+  paymentMethod?: PaymentMethod;
+  manualPaymentGateway?: ManualPaymentGateway;
+  manualBillingInfo?: string;
+  manuallyPaid?: boolean;
 
   // Composition
   domains: OrderDomainInput[];
@@ -197,6 +215,15 @@ export async function createOrder(input: CreateOrderInput) {
         renewalDate: endDate,
         status: "pending",
         notes: input.notes,
+        platform: input.platform,
+        groupName: input.groupName,
+        groupLink: input.groupLink,
+        dealClosedById: input.dealClosedById,
+        paymentMethod: input.paymentMethod ?? "stripe",
+        manualPaymentGateway: input.manualPaymentGateway,
+        manualBillingInfo: input.manualBillingInfo,
+        manuallyPaid: input.manuallyPaid ?? false,
+        manuallyPaidAt: input.manuallyPaid ? new Date() : null,
       },
     });
 
@@ -251,6 +278,7 @@ function addPeriod(d: Date, cycle: BillingCycle): Date {
 export interface ListOrdersQuery {
   clientId?: string;
   status?: OrderStatus;
+  paymentMethod?: PaymentMethod;
   search?: string;
   limit?: number;
   offset?: number;
@@ -262,6 +290,7 @@ export async function listOrders(q: ListOrdersQuery = {}) {
   const where: Prisma.OrderWhereInput = {
     ...(q.clientId && { clientId: q.clientId }),
     ...(q.status && { status: q.status }),
+    ...(q.paymentMethod && { paymentMethod: q.paymentMethod }),
     ...(q.search && {
       OR: [
         { orderNumber: { contains: q.search, mode: "insensitive" } },
@@ -305,6 +334,7 @@ export async function getOrder(id: string) {
     where: { id },
     include: {
       client: true,
+      dealClosedBy: { select: { id: true, fullName: true, email: true, role: true } },
       domains: {
         include: {
           adminAccount: { select: { id: true, displayName: true, domain: true, impersonationEmail: true } },
@@ -316,6 +346,71 @@ export async function getOrder(id: string) {
   });
   if (!order) throw new NotFoundError("Order");
   return order;
+}
+
+/**
+ * Used by the order form when an existing client is selected — pulls their
+ * latest order to prefill subscription type + cost per seat.
+ */
+export async function latestOrderForClient(clientId: string) {
+  const order = await prisma.order.findFirst({
+    where: { clientId, status: { notIn: ["deleted"] } },
+    orderBy: { createdAt: "desc" },
+    select: {
+      subscriptionType: true,
+      costPerSeat: true,
+      currency: true,
+      paymentMethod: true,
+      platform: true,
+    },
+  });
+  return order;
+}
+
+/**
+ * Partial update — used to change payment method, manual billing fields,
+ * or mark manually paid. Does NOT change order composition or status.
+ */
+export interface UpdateOrderInput {
+  paymentMethod?: PaymentMethod;
+  manualPaymentGateway?: ManualPaymentGateway | null;
+  manualBillingInfo?: string | null;
+  manuallyPaid?: boolean;
+  platform?: string | null;
+  groupName?: string | null;
+  groupLink?: string | null;
+  dealClosedById?: string | null;
+  notes?: string | null;
+}
+
+export async function updateOrder(id: string, data: UpdateOrderInput) {
+  const order = await prisma.order.findUnique({ where: { id } });
+  if (!order) throw new NotFoundError("Order");
+
+  const manuallyPaidChanged =
+    data.manuallyPaid !== undefined && data.manuallyPaid !== order.manuallyPaid;
+
+  return prisma.order.update({
+    where: { id },
+    data: {
+      ...(data.paymentMethod !== undefined && { paymentMethod: data.paymentMethod }),
+      ...(data.manualPaymentGateway !== undefined && {
+        manualPaymentGateway: data.manualPaymentGateway,
+      }),
+      ...(data.manualBillingInfo !== undefined && {
+        manualBillingInfo: data.manualBillingInfo,
+      }),
+      ...(data.manuallyPaid !== undefined && { manuallyPaid: data.manuallyPaid }),
+      ...(manuallyPaidChanged && {
+        manuallyPaidAt: data.manuallyPaid ? new Date() : null,
+      }),
+      ...(data.platform !== undefined && { platform: data.platform }),
+      ...(data.groupName !== undefined && { groupName: data.groupName }),
+      ...(data.groupLink !== undefined && { groupLink: data.groupLink }),
+      ...(data.dealClosedById !== undefined && { dealClosedById: data.dealClosedById }),
+      ...(data.notes !== undefined && { notes: data.notes }),
+    },
+  });
 }
 
 /**

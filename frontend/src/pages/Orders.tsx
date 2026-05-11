@@ -11,6 +11,9 @@ const STATUS_BADGE: Record<OrderStatus, string> = {
   partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
   cancelled: "bg-bg-muted text-text-muted border-border-base",
   expired: "bg-danger-bg text-status-failed-text border-danger/20",
+  suspended: "bg-warning-bg text-status-warning-text border-warning/20",
+  pending_delete: "bg-danger-bg text-status-failed-text border-danger/20",
+  deleted: "bg-bg-muted text-text-muted border-border-base",
 };
 
 export default function Orders() {

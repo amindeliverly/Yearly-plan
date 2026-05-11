@@ -5,10 +5,12 @@ import {
   cancelOrderUserController,
   createOrderController,
   getOrderController,
+  latestOrderForClientController,
   listOrdersController,
   regenerateTokenController,
   retryOrderController,
   searchByDomainsController,
+  updateOrderController,
   verifyDomainController,
 } from "./order.controller.js";
 import { requireAuth, requireRole } from "../auth/auth.middleware.js";
@@ -21,7 +23,13 @@ orderRouter.use(requireAuth);
 orderRouter.get("/", requireRole("read_only"), asyncHandler(listOrdersController));
 orderRouter.post("/", requireRole("support"), asyncHandler(createOrderController));
 orderRouter.post("/search", requireRole("read_only"), asyncHandler(searchByDomainsController));
+orderRouter.get(
+  "/latest-for-client/:clientId",
+  requireRole("support"),
+  asyncHandler(latestOrderForClientController),
+);
 orderRouter.get("/:id", requireRole("read_only"), asyncHandler(getOrderController));
+orderRouter.patch("/:id", requireRole("admin"), asyncHandler(updateOrderController));
 orderRouter.post("/:id/retry", requireRole("admin"), asyncHandler(retryOrderController));
 orderRouter.post("/:id/cancel", requireRole("admin"), asyncHandler(cancelOrderController));
 orderRouter.post(
