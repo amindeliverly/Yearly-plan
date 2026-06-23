@@ -1,0 +1,37 @@
+# VPS-only overlay. Run with:
+#   docker compose -f docker-compose.yml -f docker-compose.vps.yml up -d --build
+# Adds the Cloudflare tunnel, fixes the worker command for the production image
+# (which has no tsx/concurrently devDeps), and a one-off DB migration runner.
+
+services:
+  # The production backend image only ships compiled JS (dist/) + prod deps,
+  # so run the COMPILED workers with node instead of `npm run workers` (tsx watch).
+  worker:
+    command: sh -c "node dist/workers/licenseSyncWorker.js & node dist/workers/provisionWorker.js & node dist/workers/notificationWorker.js & node dist/workers/billingLifecycleWorker.js & wait"
+
+  # Cloudflare tunnel: serves https://dashboard.annualreachoutly.com from the
+  # frontend container (which proxies /api and /auth to the backend). No public
+  # ports are opened on the VPS — the tunnel is an outbound connection.
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: alms-cloudflared
+    restart: unless-stopped
+    command: tunnel --no-autoupdate --config /etc/cloudflared/config.yml run
+    volumes:
+      - ./cloudflared:/etc/cloudflared:ro
+    depends_on:
+      - frontend
+
+  # One-off Prisma migration runner (idempotent). Run with:
+  #   docker compose -f docker-compose.yml -f docker-compose.vps.yml run --rm migrate
+  migrate:
+    build:
+      context: ./backend
+      target: builder
+    env_file: ./backend/.env
+    command: npx prisma migrate deploy
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: "no"
+    profiles: ["tools"]

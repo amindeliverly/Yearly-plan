@@ -3,6 +3,7 @@
 .env.*
 !.env.example
 secrets/
+cloudflared/
 *service-account*.json
 *credentials*.json
 *.pem
