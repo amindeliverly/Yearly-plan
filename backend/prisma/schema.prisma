@@ -17,6 +17,11 @@ model AdminAccount {
   customerId          String?  @map("customer_id")
   domain              String   @unique
   impersonationEmail  String   @map("impersonation_email")
+  projectName         String?  @map("project_name")
+  projectSheet        String?  @map("project_sheet")
+  password            String?
+  provider            String?
+  adminCreatedAt      DateTime? @map("admin_created_at")
   status              AdminAccountStatus @default(active)
   totalLicenses       Int      @default(20) @map("total_licenses")
   licenseSyncedAt     DateTime? @map("license_synced_at")

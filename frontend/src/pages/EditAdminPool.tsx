@@ -16,11 +16,13 @@ export default function EditAdminPool() {
   const [form, setForm] = useState({
     displayName: "",
     impersonationEmail: "",
-    customerId: "",
+    projectName: "",
+    projectSheet: "",
+    password: "",
+    provider: "",
+    adminCreatedAt: "",
     totalLicenses: 20,
     status: "active" as "active" | "suspended" | "decommissioned",
-    skuId: "",
-    notes: "",
   });
   const [error, setError] = useState<string | null>(null);
 
@@ -29,11 +31,15 @@ export default function EditAdminPool() {
       setForm({
         displayName: admin.data.display_name,
         impersonationEmail: admin.data.impersonation_email,
-        customerId: admin.data.customer_id ?? "",
+        projectName: admin.data.project_name ?? "",
+        projectSheet: admin.data.project_sheet ?? "",
+        password: "",
+        provider: admin.data.provider ?? "",
+        adminCreatedAt: admin.data.admin_created_at
+          ? admin.data.admin_created_at.slice(0, 10)
+          : "",
         totalLicenses: admin.data.total_licenses,
         status: admin.data.status,
-        skuId: admin.data.sku_id ?? "",
-        notes: "",
       });
     }
   }, [admin.data]);
@@ -43,11 +49,14 @@ export default function EditAdminPool() {
       admins.update(id!, {
         displayName: form.displayName,
         impersonationEmail: form.impersonationEmail,
-        customerId: form.customerId || undefined,
+        projectName: form.projectName,
+        projectSheet: form.projectSheet,
+        provider: form.provider,
+        adminCreatedAt: form.adminCreatedAt,
+        // only send password when the field was filled in (blank keeps existing)
+        password: form.password || undefined,
         totalLicenses: Number(form.totalLicenses),
         status: form.status,
-        skuId: form.skuId,
-        notes: form.notes || undefined,
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["admin-pools"] });
@@ -116,6 +125,38 @@ export default function EditAdminPool() {
           />
         </div>
 
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="label">Project name</label>
+            <input
+              className="input"
+              placeholder="e.g. Acme Onboarding"
+              value={form.projectName}
+              onChange={(e) => setForm({ ...form, projectName: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="label">Provider</label>
+            <input
+              className="input"
+              placeholder="Who you bought this admin from"
+              value={form.provider}
+              onChange={(e) => setForm({ ...form, provider: e.target.value })}
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="label">Project sheet (URL)</label>
+          <input
+            className="input"
+            type="url"
+            placeholder="https://docs.google.com/spreadsheets/d/…"
+            value={form.projectSheet}
+            onChange={(e) => setForm({ ...form, projectSheet: e.target.value })}
+          />
+        </div>
+
         <div className="grid grid-cols-3 gap-4">
           <div>
             <label className="label">Total licenses</label>
@@ -124,17 +165,16 @@ export default function EditAdminPool() {
               type="number"
               min={0}
               value={form.totalLicenses}
-              onChange={(e) =>
-                setForm({ ...form, totalLicenses: Number(e.target.value) })
-              }
+              onChange={(e) => setForm({ ...form, totalLicenses: Number(e.target.value) })}
             />
           </div>
           <div>
-            <label className="label">Customer ID</label>
+            <label className="label">Admin creation date</label>
             <input
               className="input"
-              value={form.customerId}
-              onChange={(e) => setForm({ ...form, customerId: e.target.value })}
+              type="date"
+              value={form.adminCreatedAt}
+              onChange={(e) => setForm({ ...form, adminCreatedAt: e.target.value })}
             />
           </div>
           <div>
@@ -142,9 +182,7 @@ export default function EditAdminPool() {
             <select
               className="input"
               value={form.status}
-              onChange={(e) =>
-                setForm({ ...form, status: e.target.value as never })
-              }
+              onChange={(e) => setForm({ ...form, status: e.target.value as never })}
             >
               <option value="active">Active</option>
               <option value="suspended">Suspended</option>
@@ -154,31 +192,18 @@ export default function EditAdminPool() {
         </div>
 
         <div>
-          <label className="label">Workspace SKU</label>
-          <select
+          <label className="label">Password</label>
+          <input
             className="input"
-            value={form.skuId}
-            onChange={(e) => setForm({ ...form, skuId: e.target.value })}
-          >
-            <option value="">Use system default</option>
-            <option value="1010020027">Business Starter (1010020027)</option>
-            <option value="1010020026">Business Standard (1010020026)</option>
-            <option value="1010020025">Business Plus (1010020025)</option>
-            <option value="1010020028">Enterprise Standard (1010020028)</option>
-            <option value="1010020029">Enterprise Plus (1010020029)</option>
-            <option value="Google-Apps-For-Business">G Suite Basic (legacy)</option>
-            <option value="Google-Apps-Unlimited">G Suite Business (legacy)</option>
-          </select>
-        </div>
-
-        <div>
-          <label className="label">Notes</label>
-          <textarea
-            className="input"
-            rows={2}
-            value={form.notes}
-            onChange={(e) => setForm({ ...form, notes: e.target.value })}
+            type="password"
+            autoComplete="new-password"
+            placeholder="Leave blank to keep current password"
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
           />
+          <p className="text-caption text-text-muted mt-1">
+            Only <strong>Admin</strong> and <strong>Super Admin</strong> can reveal the stored password.
+          </p>
         </div>
 
         <div className="flex justify-end gap-sm pt-md border-t border-border-base">

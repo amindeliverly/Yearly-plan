@@ -166,12 +166,18 @@ admin-license-system/
 | `id` | UUID | Primary Key |
 | `display_name` | Text | Internal নাম যেমন "Admin-Pool-042" |
 | `primary_email` | Text | Admin-এর Google email |
-| `customer_id` | Text | Google-এর Customer ID |
-| `domain` | Text | Admin-এর primary domain |
+| `customer_id` | Text | Google-এর Customer ID (Google sync থেকে আসে) |
+| `domain` | Text | Admin-এর primary domain (`primary_email` থেকে derive হয়) |
 | `impersonation_email` | Text | API call-এ `sub` হিসেবে ব্যবহার হয় (admin-এর super admin email) |
+| `project_name` | Text | কোন project-এ এই admin ব্যবহার হচ্ছে |
+| `project_sheet` | Text | ওই project-এর sheet-এর URL |
+| `password` | Text | Admin account-এর password (শুধু admin/super_admin reveal করতে পারে) |
+| `provider` | Text | কার কাছ থেকে এই admin কেনা হয়েছে |
+| `admin_created_at` | DateTime | Admin কবে তৈরি/কেনা হয়েছে (CSV থেকে দেওয়া) |
 | `status` | Enum | active / suspended / decommissioned |
 | `total_licenses` | Int | মোট License সংখ্যা (সাধারণত 20) |
 | `license_synced_at` | DateTime | শেষবার License count sync হয়েছিল কখন |
+| `sku_id` / `product_id` | Text | Workspace SKU (খালি থাকলে env default ব্যবহার হয়) |
 
 ---
 

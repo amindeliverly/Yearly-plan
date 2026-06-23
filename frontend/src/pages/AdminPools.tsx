@@ -156,6 +156,8 @@ export default function AdminPools() {
               <tr>
                 <th className="px-md py-sm font-medium">Name</th>
                 <th className="px-md py-sm font-medium">Domain</th>
+                <th className="px-md py-sm font-medium">Project</th>
+                <th className="px-md py-sm font-medium">Provider</th>
                 <th className="px-md py-sm font-medium">Impersonation</th>
                 <th className="px-md py-sm font-medium text-right">Total</th>
                 <th className="px-md py-sm font-medium text-right">Used</th>
@@ -178,6 +180,24 @@ export default function AdminPools() {
                   </td>
                   <td className="px-md py-sm whitespace-nowrap font-mono text-text-secondary text-[13px]">
                     {a.domain}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap text-caption">
+                    {a.project_sheet ? (
+                      <a
+                        href={a.project_sheet}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-brand-primary hover:underline inline-flex items-center gap-1"
+                      >
+                        {a.project_name || "Sheet"}
+                        <span className="material-symbols-outlined text-[14px]">open_in_new</span>
+                      </a>
+                    ) : (
+                      a.project_name || <span className="text-text-muted">—</span>
+                    )}
+                  </td>
+                  <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
+                    {a.provider || "—"}
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
                     {a.impersonation_email}

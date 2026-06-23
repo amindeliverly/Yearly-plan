@@ -46,6 +46,10 @@ export interface AdminAccount {
   customer_id: string | null;
   sku_id?: string | null;
   product_id?: string | null;
+  project_name: string | null;
+  project_sheet: string | null;
+  provider: string | null;
+  admin_created_at: string | null;
 }
 
 export interface Client {
@@ -251,6 +255,10 @@ export interface AdminUsage {
     status: "active" | "suspended" | "decommissioned";
     skuId: string | null;
     productId: string | null;
+    projectName: string | null;
+    projectSheet: string | null;
+    provider: string | null;
+    adminCreatedAt: string | null;
   };
   stats: {
     totalDomainsEver: number;

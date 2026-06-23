@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { admins } from "../api/endpoints";
+import { usePermission } from "../hooks/usePermission";
 import type {
   DomainVerifyStatus,
   OrderDomainStatus,
@@ -47,6 +48,14 @@ export default function AdminPoolDetail() {
     onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-usage", id] }),
   });
 
+  // Password reveal — admin + super_admin only (backend also enforces this).
+  const perm = usePermission();
+  const [revealed, setRevealed] = useState<string | null>(null);
+  const reveal = useMutation({
+    mutationFn: () => admins.revealPassword(id!),
+    onSuccess: (data) => setRevealed(data.password ?? "(no password saved)"),
+  });
+
   if (usage.isLoading) return <div className="text-text-muted">Loading...</div>;
   if (!usage.data) return <div className="text-text-muted">Not found</div>;
   const u = usage.data;
@@ -84,6 +93,57 @@ export default function AdminPoolDetail() {
             <span className="font-mono">{u.admin.domain}</span> · {u.admin.primaryEmail}
             {u.admin.skuId && <span className="text-text-muted"> · SKU {u.admin.skuId}</span>}
           </p>
+          <div className="flex flex-wrap items-center gap-x-md gap-y-1 mt-2 text-caption text-text-muted">
+            {u.admin.projectName && (
+              <span>
+                Project: <span className="text-text-secondary">{u.admin.projectName}</span>
+              </span>
+            )}
+            {u.admin.projectSheet && (
+              <a
+                href={u.admin.projectSheet}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-brand-primary hover:underline inline-flex items-center gap-1"
+              >
+                Project sheet
+                <span className="material-symbols-outlined text-[14px]">open_in_new</span>
+              </a>
+            )}
+            {u.admin.provider && (
+              <span>
+                Provider: <span className="text-text-secondary">{u.admin.provider}</span>
+              </span>
+            )}
+            {u.admin.adminCreatedAt && (
+              <span>
+                Created:{" "}
+                <span className="text-text-secondary">
+                  {new Date(u.admin.adminCreatedAt).toLocaleDateString()}
+                </span>
+              </span>
+            )}
+            {perm.isAdmin && (
+              <span className="inline-flex items-center gap-1">
+                Password:{" "}
+                {revealed !== null ? (
+                  <code className="font-mono text-text-primary bg-bg-muted px-1.5 py-0.5 rounded select-all">
+                    {revealed}
+                  </code>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => reveal.mutate()}
+                    disabled={reveal.isPending}
+                    className="text-brand-primary hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+                  >
+                    <span className="material-symbols-outlined text-[14px]">visibility</span>
+                    {reveal.isPending ? "Revealing…" : "Reveal"}
+                  </button>
+                )}
+              </span>
+            )}
+          </div>
         </div>
         <div className="flex gap-sm">
           <button className="btn-secondary" onClick={() => sync.mutate()} disabled={sync.isPending}>

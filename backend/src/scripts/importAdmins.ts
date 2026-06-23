@@ -6,17 +6,18 @@
  *   npm run admins:import -- ./data/admins.csv --verify
  *
  * CSV format (header row required):
- *   displayName,primaryEmail,domain,impersonationEmail,customerId,totalLicenses,notes
+ *   displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,totalLicenses,adminCreatedAt,provider
+ *   (domain is derived from primaryEmail; skuId/productId default from env; customerId comes from Google sync)
  *
  * Example:
- *   Pool-001,admin@pool001.com,pool001.com,admin@pool001.com,,20,
- *   Pool-002,admin@pool002.com,pool002.com,admin@pool002.com,C03ab12cd,20,Jan 2026 batch
+ *   Pool-001,Acme Onboarding,https://docs.google.com/spreadsheets/d/abc,admin@pool001.com,Str0ngPass!,admin@pool001.com,20,2026-01-15,Provider A
+ *   Pool-002,Beta Project,https://docs.google.com/spreadsheets/d/def,admin@pool002.com,An0therPass!,admin@pool002.com,20,2026-02-01,Provider B
  */
 import fs from "node:fs/promises";
 import path from "node:path";
 import { parse } from "csv-parse/sync";
 import { prisma } from "../lib/database.js";
-import { createAdmin } from "../modules/admins/admin.service.js";
+import { createAdmin, deriveDomain } from "../modules/admins/admin.service.js";
 import { syncAdminLicense } from "../modules/licenses/license.service.js";
 import { callGoogleApi } from "../lib/googleApiClient.js";
 import { logger } from "../lib/logger.js";
@@ -24,11 +25,13 @@ import { logger } from "../lib/logger.js";
 interface CsvRow {
   displayName: string;
   primaryEmail: string;
-  domain: string;
   impersonationEmail: string;
-  customerId?: string;
+  projectName?: string;
+  projectSheet?: string;
+  password?: string;
   totalLicenses?: string;
-  notes?: string;
+  adminCreatedAt?: string;
+  provider?: string;
 }
 
 async function main() {
@@ -65,9 +68,13 @@ async function main() {
 
   for (const [i, row] of rows.entries()) {
     const idx = `[${i + 1}/${rows.length}]`;
+    const dom = row.primaryEmail ? deriveDomain(row.primaryEmail) : "";
     try {
-      if (!row.displayName || !row.primaryEmail || !row.domain || !row.impersonationEmail) {
-        throw new Error("Missing required fields");
+      if (!row.displayName || !row.primaryEmail || !row.impersonationEmail) {
+        throw new Error("Missing required fields (displayName/primaryEmail/impersonationEmail)");
+      }
+      if (!dom) {
+        throw new Error("Could not derive domain from primaryEmail (missing '@'?)");
       }
 
       // Skip if already exists
@@ -75,12 +82,12 @@ async function main() {
         where: {
           OR: [
             { primaryEmail: row.primaryEmail.toLowerCase() },
-            { domain: row.domain.toLowerCase() },
+            { domain: dom },
           ],
         },
       });
       if (existing) {
-        console.log(`${idx} SKIP  ${row.domain} — already exists`);
+        console.log(`${idx} SKIP  ${dom} — already exists`);
         results.skipped++;
         continue;
       }
@@ -100,27 +107,30 @@ async function main() {
       const admin = await createAdmin({
         displayName: row.displayName,
         primaryEmail: row.primaryEmail,
-        domain: row.domain,
+        domain: dom,
         impersonationEmail: row.impersonationEmail,
-        customerId: row.customerId || undefined,
+        projectName: row.projectName || undefined,
+        projectSheet: row.projectSheet || undefined,
+        password: row.password || undefined,
+        provider: row.provider || undefined,
+        adminCreatedAt: row.adminCreatedAt || undefined,
         totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
-        notes: row.notes || undefined,
       });
 
       // Initial license sync (best-effort)
       try {
         const sync = await syncAdminLicense(admin.id);
         console.log(
-          `${idx} OK    ${row.domain}  (${sync.used}/${sync.total} used, ${sync.free} free)`,
+          `${idx} OK    ${dom}  (${sync.used}/${sync.total} used, ${sync.free} free)`,
         );
       } catch (err) {
         const e = err as { message?: string };
-        console.log(`${idx} OK    ${row.domain}  (saved, but license sync failed: ${e.message})`);
+        console.log(`${idx} OK    ${dom}  (saved, but license sync failed: ${e.message})`);
       }
       results.created++;
     } catch (err) {
       const e = err as { message?: string };
-      console.log(`${idx} FAIL  ${row.domain ?? "(no domain)"}  — ${e.message}`);
+      console.log(`${idx} FAIL  ${dom || "(no domain)"}  — ${e.message}`);
       results.failed++;
       results.errors.push({ row, error: e.message ?? "unknown" });
     }
@@ -133,7 +143,7 @@ async function main() {
   if (results.errors.length > 0) {
     console.log("\nErrors:");
     for (const e of results.errors) {
-      console.log(`  ${e.row.domain ?? "?"}: ${e.error}`);
+      console.log(`  ${e.row.primaryEmail ? deriveDomain(e.row.primaryEmail) : "?"}: ${e.error}`);
     }
   }
 }

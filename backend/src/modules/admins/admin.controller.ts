@@ -4,6 +4,7 @@ import { parse as parseCsv } from "csv-parse/sync";
 import {
   createAdmin,
   decommissionAdmin,
+  deriveDomain,
   getAdmin,
   getAdminUsage,
   hardDeleteAdmin,
@@ -16,11 +17,23 @@ import { syncAdminLicense } from "../licenses/license.service.js";
 import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/database.js";
 
+// "" -> undefined so blank optional form fields don't fail url/date validation.
+const blankToUndef = (v: unknown) =>
+  typeof v === "string" && v.trim() === "" ? undefined : v;
+const optionalUrl = z.preprocess(blankToUndef, z.string().url().optional());
+const optionalDate = z.preprocess(blankToUndef, z.coerce.date().optional());
+
 const createSchema = z.object({
   displayName: z.string().min(1),
   primaryEmail: z.string().email(),
-  domain: z.string().min(1),
+  // domain is optional — derived from primaryEmail when omitted (still stored in DB).
+  domain: z.string().min(1).optional(),
   impersonationEmail: z.string().email(),
+  projectName: z.string().optional(),
+  projectSheet: optionalUrl,
+  password: z.string().optional(),
+  provider: z.string().optional(),
+  adminCreatedAt: optionalDate,
   customerId: z.string().optional(),
   totalLicenses: z.number().int().min(0).optional(),
   skuId: z.string().optional(),
@@ -37,6 +50,11 @@ const updateSchema = z.object({
   impersonationEmail: z.string().email().optional(),
   skuId: z.string().optional(),
   productId: z.string().optional(),
+  projectName: z.string().optional(),
+  projectSheet: optionalUrl,
+  password: z.string().optional(),
+  provider: z.string().optional(),
+  adminCreatedAt: optionalDate,
 });
 
 const listSchema = z.object({
@@ -50,6 +68,7 @@ const listSchema = z.object({
 export async function createAdminController(req: Request, res: Response): Promise<void> {
   const data = createSchema.parse(req.body);
   const admin = await createAdmin(data);
+  const { password, ...auditData } = data;
   await writeAudit({
     eventType: "admin_account.created",
     actorType: "staff",
@@ -59,7 +78,7 @@ export async function createAdminController(req: Request, res: Response): Promis
     targetId: admin.id,
     targetLabel: admin.domain,
     adminAccountId: admin.id,
-    payload: data,
+    payload: { ...auditData, passwordProvided: Boolean(password) },
     ip: req.ip,
   });
   res.status(201).json(admin);
@@ -68,6 +87,7 @@ export async function createAdminController(req: Request, res: Response): Promis
 export async function updateAdminController(req: Request, res: Response): Promise<void> {
   const data = updateSchema.parse(req.body);
   const admin = await updateAdmin(req.params.id!, data);
+  const { password, ...auditData } = data;
   await writeAudit({
     eventType: "admin_account.updated",
     actorType: "staff",
@@ -77,7 +97,7 @@ export async function updateAdminController(req: Request, res: Response): Promis
     targetId: admin.id,
     targetLabel: admin.domain,
     adminAccountId: admin.id,
-    payload: data,
+    payload: { ...auditData, passwordChanged: Boolean(password) },
     ip: req.ip,
   });
   res.json(admin);
@@ -257,13 +277,13 @@ export async function decommissionAdminController(req: Request, res: Response): 
 interface BulkRow {
   displayName: string;
   primaryEmail: string;
-  domain: string;
   impersonationEmail: string;
-  customerId?: string;
+  projectName?: string;
+  projectSheet?: string;
+  password?: string;
   totalLicenses?: string;
-  skuId?: string;
-  productId?: string;
-  notes?: string;
+  adminCreatedAt?: string;
+  provider?: string;
 }
 
 const bulkImportSchema = z.object({
@@ -274,8 +294,9 @@ const bulkImportSchema = z.object({
 
 /**
  * Bulk-create admin pools from CSV text.
- * Required columns: displayName, primaryEmail, domain, impersonationEmail
- * Optional: customerId, totalLicenses, skuId, productId, notes
+ * Required columns: displayName, primaryEmail, impersonationEmail
+ * Optional columns: projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider
+ * Derived/auto: domain (from primaryEmail), skuId/productId (env defaults), customerId (Google sync).
  */
 export async function bulkImportController(req: Request, res: Response): Promise<void> {
   const { csv, verify, autoSync } = bulkImportSchema.parse(req.body);
@@ -304,23 +325,27 @@ export async function bulkImportController(req: Request, res: Response): Promise
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i]!;
     const lineNum = i + 2; // +2 because row 1 is header
+    const dom = row.primaryEmail ? deriveDomain(row.primaryEmail) : "";
     try {
-      if (!row.displayName || !row.primaryEmail || !row.domain || !row.impersonationEmail) {
-        throw new Error("missing required field (displayName/primaryEmail/domain/impersonationEmail)");
+      if (!row.displayName || !row.primaryEmail || !row.impersonationEmail) {
+        throw new Error("missing required field (displayName/primaryEmail/impersonationEmail)");
+      }
+      if (!dom) {
+        throw new Error("could not derive domain from primaryEmail (missing '@'?)");
       }
 
       const existing = await prisma.adminAccount.findFirst({
         where: {
           OR: [
             { primaryEmail: row.primaryEmail.toLowerCase() },
-            { domain: row.domain.toLowerCase() },
+            { domain: dom },
           ],
         },
         select: { id: true },
       });
       if (existing) {
         results.skipped++;
-        results.items.push({ row: lineNum, domain: row.domain, status: "skipped", message: "already exists" });
+        results.items.push({ row: lineNum, domain: dom, status: "skipped", message: "already exists" });
         continue;
       }
 
@@ -338,13 +363,14 @@ export async function bulkImportController(req: Request, res: Response): Promise
       const admin = await createAdmin({
         displayName: row.displayName,
         primaryEmail: row.primaryEmail,
-        domain: row.domain,
+        domain: dom,
         impersonationEmail: row.impersonationEmail,
-        customerId: row.customerId || undefined,
+        projectName: row.projectName || undefined,
+        projectSheet: row.projectSheet || undefined,
+        password: row.password || undefined,
+        provider: row.provider || undefined,
+        adminCreatedAt: row.adminCreatedAt || undefined,
         totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
-        skuId: row.skuId || undefined,
-        productId: row.productId || undefined,
-        notes: row.notes || undefined,
       });
 
       // Optional initial sync (best-effort)
@@ -355,7 +381,7 @@ export async function bulkImportController(req: Request, res: Response): Promise
       results.created++;
       results.items.push({
         row: lineNum,
-        domain: row.domain,
+        domain: dom,
         status: "created",
         adminId: admin.id,
       });
@@ -364,11 +390,11 @@ export async function bulkImportController(req: Request, res: Response): Promise
       results.failed++;
       results.items.push({
         row: lineNum,
-        domain: row.domain ?? "(no domain)",
+        domain: dom || "(no domain)",
         status: "failed",
         message: e.message ?? "unknown error",
       });
-      logger.warn({ row: lineNum, domain: row.domain, err }, "bulk import row failed");
+      logger.warn({ row: lineNum, domain: dom, err }, "bulk import row failed");
     }
   }
 
@@ -382,4 +408,34 @@ export async function bulkImportController(req: Request, res: Response): Promise
   });
 
   res.json(results);
+}
+
+/**
+ * Reveal an admin pool's stored password. The route is gated by
+ * requireRole("admin") so only admin/super_admin reach here (support/read_only
+ * cannot). The password is NEVER part of list/detail payloads — this dedicated
+ * endpoint is the only way to read it, and every reveal is audit-logged.
+ */
+export async function revealPasswordController(req: Request, res: Response): Promise<void> {
+  const admin = await prisma.adminAccount.findUnique({
+    where: { id: req.params.id! },
+    select: { id: true, domain: true, password: true },
+  });
+  if (!admin) {
+    res.status(404).json({ error: "not found" });
+    return;
+  }
+  await writeAudit({
+    eventType: "admin_account.password_revealed",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "admin_account",
+    targetId: admin.id,
+    targetLabel: admin.domain,
+    adminAccountId: admin.id,
+    severity: "warning",
+    ip: req.ip,
+  });
+  res.json({ password: admin.password ?? null });
 }

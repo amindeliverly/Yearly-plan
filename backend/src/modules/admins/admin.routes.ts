@@ -8,6 +8,7 @@ import {
   getUsageController,
   hardDeleteAdminController,
   listAdminsController,
+  revealPasswordController,
   updateAdminController,
   verifyAdminController,
   verifyAndSyncController,
@@ -23,6 +24,8 @@ adminRouter.get("/", requireRole("read_only"), asyncHandler(listAdminsController
 adminRouter.post("/detect-domain", requireRole("support"), asyncHandler(detectDomainController));
 adminRouter.post("/verify", requireRole("admin"), asyncHandler(verifyAdminController));
 adminRouter.get("/:id", requireRole("read_only"), asyncHandler(getAdminController));
+// Password reveal — admin + super_admin only (support/read_only blocked).
+adminRouter.get("/:id/password", requireRole("admin"), asyncHandler(revealPasswordController));
 adminRouter.post("/", requireRole("super_admin"), asyncHandler(createAdminController));
 adminRouter.post("/bulk-import", requireRole("super_admin"), asyncHandler(bulkImportController));
 adminRouter.patch("/:id", requireRole("admin"), asyncHandler(updateAdminController));

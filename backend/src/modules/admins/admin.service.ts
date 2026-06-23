@@ -5,8 +5,14 @@ import type { AdminAccountStatus, Prisma } from "@prisma/client";
 export interface CreateAdminInput {
   displayName: string;
   primaryEmail: string;
-  domain: string;
+  /** Optional — derived from primaryEmail when omitted. Still stored (used for deprovision-by-domain). */
+  domain?: string;
   impersonationEmail: string;
+  projectName?: string;
+  projectSheet?: string;
+  password?: string;
+  provider?: string;
+  adminCreatedAt?: Date | string | null;
   customerId?: string;
   totalLicenses?: number;
   skuId?: string;
@@ -14,12 +20,31 @@ export interface CreateAdminInput {
   notes?: string;
 }
 
+/** Derive the workspace domain from an email address (the part after '@'), lowercased. */
+export function deriveDomain(email: string): string {
+  return (email.split("@")[1] ?? "").trim().toLowerCase();
+}
+
+/** Parse a CSV/user-supplied date into a Date, or undefined when blank/invalid. */
+function parseAdminDate(value?: Date | string | null): Date | undefined {
+  if (value == null || value === "") return undefined;
+  const d = value instanceof Date ? value : new Date(value);
+  return Number.isNaN(d.getTime()) ? undefined : d;
+}
+
 export async function createAdmin(input: CreateAdminInput) {
+  const domain = (
+    input.domain && input.domain.trim() ? input.domain : deriveDomain(input.primaryEmail)
+  ).toLowerCase();
+  if (!domain) {
+    throw new ConflictError("Could not determine domain from primaryEmail (missing '@'?)");
+  }
+
   const existing = await prisma.adminAccount.findFirst({
     where: {
       OR: [
-        { primaryEmail: input.primaryEmail },
-        { domain: input.domain },
+        { primaryEmail: input.primaryEmail.toLowerCase() },
+        { domain },
       ],
     },
   });
@@ -31,8 +56,13 @@ export async function createAdmin(input: CreateAdminInput) {
     data: {
       displayName: input.displayName,
       primaryEmail: input.primaryEmail.toLowerCase(),
-      domain: input.domain.toLowerCase(),
+      domain,
       impersonationEmail: input.impersonationEmail.toLowerCase(),
+      projectName: input.projectName || null,
+      projectSheet: input.projectSheet || null,
+      password: input.password || null,
+      provider: input.provider || null,
+      adminCreatedAt: parseAdminDate(input.adminCreatedAt),
       customerId: input.customerId,
       totalLicenses: input.totalLicenses ?? 20,
       skuId: input.skuId,
@@ -51,6 +81,11 @@ export interface UpdateAdminInput {
   impersonationEmail?: string;
   skuId?: string;
   productId?: string;
+  projectName?: string;
+  projectSheet?: string;
+  password?: string;
+  provider?: string;
+  adminCreatedAt?: Date | string | null;
 }
 
 export async function updateAdmin(id: string, input: UpdateAdminInput) {
@@ -65,6 +100,16 @@ export async function updateAdmin(id: string, input: UpdateAdminInput) {
   }
   if (input.skuId !== undefined) data.skuId = input.skuId || null;
   if (input.productId !== undefined) data.productId = input.productId || null;
+  if (input.projectName !== undefined) data.projectName = input.projectName || null;
+  if (input.projectSheet !== undefined) data.projectSheet = input.projectSheet || null;
+  if (input.provider !== undefined) data.provider = input.provider || null;
+  if (input.adminCreatedAt !== undefined) {
+    data.adminCreatedAt = parseAdminDate(input.adminCreatedAt) ?? null;
+  }
+  // Password: only overwrite when a non-empty value is supplied (blank = keep existing).
+  if (input.password !== undefined && input.password !== "") {
+    data.password = input.password;
+  }
 
   try {
     return await prisma.adminAccount.update({ where: { id }, data });
@@ -103,6 +148,10 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
     free_licenses: number | null;
     license_synced_at: Date | null;
     customer_id: string | null;
+    project_name: string | null;
+    project_sheet: string | null;
+    provider: string | null;
+    admin_created_at: Date | null;
   }>>`
     SELECT
       a.id,
@@ -115,7 +164,11 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
       s.used_licenses,
       s.free_licenses,
       a.license_synced_at,
-      a.customer_id
+      a.customer_id,
+      a.project_name,
+      a.project_sheet,
+      a.provider,
+      a.admin_created_at
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
     WHERE
@@ -317,6 +370,10 @@ export async function getAdminUsage(adminIds: string[]) {
         status: true,
         skuId: true,
         productId: true,
+        projectName: true,
+        projectSheet: true,
+        provider: true,
+        adminCreatedAt: true,
       },
     }),
   ]);

@@ -27,6 +27,9 @@ export const admins = {
     api.get<ListResult<AdminAccount>>("/api/admins", { params }).then((r) => r.data),
   get: (id: string) =>
     api.get<AdminAccount>(`/api/admins/${id}`).then((r) => r.data),
+  // Reveal the stored admin password — backend gates this to admin/super_admin.
+  revealPassword: (id: string) =>
+    api.get<{ password: string | null }>(`/api/admins/${id}/password`).then((r) => r.data),
   create: (data: Record<string, unknown>) =>
     api.post<AdminAccount>("/api/admins", data).then((r) => r.data),
   update: (id: string, data: Record<string, unknown>) =>

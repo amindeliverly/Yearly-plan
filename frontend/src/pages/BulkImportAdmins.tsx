@@ -4,10 +4,9 @@ import { Link } from "react-router-dom";
 import { admins } from "../api/endpoints";
 
 const EXAMPLE_CSV =
-  "displayName,primaryEmail,domain,impersonationEmail,customerId,totalLicenses,skuId,productId,notes\n" +
-  "Pool-001,admin@pool001.com,pool001.com,admin@pool001.com,,3,1010020027,Google-Apps,\n" +
-  "Pool-002,admin@pool002.com,pool002.com,admin@pool002.com,C03ab12cd,5,1010020027,Google-Apps,Q2 batch\n" +
-  "Pool-003,admin@pool003.com,pool003.com,admin@pool003.com,,3,,,\n";
+  "displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,totalLicenses,adminCreatedAt,provider\n" +
+  "Pool-001,Acme Onboarding,https://docs.google.com/spreadsheets/d/abc123,admin@pool001.com,Str0ngPass!,admin@pool001.com,3,2026-01-15,Provider A\n" +
+  "Pool-002,Beta Project,https://docs.google.com/spreadsheets/d/def456,admin@pool002.com,An0therPass!,admin@pool002.com,5,2026-02-01,Provider B\n";
 
 export default function BulkImportAdmins() {
   const qc = useQueryClient();
@@ -69,14 +68,20 @@ export default function BulkImportAdmins() {
         <p className="text-caption text-text-secondary mb-1">
           Required columns:{" "}
           <code className="font-mono text-text-primary">
-            displayName, primaryEmail, domain, impersonationEmail
+            displayName, primaryEmail, impersonationEmail
           </code>
         </p>
-        <p className="text-caption text-text-secondary mb-md">
+        <p className="text-caption text-text-secondary mb-1">
           Optional columns:{" "}
           <code className="font-mono text-text-primary">
-            customerId, totalLicenses, skuId, productId, notes
+            projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider
           </code>
+        </p>
+        <p className="text-caption text-text-muted mb-md">
+          <code className="font-mono">domain</code> is derived from{" "}
+          <code className="font-mono">primaryEmail</code>; SKU/product default from settings;
+          customer ID is filled in by Google sync. <code className="font-mono">projectSheet</code>{" "}
+          is a full URL and <code className="font-mono">adminCreatedAt</code> a date (YYYY-MM-DD).
         </p>
         <button type="button" className="btn-secondary" onClick={downloadExample}>
           <span className="material-symbols-outlined text-[18px]">download</span>
@@ -98,7 +103,7 @@ export default function BulkImportAdmins() {
         <textarea
           className="input font-mono text-caption"
           rows={10}
-          placeholder="displayName,primaryEmail,domain,impersonationEmail,..."
+          placeholder="displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,..."
           value={csv}
           onChange={(e) => setCsv(e.target.value)}
         />

@@ -8,12 +8,13 @@ export default function NewAdminPool() {
   const [form, setForm] = useState({
     displayName: "",
     primaryEmail: "",
-    domain: "",
     impersonationEmail: "",
-    customerId: "",
+    projectName: "",
+    projectSheet: "",
+    password: "",
+    provider: "",
+    adminCreatedAt: "",
     totalLicenses: 20,
-    skuId: "",
-    notes: "",
   });
   const [verifyResult, setVerifyResult] = useState<
     { ok: true; customerId?: string; customerDomain?: string }
@@ -27,12 +28,10 @@ export default function NewAdminPool() {
     onSuccess: (data) => {
       setVerifyResult(data as never);
       if (data.ok) {
-        // Auto-fill domain, primary email, customer ID, and a default display name
+        // Auto-fill primary email + a default display name (domain is derived from the email)
         setForm((f) => ({
           ...f,
-          domain: f.domain || data.customerDomain || "",
           primaryEmail: f.primaryEmail || f.impersonationEmail,
-          customerId: f.customerId || data.customerId || "",
           displayName: f.displayName || `Pool — ${data.customerDomain ?? f.impersonationEmail}`,
         }));
       }
@@ -49,10 +48,14 @@ export default function NewAdminPool() {
   const create = useMutation({
     mutationFn: () =>
       admins.create({
-        ...form,
-        customerId: form.customerId || undefined,
-        notes: form.notes || undefined,
-        skuId: form.skuId || undefined,
+        displayName: form.displayName,
+        primaryEmail: form.primaryEmail,
+        impersonationEmail: form.impersonationEmail,
+        projectName: form.projectName || undefined,
+        projectSheet: form.projectSheet || undefined,
+        password: form.password || undefined,
+        provider: form.provider || undefined,
+        adminCreatedAt: form.adminCreatedAt || undefined,
         totalLicenses: Number(form.totalLicenses),
       }),
     onSuccess: async (admin) => {
@@ -169,34 +172,53 @@ export default function NewAdminPool() {
           </p>
         </div>
 
+        <div>
+          <label className="label">Primary email *</label>
+          <input
+            className="input"
+            type="email"
+            required
+            placeholder="admin@yourpool.com"
+            value={form.primaryEmail}
+            onChange={(e) => setForm({ ...form, primaryEmail: e.target.value })}
+          />
+          <p className="text-caption text-text-muted mt-1">
+            Usually same as the super-admin email above. The <strong>domain is derived from this</strong> automatically.
+          </p>
+        </div>
+
         <div className="grid grid-cols-2 gap-4">
           <div>
-            <label className="label">Primary email *</label>
+            <label className="label">Project name</label>
             <input
               className="input"
-              type="email"
-              required
-              placeholder="admin@yourpool.com"
-              value={form.primaryEmail}
-              onChange={(e) => setForm({ ...form, primaryEmail: e.target.value })}
+              placeholder="e.g. Acme Onboarding"
+              value={form.projectName}
+              onChange={(e) => setForm({ ...form, projectName: e.target.value })}
             />
-            <p className="text-caption text-text-muted mt-1">
-              Usually same as super-admin email above.
-            </p>
+            <p className="text-caption text-text-muted mt-1">Which project this admin is used in.</p>
           </div>
           <div>
-            <label className="label">Domain *</label>
+            <label className="label">Provider</label>
             <input
               className="input"
-              required
-              placeholder="yourpool.com"
-              value={form.domain}
-              onChange={(e) => setForm({ ...form, domain: e.target.value })}
+              placeholder="Who you bought this admin from"
+              value={form.provider}
+              onChange={(e) => setForm({ ...form, provider: e.target.value })}
             />
-            <p className="text-caption text-text-muted mt-1">
-              Workspace's primary domain.
-            </p>
           </div>
+        </div>
+
+        <div>
+          <label className="label">Project sheet (URL)</label>
+          <input
+            className="input"
+            type="url"
+            placeholder="https://docs.google.com/spreadsheets/d/…"
+            value={form.projectSheet}
+            onChange={(e) => setForm({ ...form, projectSheet: e.target.value })}
+          />
+          <p className="text-caption text-text-muted mt-1">Link to this project's sheet (optional).</p>
         </div>
 
         <div className="grid grid-cols-2 gap-4">
@@ -207,56 +229,37 @@ export default function NewAdminPool() {
               type="number"
               min={0}
               value={form.totalLicenses}
-              onChange={(e) =>
-                setForm({ ...form, totalLicenses: Number(e.target.value) })
-              }
+              onChange={(e) => setForm({ ...form, totalLicenses: Number(e.target.value) })}
             />
             <p className="text-caption text-text-muted mt-1">
-              <strong>Total seats you purchased</strong> on this Workspace (not "free" — total).
-              After saving, the system will call Google to count how many are <em>already in use</em>
-              {" "}and compute Free = Total − Used.
+              Total seats on this Workspace. After saving, the system counts how many are already used.
             </p>
           </div>
           <div>
-            <label className="label">Customer ID</label>
+            <label className="label">Admin creation date</label>
             <input
               className="input"
-              placeholder="(auto-filled by Verify)"
-              value={form.customerId}
-              onChange={(e) => setForm({ ...form, customerId: e.target.value })}
+              type="date"
+              value={form.adminCreatedAt}
+              onChange={(e) => setForm({ ...form, adminCreatedAt: e.target.value })}
             />
+            <p className="text-caption text-text-muted mt-1">When this admin was created / purchased.</p>
           </div>
         </div>
 
         <div>
-          <label className="label">Workspace SKU (optional override)</label>
-          <select
+          <label className="label">Password</label>
+          <input
             className="input"
-            value={form.skuId}
-            onChange={(e) => setForm({ ...form, skuId: e.target.value })}
-          >
-            <option value="">Use system default</option>
-            <option value="1010020027">Business Starter (1010020027)</option>
-            <option value="1010020026">Business Standard (1010020026)</option>
-            <option value="1010020025">Business Plus (1010020025)</option>
-            <option value="1010020028">Enterprise Standard (1010020028)</option>
-            <option value="1010020029">Enterprise Plus (1010020029)</option>
-            <option value="Google-Apps-For-Business">G Suite Basic (legacy)</option>
-            <option value="Google-Apps-Unlimited">G Suite Business (legacy)</option>
-          </select>
-          <p className="text-caption text-text-muted mt-1">
-            Leave as "Use system default" unless this pool has a different Workspace plan than the global default.
-          </p>
-        </div>
-
-        <div>
-          <label className="label">Notes</label>
-          <textarea
-            className="input"
-            rows={2}
-            value={form.notes}
-            onChange={(e) => setForm({ ...form, notes: e.target.value })}
+            type="password"
+            autoComplete="new-password"
+            placeholder="Admin account password"
+            value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })}
           />
+          <p className="text-caption text-text-muted mt-1">
+            Stored for your reference — only <strong>Admin</strong> and <strong>Super Admin</strong> can reveal it later.
+          </p>
         </div>
 
         <div className="flex justify-end gap-sm pt-md border-t border-border-base">
