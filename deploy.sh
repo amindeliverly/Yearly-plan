@@ -23,7 +23,8 @@ rsync -az --delete \
   "$ROOT/" "$VPS:$REMOTE/"
 
 echo "==> 2/4  Applying DB migrations (idempotent)…"
-ssh "$VPS" "cd $REMOTE && docker compose -f docker-compose.yml -f docker-compose.vps.yml run --rm migrate"
+# --build so the migrate image always includes newly-added migration files.
+ssh "$VPS" "cd $REMOTE && docker compose -f docker-compose.yml -f docker-compose.vps.yml run --rm --build migrate"
 
 echo "==> 3/4  Rebuilding & restarting services…"
 ssh "$VPS" "cd $REMOTE && docker compose -f docker-compose.yml -f docker-compose.vps.yml up -d --build backend worker frontend cloudflared"
