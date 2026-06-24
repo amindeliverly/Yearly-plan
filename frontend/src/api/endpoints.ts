@@ -11,6 +11,8 @@ import type {
   LicenseSummary,
   ListResult,
   OrderRow,
+  ProjectRow,
+  ProjectDetail,
   ProvisioningJob,
   StaffRole,
   StaffUser,
@@ -76,6 +78,14 @@ export const admins = {
       verify: opts?.verify ?? false,
       autoSync: opts?.autoSync ?? true,
     }).then((r) => r.data),
+};
+
+export const projects = {
+  list: (params?: Record<string, string | number>) =>
+    api.get<ListResult<ProjectRow>>("/api/projects", { params }).then((r) => r.data),
+  // name passed as a query param so spaces/slashes in free-text names are safe.
+  get: (name: string) =>
+    api.get<ProjectDetail>("/api/projects/detail", { params: { name } }).then((r) => r.data),
 };
 
 export const licenses = {

@@ -18,6 +18,7 @@ import { subscriptionRouter } from "./modules/subscriptions/subscription.routes.
 import { notificationRouter } from "./modules/notifications/notification.routes.js";
 import { auditRouter } from "./modules/audit/audit.routes.js";
 import { orderRouter } from "./modules/orders/order.routes.js";
+import { projectsRouter } from "./modules/projects/projects.routes.js";
 import { domainsRouter } from "./modules/domains/domains.routes.js";
 import { staffRouter } from "./modules/staff/staff.routes.js";
 import { employeesRouter } from "./modules/employees/employees.routes.js";
@@ -71,6 +72,7 @@ export function createApp() {
   app.use("/api/admins", adminRouter);
   app.use("/api/licenses", licenseRouter);
   app.use("/api/clients", clientRouter);
+  app.use("/api/projects", projectsRouter);
   app.use("/api/orders", writeLimiter, orderRouter);
   app.use("/api/domains", domainsRouter);
   app.use("/api/staff", staffRouter);

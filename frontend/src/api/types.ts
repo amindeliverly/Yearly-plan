@@ -52,6 +52,29 @@ export interface AdminAccount {
   admin_created_at: string | null;
 }
 
+export interface ProjectRow {
+  projectName: string;
+  adminCount: number;
+  totalLicenses: number;
+  used: number;
+  free: number;
+}
+
+export interface ProjectDetail {
+  projectName: string;
+  adminCount: number;
+  totals: {
+    totalLicenses: number;
+    totalDomainsEver: number;
+    activeDomains: number;
+    totalUsersEver: number;
+    activeUsers: number;
+    uniqueClients: number;
+    uniqueOrders: number;
+  };
+  pools: AdminUsage[];
+}
+
 export interface Client {
   id: string;
   fullName: string;

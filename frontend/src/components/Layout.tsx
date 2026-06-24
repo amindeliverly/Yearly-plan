@@ -38,6 +38,7 @@ const SECTIONS: NavSection[] = [
     heading: "Management",
     items: [
       { to: "/clients", label: "Clients", icon: "person_search" },
+      { to: "/projects", label: "Projects", icon: "folder_open" },
       { to: "/domain-health", label: "Domain Health", icon: "monitor_heart" },
       { to: "/domain-search", label: "Domain Search", icon: "search" },
     ],
@@ -184,7 +185,7 @@ export default function Layout() {
       </aside>
 
       <main className="ml-sidebar-width min-h-screen flex flex-col bg-bg-app">
-        <div className="flex-1 p-xl max-w-max-content-width mx-auto w-full">
+        <div className="flex-1 p-xl w-full">
           <Outlet />
         </div>
       </main>

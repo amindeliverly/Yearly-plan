@@ -20,6 +20,8 @@ import NewOrder from "./pages/NewOrder";
 import DomainSearch from "./pages/DomainSearch";
 import ClientList from "./pages/ClientList";
 import ClientDetail from "./pages/ClientDetail";
+import Projects from "./pages/Projects";
+import ProjectDetail from "./pages/ProjectDetail";
 import CancelClient from "./pages/CancelClient";
 import TransferClient from "./pages/TransferClient";
 import JobQueue, { JobDetail } from "./pages/JobQueue";
@@ -64,6 +66,8 @@ export default function App() {
           <Route path="domain-search" element={<DomainSearch />} />
           <Route path="clients" element={<ClientList />} />
           <Route path="clients/:id" element={<ClientDetail />} />
+          <Route path="projects" element={<Projects />} />
+          <Route path="projects/:name" element={<ProjectDetail />} />
           <Route
             path="cancel"
             element={<RequireRole min="support"><CancelClient /></RequireRole>}

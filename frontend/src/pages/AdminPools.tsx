@@ -196,8 +196,14 @@ export default function AdminPools() {
                       a.project_name || <span className="text-text-muted">—</span>
                     )}
                   </td>
-                  <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
-                    {a.provider || "—"}
+                  <td className="px-md py-sm whitespace-nowrap">
+                    {a.provider ? (
+                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-caption border bg-brand-primary/10 text-brand-primary border-brand-primary/20">
+                        {a.provider}
+                      </span>
+                    ) : (
+                      <span className="text-text-muted text-caption">—</span>
+                    )}
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
                     {a.impersonation_email}
