@@ -117,7 +117,7 @@ export default function Employees() {
   };
 
   return (
-    <div className="flex flex-col gap-lg max-w-5xl">
+    <div className="flex flex-col gap-lg">
       <div className="flex items-end justify-between">
         <div>
           <h1 className="text-display font-display text-text-primary tracking-tight">

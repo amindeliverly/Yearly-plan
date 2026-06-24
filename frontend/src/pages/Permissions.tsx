@@ -67,7 +67,7 @@ export default function Permissions() {
   const grouped = groupBy(PERMISSIONS, (p) => p.category);
 
   return (
-    <div className="flex flex-col gap-lg max-w-6xl">
+    <div className="flex flex-col gap-lg">
       <div>
         <h1 className="text-display font-display text-text-primary tracking-tight">
           Permission Matrix

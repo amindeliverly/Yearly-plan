@@ -9,11 +9,13 @@ import {
   getAdminUsage,
   hardDeleteAdmin,
   listAdmins,
+  listWorkspaceUsers,
   updateAdmin,
 } from "./admin.service.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { syncAdminLicense } from "../licenses/license.service.js";
+import { licenseSyncQueue } from "../../lib/queues.js";
 import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/database.js";
 
@@ -322,80 +324,95 @@ export async function bulkImportController(req: Request, res: Response): Promise
     items: Array<{ row: number; domain: string; status: "created" | "skipped" | "failed"; message?: string; adminId?: string }>;
   } = { total: rows.length, created: 0, skipped: 0, failed: 0, items: [] };
 
-  for (let i = 0; i < rows.length; i++) {
-    const row = rows[i]!;
-    const lineNum = i + 2; // +2 because row 1 is header
-    const dom = row.primaryEmail ? deriveDomain(row.primaryEmail) : "";
-    try {
-      if (!row.displayName || !row.primaryEmail || !row.impersonationEmail) {
-        throw new Error("missing required field (displayName/primaryEmail/impersonationEmail)");
-      }
-      if (!dom) {
-        throw new Error("could not derive domain from primaryEmail (missing '@'?)");
-      }
+  // Process rows with a bounded concurrency pool. Each row is a distinct
+  // impersonation email (independent rate-limit bucket), so this is safe and
+  // keeps the HTTP response well under the proxy timeout for large imports.
+  const createdIds: string[] = [];
+  let cursor = 0;
+  const concurrency = 8;
 
-      const existing = await prisma.adminAccount.findFirst({
-        where: {
-          OR: [
-            { primaryEmail: row.primaryEmail.toLowerCase() },
-            { domain: dom },
-          ],
-        },
-        select: { id: true },
-      });
-      if (existing) {
-        results.skipped++;
-        results.items.push({ row: lineNum, domain: dom, status: "skipped", message: "already exists" });
-        continue;
-      }
-
-      // Optional verify DWD before saving
-      if (verify) {
-        try {
-          await callGoogleApi(row.impersonationEmail.toLowerCase(), async ({ directory }) => {
-            await directory.customers.get({ customerKey: "my_customer" });
-          });
-        } catch (err) {
-          throw new Error(`DWD verify failed: ${(err as Error).message}`);
+  async function worker() {
+    while (cursor < rows.length) {
+      const i = cursor++;
+      const row = rows[i]!;
+      const lineNum = i + 2; // +2 because row 1 is header
+      const dom = row.primaryEmail ? deriveDomain(row.primaryEmail) : "";
+      try {
+        if (!row.displayName || !row.primaryEmail || !row.impersonationEmail) {
+          throw new Error("missing required field (displayName/primaryEmail/impersonationEmail)");
         }
+        if (!dom) {
+          throw new Error("could not derive domain from primaryEmail (missing '@'?)");
+        }
+
+        const existing = await prisma.adminAccount.findFirst({
+          where: {
+            OR: [{ primaryEmail: row.primaryEmail.toLowerCase() }, { domain: dom }],
+          },
+          select: { id: true },
+        });
+        if (existing) {
+          results.skipped++;
+          results.items.push({ row: lineNum, domain: dom, status: "skipped", message: "already exists" });
+          continue;
+        }
+
+        // Optional verify DWD before saving
+        if (verify) {
+          try {
+            await callGoogleApi(row.impersonationEmail.toLowerCase(), async ({ directory }) => {
+              await directory.customers.get({ customerKey: "my_customer" });
+            });
+          } catch (err) {
+            throw new Error(`DWD verify failed: ${(err as Error).message}`);
+          }
+        }
+
+        const admin = await createAdmin({
+          displayName: row.displayName,
+          primaryEmail: row.primaryEmail,
+          domain: dom,
+          impersonationEmail: row.impersonationEmail,
+          projectName: row.projectName || undefined,
+          projectSheet: row.projectSheet || undefined,
+          password: row.password || undefined,
+          provider: row.provider || undefined,
+          adminCreatedAt: row.adminCreatedAt || undefined,
+          totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
+        });
+
+        createdIds.push(admin.id);
+        results.created++;
+        results.items.push({ row: lineNum, domain: dom, status: "created", adminId: admin.id });
+      } catch (err) {
+        const e = err as { message?: string };
+        results.failed++;
+        results.items.push({
+          row: lineNum,
+          domain: dom || "(no domain)",
+          status: "failed",
+          message: e.message ?? "unknown error",
+        });
+        logger.warn({ row: lineNum, domain: dom, err }, "bulk import row failed");
       }
-
-      const admin = await createAdmin({
-        displayName: row.displayName,
-        primaryEmail: row.primaryEmail,
-        domain: dom,
-        impersonationEmail: row.impersonationEmail,
-        projectName: row.projectName || undefined,
-        projectSheet: row.projectSheet || undefined,
-        password: row.password || undefined,
-        provider: row.provider || undefined,
-        adminCreatedAt: row.adminCreatedAt || undefined,
-        totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
-      });
-
-      // Optional initial sync (best-effort)
-      if (autoSync) {
-        await syncAdminLicense(admin.id).catch(() => null);
-      }
-
-      results.created++;
-      results.items.push({
-        row: lineNum,
-        domain: dom,
-        status: "created",
-        adminId: admin.id,
-      });
-    } catch (err) {
-      const e = err as { message?: string };
-      results.failed++;
-      results.items.push({
-        row: lineNum,
-        domain: dom || "(no domain)",
-        status: "failed",
-        message: e.message ?? "unknown error",
-      });
-      logger.warn({ row: lineNum, domain: dom, err }, "bulk import row failed");
     }
+  }
+
+  await Promise.all(Array.from({ length: Math.min(concurrency, rows.length) }, () => worker()));
+  results.items.sort((a, b) => a.row - b.row);
+
+  // License sync runs in the BACKGROUND via the queue so the response returns
+  // fast even for hundreds of rows (no per-row Google call in the request path).
+  if (autoSync && createdIds.length) {
+    await licenseSyncQueue
+      .addBulk(
+        createdIds.map((id) => ({
+          name: "sync-one",
+          data: { adminAccountId: id },
+          opts: { attempts: 3, backoff: { type: "exponential" as const, delay: 1000 } },
+        })),
+      )
+      .catch((err) => logger.warn({ err }, "bulk import: licenseSync enqueue failed"));
   }
 
   await writeAudit({
@@ -438,4 +455,29 @@ export async function revealPasswordController(req: Request, res: Response): Pro
     ip: req.ip,
   });
   res.json({ password: admin.password ?? null });
+}
+
+/**
+ * List the admin pool's REAL Google Workspace users (live, via Directory API).
+ * Returns a friendly 403 + hint when the workspace ACL forbids users.list even
+ * with valid DWD (instead of a 500).
+ */
+export async function listWorkspaceUsersController(req: Request, res: Response): Promise<void> {
+  try {
+    const result = await listWorkspaceUsers(req.params.id!);
+    res.json(result);
+  } catch (err) {
+    const e = err as { message?: string; httpStatus?: number; code?: number; status?: number };
+    const status = e.httpStatus ?? e.code ?? e.status;
+    if (status === 403) {
+      res.status(403).json({
+        ok: false,
+        error: e.message ?? "Workspace denied users.list",
+        hint: "This workspace's ACL forbids directory.users.list even with valid DWD. Grant a role with User read permission (admin.directory.user scope) in this workspace's admin console.",
+      });
+      return;
+    }
+    logger.warn({ err, adminId: req.params.id }, "workspace users fetch failed");
+    res.status(400).json({ ok: false, error: e.message ?? "Failed to fetch workspace users" });
+  }
 }

@@ -60,7 +60,7 @@ export default function ClientDetail() {
   const c = client.data;
 
   return (
-    <div className="flex flex-col gap-lg max-w-4xl">
+    <div className="flex flex-col gap-lg">
       <Link
         to="/clients"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"

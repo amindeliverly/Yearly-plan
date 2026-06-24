@@ -112,7 +112,7 @@ export default function OrderDetail() {
   const o = order.data;
 
   return (
-    <div className="flex flex-col gap-lg max-w-5xl">
+    <div className="flex flex-col gap-lg">
       <Link
         to="/orders"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"

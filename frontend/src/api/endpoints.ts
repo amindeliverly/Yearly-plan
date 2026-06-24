@@ -18,6 +18,7 @@ import type {
   StaffUser,
   Subscription,
   User,
+  WorkspaceUsersResult,
 } from "./types";
 
 export const auth = {
@@ -32,6 +33,9 @@ export const admins = {
   // Reveal the stored admin password — backend gates this to admin/super_admin.
   revealPassword: (id: string) =>
     api.get<{ password: string | null }>(`/api/admins/${id}/password`).then((r) => r.data),
+  // Live Google Workspace users for an admin pool (real users.list).
+  workspaceUsers: (id: string) =>
+    api.get<WorkspaceUsersResult>(`/api/admins/${id}/workspace-users`).then((r) => r.data),
   create: (data: Record<string, unknown>) =>
     api.post<AdminAccount>("/api/admins", data).then((r) => r.data),
   update: (id: string, data: Record<string, unknown>) =>
@@ -77,7 +81,7 @@ export const admins = {
       csv,
       verify: opts?.verify ?? false,
       autoSync: opts?.autoSync ?? true,
-    }).then((r) => r.data),
+    }, { timeout: 120_000 }).then((r) => r.data),
 };
 
 export const projects = {

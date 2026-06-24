@@ -46,7 +46,7 @@ export default function DomainSearch() {
   const notFoundCount = results?.filter((r) => !r.found).length ?? 0;
 
   return (
-    <div className="flex flex-col gap-lg max-w-5xl">
+    <div className="flex flex-col gap-lg">
       <div>
         <h1 className="text-display font-display text-text-primary tracking-tight">
           Domain Search

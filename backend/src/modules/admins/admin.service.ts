@@ -1,5 +1,6 @@
 import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
+import { callGoogleApi } from "../../lib/googleApiClient.js";
 import type { AdminAccountStatus, Prisma } from "@prisma/client";
 
 export interface CreateAdminInput {
@@ -122,6 +123,69 @@ export async function getAdmin(id: string) {
   const admin = await prisma.adminAccount.findUnique({ where: { id } });
   if (!admin) throw new NotFoundError("Admin account");
   return admin;
+}
+
+export interface WorkspaceUser {
+  primaryEmail: string;
+  fullName: string | null;
+  suspended: boolean;
+  isAdmin: boolean;
+  lastLoginTime: string | null;
+  creationTime: string | null;
+}
+
+export interface WorkspaceUsersResult {
+  ok: true;
+  total: number;
+  totalLicenses: number;
+  free: number;
+  customerId: string;
+  users: WorkspaceUser[];
+}
+
+/**
+ * Fetch the REAL Google Workspace users of an admin pool (via Directory
+ * users.list, paginated), so staff can see exactly which users exist and how
+ * many of the purchased licenses are actually used. Never returns the password.
+ */
+export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUsersResult> {
+  const admin = await prisma.adminAccount.findUnique({
+    where: { id: adminId },
+    select: { id: true, impersonationEmail: true, customerId: true, totalLicenses: true },
+  });
+  if (!admin) throw new NotFoundError("Admin account");
+
+  const customer = admin.customerId ?? "my_customer";
+  const users: WorkspaceUser[] = [];
+  let pageToken: string | undefined;
+  let pages = 0;
+
+  do {
+    const res = await callGoogleApi(admin.impersonationEmail, async ({ directory }) =>
+      directory.users.list({ customer, maxResults: 500, orderBy: "email", pageToken }),
+    );
+    for (const gu of res.data.users ?? []) {
+      users.push({
+        primaryEmail: gu.primaryEmail ?? "",
+        fullName: gu.name?.fullName ?? null,
+        suspended: gu.suspended === true,
+        isAdmin: gu.isAdmin === true,
+        lastLoginTime: gu.lastLoginTime ?? null,
+        creationTime: gu.creationTime ?? null,
+      });
+    }
+    pageToken = res.data.nextPageToken ?? undefined;
+    pages++;
+  } while (pageToken && pages < 30); // safety cap (~15k users) vs proxy timeout
+
+  return {
+    ok: true,
+    total: users.length,
+    totalLicenses: admin.totalLicenses,
+    free: Math.max(0, admin.totalLicenses - users.length),
+    customerId: customer,
+    users,
+  };
 }
 
 export interface ListAdminsQuery {

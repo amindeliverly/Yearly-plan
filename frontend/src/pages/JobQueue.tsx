@@ -102,7 +102,7 @@ export function JobDetail() {
   if (!job.data) return <div className="text-text-muted">Job not found</div>;
 
   return (
-    <div className="flex flex-col gap-lg max-w-3xl">
+    <div className="flex flex-col gap-lg">
       <Link
         to="/jobs"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"

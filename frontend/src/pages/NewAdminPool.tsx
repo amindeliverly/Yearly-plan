@@ -78,7 +78,7 @@ export default function NewAdminPool() {
   };
 
   return (
-    <div className="flex flex-col gap-lg max-w-2xl">
+    <div className="flex flex-col gap-md max-w-4xl">
       <Link
         to="/admin-pools"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"

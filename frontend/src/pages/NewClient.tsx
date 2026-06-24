@@ -45,7 +45,7 @@ export default function NewClient() {
   };
 
   return (
-    <div className="max-w-2xl">
+    <div className="max-w-4xl">
       <h1 className="text-2xl font-semibold mb-6">New Client</h1>
 
       {bestAdmin && (

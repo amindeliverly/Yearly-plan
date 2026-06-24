@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { admins } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
 import StatCard from "../components/StatCard";
+import Chip from "../components/Chip";
 import type {
   DomainVerifyStatus,
   OrderDomainStatus,
@@ -32,7 +33,7 @@ const VERIFY_BADGE: Record<DomainVerifyStatus, string> = {
 };
 
 type Tab = "active" | "cancelled" | "all";
-type View = "domains" | "users";
+type View = "domains" | "users" | "workspace";
 
 export default function AdminPoolDetail() {
   const { id } = useParams<{ id: string }>();
@@ -43,6 +44,13 @@ export default function AdminPoolDetail() {
   const usage = useQuery({
     queryKey: ["admin-usage", id],
     queryFn: () => admins.usage(id!),
+  });
+  // Real Google Workspace users — fetched lazily only when that tab is opened.
+  const workspace = useQuery({
+    queryKey: ["admin-workspace-users", id],
+    queryFn: () => admins.workspaceUsers(id!),
+    enabled: view === "workspace",
+    retry: false,
   });
   const sync = useMutation({
     mutationFn: () => admins.verifyAndSync(id!),
@@ -76,7 +84,7 @@ export default function AdminPoolDetail() {
         : u.users;
 
   return (
-    <div className="flex flex-col gap-lg max-w-6xl">
+    <div className="flex flex-col gap-lg">
       <Link
         to="/admin-pools"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
@@ -195,22 +203,29 @@ export default function AdminPoolDetail() {
           />
           <div className="ml-auto flex gap-sm">
             <TabBtn
-              label="Domains view"
+              label="Domains"
               active={view === "domains"}
               onClick={() => setView("domains")}
             />
             <TabBtn
-              label="Users view"
+              label="Order users"
               active={view === "users"}
               onClick={() => setView("users")}
+            />
+            <TabBtn
+              label="Workspace users (live)"
+              active={view === "workspace"}
+              onClick={() => setView("workspace")}
             />
           </div>
         </div>
 
         {view === "domains" ? (
           <DomainsTable rows={filteredDomains} />
-        ) : (
+        ) : view === "users" ? (
           <UsersTable rows={filteredUsers} />
+        ) : (
+          <WorkspaceLive />
         )}
       </div>
     </div>
@@ -353,6 +368,84 @@ export default function AdminPoolDetail() {
             ))}
           </tbody>
         </table>
+      </div>
+    );
+  }
+
+  function WorkspaceLive() {
+    if (workspace.isLoading) {
+      return (
+        <div className="py-lg text-center text-text-muted">Loading live users from Google…</div>
+      );
+    }
+    if (workspace.error) {
+      const data = (workspace.error as { response?: { data?: { error?: string; hint?: string } } })
+        .response?.data;
+      return (
+        <div className="bg-danger-bg border border-danger/20 text-status-failed-text p-md rounded-lg m-md">
+          <div className="font-medium">{data?.error ?? "Could not fetch Workspace users."}</div>
+          {data?.hint && <div className="text-caption mt-1 opacity-80">{data.hint}</div>}
+        </div>
+      );
+    }
+    const d = workspace.data;
+    if (!d) return null;
+    return (
+      <div>
+        <div className="px-md py-sm border-b border-border-base text-body text-text-secondary">
+          <span className="font-semibold text-text-primary">{d.total}</span> of{" "}
+          <span className="font-semibold text-text-primary">{d.totalLicenses}</span> licenses actually
+          used · <span className="text-status-active-text font-medium">{d.free} free</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse dense-table">
+            <thead className="bg-bg-muted text-label text-text-secondary">
+              <tr>
+                <th className="px-md py-sm font-medium">Email</th>
+                <th className="px-md py-sm font-medium">Name</th>
+                <th className="px-md py-sm font-medium">Role</th>
+                <th className="px-md py-sm font-medium">Status</th>
+                <th className="px-md py-sm font-medium">Last login</th>
+                <th className="px-md py-sm font-medium">Created</th>
+              </tr>
+            </thead>
+            <tbody className="text-body text-text-primary divide-y divide-border-base">
+              {d.users.map((wu) => (
+                <tr key={wu.primaryEmail} className="hover:bg-bg-app">
+                  <td className="px-md py-sm font-mono text-[13px]">{wu.primaryEmail}</td>
+                  <td className="px-md py-sm">{wu.fullName ?? "—"}</td>
+                  <td className="px-md py-sm">
+                    {wu.isAdmin ? (
+                      <Chip tone="brand">admin</Chip>
+                    ) : (
+                      <span className="text-text-muted">—</span>
+                    )}
+                  </td>
+                  <td className="px-md py-sm">
+                    <Chip tone={wu.suspended ? "danger" : "success"}>
+                      {wu.suspended ? "suspended" : "active"}
+                    </Chip>
+                  </td>
+                  <td className="px-md py-sm text-caption text-text-muted">
+                    {wu.lastLoginTime && !wu.lastLoginTime.startsWith("1970")
+                      ? new Date(wu.lastLoginTime).toLocaleDateString()
+                      : "never"}
+                  </td>
+                  <td className="px-md py-sm text-caption text-text-muted">
+                    {wu.creationTime ? new Date(wu.creationTime).toLocaleDateString() : "—"}
+                  </td>
+                </tr>
+              ))}
+              {d.users.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-md py-lg text-center text-text-muted">
+                    No users in this workspace.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
     );
   }

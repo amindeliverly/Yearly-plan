@@ -52,6 +52,24 @@ export interface AdminAccount {
   admin_created_at: string | null;
 }
 
+export interface WorkspaceUser {
+  primaryEmail: string;
+  fullName: string | null;
+  suspended: boolean;
+  isAdmin: boolean;
+  lastLoginTime: string | null;
+  creationTime: string | null;
+}
+
+export interface WorkspaceUsersResult {
+  ok: true;
+  total: number;
+  totalLicenses: number;
+  free: number;
+  customerId: string;
+  users: WorkspaceUser[];
+}
+
 export interface ProjectRow {
   projectName: string;
   adminCount: number;

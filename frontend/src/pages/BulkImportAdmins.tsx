@@ -45,7 +45,7 @@ export default function BulkImportAdmins() {
     : null;
 
   return (
-    <div className="flex flex-col gap-lg max-w-4xl">
+    <div className="flex flex-col gap-lg">
       <Link
         to="/admin-pools"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
@@ -63,6 +63,7 @@ export default function BulkImportAdmins() {
         </p>
       </div>
 
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-lg items-start">
       <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
         <h2 className="text-h3 font-h3 text-text-primary mb-sm">CSV format</h2>
         <p className="text-caption text-text-secondary mb-1">
@@ -150,6 +151,7 @@ export default function BulkImportAdmins() {
           </div>
         )}
       </div>
+      </div>
 
       {result && (
         <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
@@ -196,6 +198,28 @@ export default function BulkImportAdmins() {
                 ))}
               </tbody>
             </table>
+          </div>
+          {autoSync && result.created > 0 && (
+            <p className="text-caption text-text-muted mt-sm">
+              License sync for {result.created} created pool{result.created === 1 ? "" : "s"} has been
+              queued and runs in the background.
+            </p>
+          )}
+          <div className="flex items-center gap-sm mt-md">
+            <Link to="/admin-pools" className="btn-primary">
+              <span className="material-symbols-outlined text-[18px]">check</span>
+              Done — back to admin pools
+            </Link>
+            <button
+              type="button"
+              className="btn-secondary"
+              onClick={() => {
+                importMutation.reset();
+                setCsv("");
+              }}
+            >
+              Import another
+            </button>
           </div>
         </div>
       )}
