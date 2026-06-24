@@ -357,6 +357,21 @@ export default function NewOrder() {
         </p>
       </div>
 
+      {/* Step progress bar */}
+      <div className="flex items-center px-2 mb-1">
+        {["Client", "Plan & Billing", "Domains & Users", "Sales & Payment"].map((label, i) => (
+          <div key={label} className={`flex items-center ${i < 3 ? "flex-1" : ""}`}>
+            <div className="flex items-center gap-2 shrink-0">
+              <div className="w-7 h-7 rounded-full bg-brand-primary text-white text-caption font-semibold flex items-center justify-center">
+                {i + 1}
+              </div>
+              <span className="text-label text-text-secondary hidden lg:inline">{label}</span>
+            </div>
+            {i < 3 && <div className="flex-1 h-px bg-border-base mx-2" />}
+          </div>
+        ))}
+      </div>
+
       <form onSubmit={onSubmit} className="flex flex-col gap-md">
         {error && <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">{error}</div>}
 
@@ -809,11 +824,28 @@ export default function NewOrder() {
           )}
         </div>
 
-        <div className="flex justify-end gap-3 pb-8">
-          <Link to="/orders" className="btn-secondary">Cancel</Link>
-          <button type="submit" className="btn-primary" disabled={submit.isPending}>
-            {submit.isPending ? "Creating..." : `Create order (${totalSeats} users)`}
-          </button>
+        <div className="sticky bottom-3 mt-md flex items-center justify-between gap-md bg-bg-surface/95 backdrop-blur border border-border-base rounded-xl shadow-lg px-md py-sm">
+          <div className="flex items-center gap-2 text-body min-w-0">
+            <span className="material-symbols-outlined text-brand-primary">receipt_long</span>
+            <span className="text-text-secondary hidden sm:inline">Total Order:</span>
+            <span className="font-semibold text-text-primary truncate">
+              {totalSeats} user{totalSeats === 1 ? "" : "s"}, {builtDomains.length} domain
+              {builtDomains.length === 1 ? "" : "s"}
+            </span>
+            <span className="text-text-muted">·</span>
+            <span className="font-semibold text-brand-primary whitespace-nowrap">
+              {meta.currency} {totalPrice.toFixed(2)} / {meta.billingCycle === "yearly" ? "year" : "mo"}
+            </span>
+          </div>
+          <div className="flex items-center gap-3 shrink-0">
+            <Link to="/orders" className="btn-secondary">Cancel</Link>
+            <button type="submit" className="btn-primary" disabled={submit.isPending}>
+              <span className="material-symbols-outlined text-[18px]">
+                {submit.isPending ? "progress_activity" : "check_circle"}
+              </span>
+              {submit.isPending ? "Creating..." : `Create order (${totalSeats} users)`}
+            </button>
+          </div>
         </div>
       </form>
     </div>
