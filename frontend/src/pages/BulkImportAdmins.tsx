@@ -162,7 +162,7 @@ export default function BulkImportAdmins() {
           </div>
 
           <div className="overflow-x-auto max-h-96 border border-border-base rounded-lg">
-            <table className="w-full text-left border-collapse">
+            <table className="w-full text-left border-collapse dense-table">
               <thead className="bg-bg-muted text-label text-text-secondary sticky top-0">
                 <tr>
                   <th className="px-md py-sm font-medium">Row</th>

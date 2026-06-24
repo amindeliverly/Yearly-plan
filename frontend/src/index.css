@@ -43,6 +43,15 @@
   .badge {
     @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium;
   }
+  .card-accent {
+    @apply rounded-xl border border-border-base bg-bg-surface shadow-sm overflow-hidden border-t-2 border-t-brand-primary;
+  }
+  .section-head {
+    @apply flex items-center gap-sm mb-sm text-h3 text-text-primary;
+  }
+  .step-badge {
+    @apply inline-flex items-center justify-center w-6 h-6 rounded-full bg-brand-primary text-white text-caption font-semibold;
+  }
   .spinner {
     animation: spin 1s linear infinite;
   }
@@ -55,4 +64,12 @@
   to {
     transform: rotate(360deg);
   }
+}
+
+/* Compact data tables — descendant selector (0,1,1) out-specifies the per-cell
+   `py-sm` utility (0,1,0), halving row height. Horizontal padding untouched. */
+.dense-table th,
+.dense-table td {
+  padding-top: 6px;
+  padding-bottom: 6px;
 }

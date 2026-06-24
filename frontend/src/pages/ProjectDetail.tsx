@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
 import { providerColor } from "../lib/providerColor";
+import StatCard from "../components/StatCard";
 import type { OrderDomainStatus } from "../api/types";
 
 const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
@@ -11,15 +12,6 @@ const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
   failed: "bg-danger-bg text-status-failed-text border-danger/20",
   cancelled: "bg-bg-muted text-text-muted border-border-base",
 };
-
-function Stat({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div className="bg-bg-surface border border-border-base rounded-lg p-md">
-      <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>
-      <div className="text-h2 font-display mt-1 text-text-primary">{value}</div>
-    </div>
-  );
-}
 
 export default function ProjectDetail() {
   const { name: raw } = useParams<{ name: string }>();
@@ -59,13 +51,13 @@ export default function ProjectDetail() {
         </p>
       </div>
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-md">
-        <Stat label="Admin Pools" value={p.adminCount} />
-        <Stat label="Total Seats" value={p.totals.totalLicenses} />
-        <Stat label="Active Domains" value={p.totals.activeDomains} />
-        <Stat label="Active Users" value={p.totals.activeUsers} />
-        <Stat label="Clients" value={p.totals.uniqueClients} />
-        <Stat label="Orders" value={p.totals.uniqueOrders} />
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-sm">
+        <StatCard label="Admin Pools" value={p.adminCount} tone="brand" icon="dns" />
+        <StatCard label="Total Seats" value={p.totals.totalLicenses} tone="brand" icon="confirmation_number" />
+        <StatCard label="Active Domains" value={p.totals.activeDomains} tone="success" icon="language" />
+        <StatCard label="Active Users" value={p.totals.activeUsers} tone="success" icon="group" />
+        <StatCard label="Clients" value={p.totals.uniqueClients} tone="info" icon="badge" />
+        <StatCard label="Orders" value={p.totals.uniqueOrders} tone="info" icon="receipt_long" />
       </div>
 
       {/* Admin pools in this project */}
@@ -74,7 +66,7 @@ export default function ProjectDetail() {
           Admin pools
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse dense-table">
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Name</th>
@@ -132,7 +124,7 @@ export default function ProjectDetail() {
           Domains, clients &amp; orders
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse dense-table">
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Domain</th>

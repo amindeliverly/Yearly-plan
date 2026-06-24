@@ -286,7 +286,7 @@ export default function OrderDetail() {
             )}
 
             <div className="mt-md overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full text-left border-collapse dense-table">
                 <thead className="bg-bg-muted text-label text-text-secondary">
                   <tr>
                     <th className="px-sm py-sm font-medium">Email</th>
@@ -537,7 +537,7 @@ function DnsRecordsBlock({
         domain. Once propagated, click "Verify Now" beside each domain below.
       </p>
       <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+        <table className="w-full text-left border-collapse dense-table">
           <thead className="bg-warning-bg/50 text-label text-status-warning-text">
             <tr>
               <th className="px-sm py-sm font-medium">Domain</th>

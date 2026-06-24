@@ -342,7 +342,7 @@ export default function NewOrder() {
 
   // ────────────────────────────────────────────────────────────────────
   return (
-    <div className="flex flex-col gap-lg max-w-4xl">
+    <div className="flex flex-col gap-md max-w-4xl">
       <Link
         to="/orders"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
@@ -361,8 +361,8 @@ export default function NewOrder() {
         {error && <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">{error}</div>}
 
         {/* ─── Step 1: Client ─── */}
-        <div className="card">
-          <h2 className="text-h3 font-h3 text-text-primary mb-md">1. Client</h2>
+        <div className="card-accent p-md">
+          <div className="section-head"><span className="step-badge">1</span>Client</div>
           <div className="flex gap-3 mb-3">
             <button type="button" onClick={() => setClientMode("new")} className={clientMode === "new" ? "btn-primary" : "btn-secondary"}>New Client</button>
             <button type="button" onClick={() => setClientMode("existing")} className={clientMode === "existing" ? "btn-primary" : "btn-secondary"}>Existing Client</button>
@@ -389,8 +389,8 @@ export default function NewOrder() {
         </div>
 
         {/* ─── Step 2: Plan & Billing ─── */}
-        <div className="card">
-          <h2 className="text-h3 font-h3 text-text-primary mb-md">2. Plan & Billing</h2>
+        <div className="card-accent p-md">
+          <div className="section-head"><span className="step-badge">2</span>Plan & Billing</div>
           <div className="grid grid-cols-2 gap-3">
             <div>
               <label className="label">Plan *</label>
@@ -444,8 +444,11 @@ export default function NewOrder() {
         </div>
 
         {/* ─── Step 2b: Sales context ─── */}
-        <div className="card">
-          <h2 className="text-h3 font-h3 text-text-primary mb-md">Sales Context</h2>
+        <div className="card-accent p-md">
+          <div className="section-head">
+            <span className="material-symbols-outlined text-brand-primary text-[20px]">groups</span>
+            Sales Context
+          </div>
           <div className="grid grid-cols-2 gap-sm">
             <div>
               <label className="label">Platform</label>
@@ -499,8 +502,11 @@ export default function NewOrder() {
         </div>
 
         {/* ─── Step 2c: Payment method ─── */}
-        <div className="card">
-          <h2 className="text-h3 font-h3 text-text-primary mb-md">Payment Method</h2>
+        <div className="card-accent p-md">
+          <div className="section-head">
+            <span className="material-symbols-outlined text-brand-primary text-[20px]">payments</span>
+            Payment Method
+          </div>
           <div className="flex gap-sm mb-md">
             <button
               type="button"
@@ -583,9 +589,9 @@ export default function NewOrder() {
         </div>
 
         {/* ─── Step 3: Domains, Admin Pools & Users ─── */}
-        <div className="card">
+        <div className="card-accent p-md">
           <div className="flex items-baseline justify-between mb-3">
-            <h2 className="text-h3 font-h3 text-text-primary">3. Domains, Admin Pools & Users</h2>
+            <div className="section-head mb-0"><span className="step-badge">3</span>Domains, Admin Pools & Users</div>
             <div className="text-body text-text-secondary">Total: <span className="font-semibold text-text-primary">{totalSeats}</span> seat{totalSeats === 1 ? "" : "s"} · {builtDomains.length} domain{builtDomains.length === 1 ? "" : "s"}</div>
           </div>
 

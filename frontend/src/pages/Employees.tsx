@@ -151,7 +151,7 @@ export default function Employees() {
 
       <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse dense-table">
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Name</th>

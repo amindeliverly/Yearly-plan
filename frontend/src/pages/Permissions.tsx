@@ -117,7 +117,7 @@ export default function Permissions() {
               <h3 className="text-h3 font-h3 text-text-primary">{category}</h3>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full text-left border-collapse dense-table">
                 <thead className="bg-bg-muted text-label text-text-secondary">
                   <tr>
                     <th className="px-md py-sm font-medium w-2/5">Action</th>

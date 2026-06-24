@@ -69,7 +69,7 @@ export default function ClientList() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse dense-table">
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Client</th>

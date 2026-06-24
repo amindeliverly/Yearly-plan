@@ -2,51 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { admins, licenses } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
-
-function StatTile({
-  label,
-  value,
-  icon,
-  tone,
-}: {
-  label: string;
-  value: number | string;
-  icon?: string;
-  tone?: "neutral" | "success" | "warning" | "danger";
-}) {
-  const styles = {
-    neutral: {
-      wrap: "bg-bg-surface border-border-base",
-      label: "text-text-muted",
-      value: "text-text-primary",
-    },
-    success: {
-      wrap: "bg-success-bg border-success/20",
-      label: "text-status-active-text",
-      value: "text-status-active-text",
-    },
-    warning: {
-      wrap: "bg-warning-bg border-warning/20",
-      label: "text-status-warning-text",
-      value: "text-status-warning-text",
-    },
-    danger: {
-      wrap: "bg-danger-bg border-danger/20",
-      label: "text-status-failed-text",
-      value: "text-status-failed-text",
-    },
-  }[tone ?? "neutral"];
-
-  return (
-    <div className={`border ${styles.wrap} rounded-lg p-sm shadow-sm flex flex-col justify-between`}>
-      <div className={`text-caption uppercase tracking-wider flex items-center gap-1 ${styles.label}`}>
-        {icon && <span className="material-symbols-outlined text-[14px]">{icon}</span>}
-        {label}
-      </div>
-      <div className={`text-h2 font-display mt-2 ${styles.value}`}>{value}</div>
-    </div>
-  );
-}
+import StatCard from "../components/StatCard";
 
 function freeBadge(free: number | null): string {
   if (free === null) return "bg-bg-muted text-text-muted";
@@ -132,14 +88,14 @@ export default function LicenseInventory() {
       </div>
 
       {summary.data && (
-        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-md">
-          <StatTile label="Active Admins" value={summary.data.totalAdmins} />
-          <StatTile label="Total Capacity" value={summary.data.totalCapacity} />
-          <StatTile label="In Use" value={summary.data.totalUsed} />
-          <StatTile label="Free Licenses" value={summary.data.totalFree} tone="success" />
-          <StatTile label="Critical (≤2)" value={summary.data.critical} icon="error" tone="danger" />
-          <StatTile label="Low (3-5)" value={summary.data.low} icon="warning" tone="warning" />
-          <StatTile label="Healthy (≥6)" value={summary.data.healthy} icon="check_circle" tone="success" />
+        <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-sm">
+          <StatCard label="Active Admins" value={summary.data.totalAdmins} tone="brand" icon="dns" />
+          <StatCard label="Total Capacity" value={summary.data.totalCapacity} tone="brand" icon="inventory_2" />
+          <StatCard label="In Use" value={summary.data.totalUsed} tone="info" icon="group" />
+          <StatCard label="Free Licenses" value={summary.data.totalFree} tone="success" icon="event_available" />
+          <StatCard label="Critical (≤2)" value={summary.data.critical} icon="error" tone="danger" />
+          <StatCard label="Low (3-5)" value={summary.data.low} icon="warning" tone="warning" />
+          <StatCard label="Healthy (≥6)" value={summary.data.healthy} icon="check_circle" tone="success" />
         </div>
       )}
 
@@ -171,7 +127,7 @@ export default function LicenseInventory() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse dense-table">
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Name</th>

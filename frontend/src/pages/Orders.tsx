@@ -5,6 +5,7 @@ import { orders } from "../api/endpoints";
 import type { OrderStatus } from "../api/types";
 import Chip, { type ChipTone } from "../components/Chip";
 import CopyButton from "../components/CopyButton";
+import StatCard from "../components/StatCard";
 
 const INACTIVE_ORDER = ["cancelled", "expired", "deleted", "pending_delete"];
 
@@ -65,51 +66,30 @@ export default function Orders() {
       </div>
 
       <div className="grid grid-cols-3 gap-md">
-        <button
+        <StatCard
+          label="All orders"
+          value={list.data?.total ?? "—"}
+          tone="brand"
+          icon="receipt_long"
+          active={status === ""}
           onClick={() => setStatus("")}
-          className={`bg-bg-surface border rounded-lg p-md shadow-sm text-left transition-all ${
-            status === ""
-              ? "border-brand-primary ring-2 ring-brand-primary/20"
-              : "border-border-base hover:border-text-muted"
-          }`}
-        >
-          <div className="text-caption uppercase tracking-wider text-text-muted">All orders</div>
-          <div className="text-h2 font-display mt-2 text-text-primary">
-            {list.data?.total ?? "—"}
-          </div>
-        </button>
-        <button
+        />
+        <StatCard
+          label="Pending"
+          value={pendingCount.data?.total ?? "—"}
+          tone="warning"
+          icon="schedule"
+          active={status === "pending"}
           onClick={() => setStatus("pending")}
-          className={`bg-warning-bg border rounded-lg p-md shadow-sm text-left transition-all ${
-            status === "pending"
-              ? "border-warning ring-2 ring-warning/20"
-              : "border-warning/20 hover:border-warning"
-          }`}
-        >
-          <div className="text-caption uppercase tracking-wider text-status-warning-text flex items-center gap-1">
-            <span className="material-symbols-outlined text-[14px]">schedule</span>
-            Pending
-          </div>
-          <div className="text-h2 font-display mt-2 text-status-warning-text">
-            {pendingCount.data?.total ?? "—"}
-          </div>
-        </button>
-        <button
+        />
+        <StatCard
+          label="Provisioning"
+          value={provisioningCount.data?.total ?? "—"}
+          tone="info"
+          icon="sync"
+          active={status === "provisioning"}
           onClick={() => setStatus("provisioning")}
-          className={`bg-info-bg border rounded-lg p-md shadow-sm text-left transition-all ${
-            status === "provisioning"
-              ? "border-info ring-2 ring-info/20"
-              : "border-info/20 hover:border-info"
-          }`}
-        >
-          <div className="text-caption uppercase tracking-wider text-status-pending-text flex items-center gap-1">
-            <span className="material-symbols-outlined text-[14px] spinner">sync</span>
-            Provisioning
-          </div>
-          <div className="text-h2 font-display mt-2 text-status-pending-text">
-            {provisioningCount.data?.total ?? "—"}
-          </div>
-        </button>
+        />
       </div>
 
       <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden flex flex-col">
@@ -141,7 +121,7 @@ export default function Orders() {
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+          <table className="w-full text-left border-collapse dense-table">
             <thead className="bg-bg-muted text-label text-text-secondary">
               <tr>
                 <th className="px-md py-sm font-medium">Order #</th>

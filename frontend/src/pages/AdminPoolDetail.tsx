@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { admins } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
+import StatCard from "../components/StatCard";
 import type {
   DomainVerifyStatus,
   OrderDomainStatus,
@@ -159,19 +160,20 @@ export default function AdminPoolDetail() {
         </div>
       </div>
 
-      <div className="grid grid-cols-4 gap-md">
-        <Stat label="Active Domains" value={u.stats.activeDomains} tone="success" />
-        <Stat label="Active Users" value={u.stats.activeUsers} tone="success" />
-        <Stat label="Cancelled Domains" value={u.stats.cancelledDomains} tone="muted" />
-        <Stat label="Cancelled Users" value={u.stats.cancelledUsers} tone="muted" />
-        <Stat label="Total Licenses" value={u.admin.totalLicenses} />
-        <Stat label="Used Right Now" value={u.stats.activeUsers} />
-        <Stat
+      <div className="grid grid-cols-2 md:grid-cols-4 gap-sm">
+        <StatCard label="Active Domains" value={u.stats.activeDomains} tone="success" icon="language" />
+        <StatCard label="Active Users" value={u.stats.activeUsers} tone="success" icon="group" />
+        <StatCard label="Cancelled Domains" value={u.stats.cancelledDomains} tone="neutral" icon="domain_disabled" />
+        <StatCard label="Cancelled Users" value={u.stats.cancelledUsers} tone="neutral" icon="person_off" />
+        <StatCard label="Total Licenses" value={u.admin.totalLicenses} tone="brand" icon="confirmation_number" />
+        <StatCard label="Used Right Now" value={u.stats.activeUsers} tone="info" icon="bolt" />
+        <StatCard
           label="Free"
           value={u.admin.totalLicenses - u.stats.activeUsers}
           tone={u.admin.totalLicenses - u.stats.activeUsers <= 2 ? "danger" : "success"}
+          icon="event_available"
         />
-        <Stat label="Unique Clients" value={u.stats.uniqueClientsActive} />
+        <StatCard label="Unique Clients" value={u.stats.uniqueClientsActive} tone="brand" icon="badge" />
       </div>
 
       <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
@@ -220,7 +222,7 @@ export default function AdminPoolDetail() {
     }
     return (
       <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+        <table className="w-full text-left border-collapse dense-table">
           <thead className="bg-bg-muted text-label text-text-secondary">
             <tr>
               <th className="px-md py-sm font-medium">Domain</th>
@@ -295,7 +297,7 @@ export default function AdminPoolDetail() {
     }
     return (
       <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse">
+        <table className="w-full text-left border-collapse dense-table">
           <thead className="bg-bg-muted text-label text-text-secondary">
             <tr>
               <th className="px-md py-sm font-medium">Email</th>
@@ -354,31 +356,6 @@ export default function AdminPoolDetail() {
       </div>
     );
   }
-}
-
-function Stat({
-  label,
-  value,
-  tone,
-}: {
-  label: string;
-  value: number;
-  tone?: "success" | "danger" | "muted";
-}) {
-  const valueColor =
-    tone === "success"
-      ? "text-status-active-text"
-      : tone === "danger"
-        ? "text-status-failed-text"
-        : tone === "muted"
-          ? "text-text-muted"
-          : "text-text-primary";
-  return (
-    <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
-      <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>
-      <div className={`text-h2 font-display mt-1 ${valueColor}`}>{value}</div>
-    </div>
-  );
 }
 
 function TabBtn({
