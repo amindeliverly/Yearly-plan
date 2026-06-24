@@ -27,6 +27,7 @@ const ROLE_RANK: Record<StaffRole, number> = {
 
 const SECTIONS: NavSection[] = [
   {
+    heading: "Core Services",
     items: [
       { to: "/", label: "License Inventory", icon: "inventory_2" },
       { to: "/admin-pools", label: "Admin Pools", icon: "groups" },
@@ -35,7 +36,7 @@ const SECTIONS: NavSection[] = [
     ],
   },
   {
-    heading: "Management",
+    heading: "Operations Hub",
     items: [
       { to: "/clients", label: "Clients", icon: "person_search" },
       { to: "/projects", label: "Projects", icon: "folder_open" },
@@ -44,17 +45,19 @@ const SECTIONS: NavSection[] = [
     ],
   },
   {
-    heading: "Operations",
+    heading: "Workflows",
     items: [
       { to: "/cancel", label: "Cancel by Domain", icon: "block", minRole: "support" },
       { to: "/transfer", label: "Transfer", icon: "swap_horiz", minRole: "admin" },
       { to: "/jobs", label: "Job Queue", icon: "queue" },
-      { to: "/audit", label: "Activity", icon: "timeline", minRole: "support" },
-      { to: "/renewals", label: "Renewals", icon: "autorenew" },
     ],
   },
   {
-    heading: "Billing",
+    heading: "Subscriptions",
+    items: [{ to: "/renewals", label: "Renewals", icon: "autorenew" }],
+  },
+  {
+    heading: "Financials",
     items: [
       { to: "/billing/pending", label: "Pending Bills", icon: "schedule", badgeKey: "pendingBills" },
       { to: "/billing/failed", label: "Failed Payments", icon: "credit_card_off", badgeKey: "failedPayments" },
@@ -62,9 +65,10 @@ const SECTIONS: NavSection[] = [
     ],
   },
   {
-    heading: "Admin",
+    heading: "System Setup",
     items: [
       { to: "/employees", label: "Employees", icon: "groups_2" },
+      { to: "/audit", label: "Activity", icon: "timeline", minRole: "support" },
       { to: "/staff", label: "Staff", icon: "badge", minRole: "super_admin" },
       { to: "/permissions", label: "Permissions", icon: "shield" },
     ],
@@ -184,7 +188,7 @@ export default function Layout() {
         </div>
       </aside>
 
-      <main className="ml-sidebar-width min-h-screen flex flex-col bg-bg-app">
+      <main className="ml-sidebar-width min-h-screen flex flex-col bg-gradient-to-b from-brand-primary/[0.06] via-bg-app to-bg-app">
         <div className="flex-1 p-xl w-full">
           <Outlet />
         </div>
