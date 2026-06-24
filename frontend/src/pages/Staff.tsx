@@ -293,8 +293,8 @@ export default function Staff() {
                 >
                   <option value="read_only">read_only — view dashboards only</option>
                   <option value="support">support — provision/cancel users</option>
-                  <option value="admin">admin — full ops, no admin pool mgmt</option>
-                  <option value="super_admin">super_admin — full system access</option>
+                  <option value="admin">admin — full ops incl. admin pool mgmt</option>
+                  <option value="super_admin">super_admin — full system access (+ staff)</option>
                 </select>
               </div>
             </div>

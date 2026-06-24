@@ -29,18 +29,18 @@ adminRouter.get("/:id", requireRole("read_only"), asyncHandler(getAdminControlle
 adminRouter.get("/:id/password", requireRole("admin"), asyncHandler(revealPasswordController));
 // Live Google Workspace users for this admin pool.
 adminRouter.get("/:id/workspace-users", requireRole("read_only"), asyncHandler(listWorkspaceUsersController));
-adminRouter.post("/", requireRole("super_admin"), asyncHandler(createAdminController));
-adminRouter.post("/bulk-import", requireRole("super_admin"), asyncHandler(bulkImportController));
+adminRouter.post("/", requireRole("admin"), asyncHandler(createAdminController));
+adminRouter.post("/bulk-import", requireRole("admin"), asyncHandler(bulkImportController));
 adminRouter.patch("/:id", requireRole("admin"), asyncHandler(updateAdminController));
 adminRouter.post("/:id/verify-and-sync", requireRole("admin"), asyncHandler(verifyAndSyncController));
 adminRouter.post(
   "/:id/decommission",
-  requireRole("super_admin"),
+  requireRole("admin"),
   asyncHandler(decommissionAdminController),
 );
 adminRouter.delete(
   "/:id",
-  requireRole("super_admin"),
+  requireRole("admin"),
   asyncHandler(hardDeleteAdminController),
 );
 adminRouter.get(

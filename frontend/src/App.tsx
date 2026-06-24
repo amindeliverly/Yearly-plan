@@ -39,11 +39,11 @@ export default function App() {
           <Route path="admin-pools" element={<AdminPools />} />
           <Route
             path="admin-pools/new"
-            element={<RequireRole min="super_admin"><NewAdminPool /></RequireRole>}
+            element={<RequireRole min="admin"><NewAdminPool /></RequireRole>}
           />
           <Route
             path="admin-pools/bulk-import"
-            element={<RequireRole min="super_admin"><BulkImportAdmins /></RequireRole>}
+            element={<RequireRole min="admin"><BulkImportAdmins /></RequireRole>}
           />
           <Route path="admin-pools/:id" element={<AdminPoolDetail />} />
           <Route

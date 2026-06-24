@@ -114,7 +114,7 @@ export default function AdminPools() {
             All Google Workspace admin accounts and their license capacity.
           </p>
         </div>
-        {perm.isSuperAdmin && (
+        {perm.isAdmin && (
           <div className="flex gap-sm">
             <Link to="/admin-pools/bulk-import" className="btn-secondary">
               <span className="material-symbols-outlined text-[18px]">upload</span>
@@ -177,9 +177,9 @@ export default function AdminPools() {
                   rowActions.push({ label: "Suspend", icon: "pause_circle", tone: "warning", onClick: () => suspend.mutate({ id: a.id, status: "suspended" }) });
                 if (perm.isAdmin && a.status === "suspended")
                   rowActions.push({ label: "Activate", icon: "play_circle", onClick: () => suspend.mutate({ id: a.id, status: "active" }) });
-                if (perm.isSuperAdmin && a.status !== "decommissioned")
+                if (perm.isAdmin && a.status !== "decommissioned")
                   rowActions.push({ label: "Decommission", icon: "power_settings_new", tone: "danger", onClick: () => { setDecomError(null); setDecommissionTarget({ id: a.id, name: a.display_name }); } });
-                if (perm.isSuperAdmin)
+                if (perm.isAdmin)
                   rowActions.push({ label: "Hard delete", icon: "delete", tone: "danger", onClick: () => { setDeleteError(null); setDeleteTarget({ id: a.id, name: a.display_name }); } });
                 return (
                 <tr key={a.id} className={`group hover:bg-bg-app transition-colors ${a.status !== "active" ? "opacity-60" : ""}`}>
