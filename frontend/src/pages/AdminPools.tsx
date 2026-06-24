@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { adminMutations, admins } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
 import { usePermission } from "../hooks/usePermission";
+import { providerColor } from "../lib/providerColor";
 
 function statusBadge(status: string): string {
   if (status === "active") return "bg-success-bg text-status-active-text border-success/20";
@@ -198,7 +199,9 @@ export default function AdminPools() {
                   </td>
                   <td className="px-md py-sm whitespace-nowrap">
                     {a.provider ? (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-caption border bg-brand-primary/10 text-brand-primary border-brand-primary/20">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-caption border ${providerColor(a.provider)}`}
+                      >
                         {a.provider}
                       </span>
                     ) : (

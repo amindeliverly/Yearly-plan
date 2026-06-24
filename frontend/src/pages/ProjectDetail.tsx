@@ -1,6 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
+import { providerColor } from "../lib/providerColor";
 import type { OrderDomainStatus } from "../api/types";
 
 const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
@@ -101,7 +102,9 @@ export default function ProjectDetail() {
                   </td>
                   <td className="px-md py-sm whitespace-nowrap">
                     {u.admin.provider ? (
-                      <span className="inline-flex items-center px-2 py-0.5 rounded-full text-caption border bg-brand-primary/10 text-brand-primary border-brand-primary/20">
+                      <span
+                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-caption border ${providerColor(u.admin.provider)}`}
+                      >
                         {u.admin.provider}
                       </span>
                     ) : (
