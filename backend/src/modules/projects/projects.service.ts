@@ -36,7 +36,7 @@ export async function listProjects(q: ListProjectsQuery = {}) {
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
     WHERE (${search}::text IS NULL OR a.project_name ILIKE '%' || ${search} || '%')
-    GROUP BY COALESCE(NULLIF(TRIM(a.project_name), ''), ${UNASSIGNED})
+    GROUP BY 1
     ORDER BY admin_count DESC, project_name ASC
   `;
 
