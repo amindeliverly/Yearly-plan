@@ -61,13 +61,6 @@ export default function RowActionsMenu({
 
   if (actions.length === 0) return null;
 
-  const toneClass = (t?: string) =>
-    t === "danger"
-      ? "text-status-failed-text hover:bg-danger-bg"
-      : t === "warning"
-        ? "text-status-warning-text hover:bg-warning-bg"
-        : "text-text-primary hover:bg-bg-app";
-
   return (
     <>
       <button
@@ -90,16 +83,26 @@ export default function RowActionsMenu({
           <div
             ref={menuRef}
             style={{ position: "fixed", top: pos.top, right: pos.right }}
-            className="min-w-[180px] bg-bg-surface border border-border-base rounded-lg shadow-xl z-50 py-1"
+            className="bg-bg-surface border border-border-base rounded-xl shadow-xl z-50 p-2 flex items-stretch gap-1"
           >
             {actions.map((a, i) => {
-              const cls = `w-full flex items-center gap-2 px-3 py-1.5 text-body text-left ${toneClass(
-                a.tone,
-              )} ${a.disabled ? "opacity-50 pointer-events-none" : ""}`;
+              const iconBg =
+                a.tone === "danger"
+                  ? "bg-danger-bg text-status-failed-text"
+                  : a.tone === "warning"
+                    ? "bg-warning-bg text-status-warning-text"
+                    : "bg-brand-primary/10 text-brand-primary";
+              const cls = `flex flex-col items-center gap-1 px-1.5 py-1 rounded-lg hover:bg-bg-app w-[68px] ${
+                a.disabled ? "opacity-50 pointer-events-none" : ""
+              }`;
               const inner = (
                 <>
-                  {a.icon && <span className="material-symbols-outlined text-[16px]">{a.icon}</span>}
-                  {a.label}
+                  <span className={`w-9 h-9 rounded-lg flex items-center justify-center ${iconBg}`}>
+                    <span className="material-symbols-outlined text-[20px]">{a.icon ?? "bolt"}</span>
+                  </span>
+                  <span className="text-caption text-text-secondary text-center leading-tight">
+                    {a.label}
+                  </span>
                 </>
               );
               return a.href ? (

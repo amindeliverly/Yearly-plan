@@ -342,7 +342,7 @@ export default function NewOrder() {
 
   // ────────────────────────────────────────────────────────────────────
   return (
-    <div className="flex flex-col gap-md max-w-6xl">
+    <div className="flex flex-col gap-md">
       <Link
         to="/orders"
         className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
@@ -359,22 +359,31 @@ export default function NewOrder() {
 
       {/* Step progress bar */}
       <div className="flex items-center px-2 mb-1">
-        {["Client", "Plan & Billing", "Domains & Users", "Sales & Payment"].map((label, i) => (
-          <div key={label} className={`flex items-center ${i < 3 ? "flex-1" : ""}`}>
-            <div className="flex items-center gap-2 shrink-0">
-              <div className="w-7 h-7 rounded-full bg-brand-primary text-white text-caption font-semibold flex items-center justify-center">
-                {i + 1}
-              </div>
-              <span className="text-label text-text-secondary hidden lg:inline">{label}</span>
+        {[1, 2, 3, 4].map((n) => (
+          <div key={n} className="flex items-center flex-1">
+            <div
+              className={`w-8 h-8 rounded-full flex items-center justify-center text-label font-semibold shrink-0 ${
+                n === 1
+                  ? "bg-brand-primary text-white"
+                  : n === 2
+                    ? "border-2 border-brand-primary bg-brand-primary/10 text-brand-primary"
+                    : "border border-border-base bg-bg-surface text-text-muted"
+              }`}
+            >
+              {n}
             </div>
-            {i < 3 && <div className="flex-1 h-px bg-border-base mx-2" />}
+            <div className="flex-1 h-px bg-border-base mx-3" />
           </div>
         ))}
+        <div className="w-8 h-8 rounded-full border border-border-base bg-bg-surface text-text-muted flex items-center justify-center shrink-0">
+          <span className="material-symbols-outlined text-[18px]">more_horiz</span>
+        </div>
       </div>
 
       <form onSubmit={onSubmit} className="flex flex-col gap-md">
         {error && <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">{error}</div>}
 
+        <div className="xl:columns-3 gap-md [&>div]:mb-md [&>div]:break-inside-avoid">
         {/* ─── Step 1: Client ─── */}
         <div className="card-accent p-md">
           <div className="section-head"><span className="step-badge">1</span>Client</div>
@@ -822,6 +831,7 @@ export default function NewOrder() {
               )}
             </div>
           )}
+        </div>
         </div>
 
         <div className="sticky bottom-3 mt-md flex items-center justify-between gap-md bg-bg-surface/95 backdrop-blur border border-border-base rounded-xl shadow-lg px-md py-sm">
