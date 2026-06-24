@@ -12,7 +12,6 @@ interface FormState {
   email: string;
   phone: string;
   role: string;
-  joinedAt: string;
   notes: string;
   isActive: boolean;
 }
@@ -22,10 +21,12 @@ const EMPTY_FORM: FormState = {
   email: "",
   phone: "",
   role: "",
-  joinedAt: "",
   notes: "",
   isActive: true,
 };
+
+// Job-role labels (not login permissions — login is managed on the Staff page).
+const ROLE_OPTIONS = ["Sales", "Support", "Manager", "Admin", "Developer"];
 
 export default function Employees() {
   const qc = useQueryClient();
@@ -52,7 +53,6 @@ export default function Employees() {
         email: form.email,
         phone: form.phone || undefined,
         role: form.role || undefined,
-        joinedAt: form.joinedAt || undefined,
         notes: form.notes || undefined,
       }),
     onSuccess: () => {
@@ -71,7 +71,6 @@ export default function Employees() {
         email: form.email,
         phone: form.phone || null,
         role: form.role || null,
-        joinedAt: form.joinedAt || null,
         notes: form.notes || null,
         isActive: form.isActive,
       }),
@@ -108,7 +107,6 @@ export default function Employees() {
       email: e.email,
       phone: e.phone ?? "",
       role: e.role ?? "",
-      joinedAt: e.joinedAt ? e.joinedAt.slice(0, 10) : "",
       notes: e.notes ?? "",
       isActive: e.isActive,
     });
@@ -251,28 +249,30 @@ export default function Employees() {
               </div>
               <div>
                 <label className="label">Role</label>
-                <input
+                <select
                   className="input"
-                  placeholder="e.g. Sales, Support"
                   value={form.role}
                   onChange={(e) => setForm({ ...form, role: e.target.value })}
-                />
+                >
+                  <option value="">Select role…</option>
+                  {form.role && !ROLE_OPTIONS.includes(form.role) && (
+                    <option value={form.role}>{form.role}</option>
+                  )}
+                  {ROLE_OPTIONS.map((r) => (
+                    <option key={r} value={r}>
+                      {r}
+                    </option>
+                  ))}
+                </select>
               </div>
               <div>
-                <label className="label">Phone</label>
+                <label className="label">Phone (optional)</label>
                 <input
                   className="input"
+                  type="tel"
+                  placeholder="Optional"
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="label">Joined date</label>
-                <input
-                  className="input"
-                  type="date"
-                  value={form.joinedAt}
-                  onChange={(e) => setForm({ ...form, joinedAt: e.target.value })}
                 />
               </div>
               {editingId && (

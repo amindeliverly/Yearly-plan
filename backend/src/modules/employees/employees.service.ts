@@ -58,7 +58,8 @@ export async function createEmployee(data: CreateEmployeeInput) {
       email,
       phone: data.phone?.trim() || null,
       role: data.role?.trim() || null,
-      joinedAt: data.joinedAt ? new Date(data.joinedAt) : null,
+      // Joined date defaults to the day the employee is added.
+      joinedAt: data.joinedAt ? new Date(data.joinedAt) : new Date(),
       notes: data.notes?.trim() || null,
     },
   });
