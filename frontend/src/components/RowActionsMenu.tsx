@@ -1,0 +1,130 @@
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Link } from "react-router-dom";
+
+export interface RowAction {
+  label: string;
+  icon?: string;
+  onClick?: () => void;
+  href?: string;
+  tone?: "default" | "danger" | "warning";
+  disabled?: boolean;
+}
+
+/**
+ * Kebab ("⋯") overflow menu for secondary / destructive row actions
+ * (progressive disclosure). Rendered through a portal with fixed positioning so
+ * it is never clipped by the table's overflow-x-auto / card overflow-hidden.
+ * The caller passes an ALREADY permission-filtered actions array.
+ */
+export default function RowActionsMenu({
+  actions,
+  ariaLabel = "More actions",
+}: {
+  actions: RowAction[];
+  ariaLabel?: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    if (!open) return;
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) setPos({ top: r.bottom + 4, right: window.innerWidth - r.right });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (
+        !menuRef.current?.contains(e.target as Node) &&
+        !btnRef.current?.contains(e.target as Node)
+      ) {
+        setOpen(false);
+      }
+    };
+    const onEsc = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const close = () => setOpen(false);
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onEsc);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onEsc);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open]);
+
+  if (actions.length === 0) return null;
+
+  const toneClass = (t?: string) =>
+    t === "danger"
+      ? "text-status-failed-text hover:bg-danger-bg"
+      : t === "warning"
+        ? "text-status-warning-text hover:bg-warning-bg"
+        : "text-text-primary hover:bg-bg-app";
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        title={ariaLabel}
+        aria-label={ariaLabel}
+        onClick={(e) => {
+          e.stopPropagation();
+          e.preventDefault();
+          setOpen((o) => !o);
+        }}
+        className="text-text-muted hover:text-brand-primary p-1 rounded hover:bg-brand-primary/10"
+      >
+        <span className="material-symbols-outlined text-[18px]">more_vert</span>
+      </button>
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={menuRef}
+            style={{ position: "fixed", top: pos.top, right: pos.right }}
+            className="min-w-[180px] bg-bg-surface border border-border-base rounded-lg shadow-xl z-50 py-1"
+          >
+            {actions.map((a, i) => {
+              const cls = `w-full flex items-center gap-2 px-3 py-1.5 text-body text-left ${toneClass(
+                a.tone,
+              )} ${a.disabled ? "opacity-50 pointer-events-none" : ""}`;
+              const inner = (
+                <>
+                  {a.icon && <span className="material-symbols-outlined text-[16px]">{a.icon}</span>}
+                  {a.label}
+                </>
+              );
+              return a.href ? (
+                <Link key={i} to={a.href} className={cls} onClick={() => setOpen(false)}>
+                  {inner}
+                </Link>
+              ) : (
+                <button
+                  key={i}
+                  type="button"
+                  className={cls}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    setOpen(false);
+                    a.onClick?.();
+                  }}
+                >
+                  {inner}
+                </button>
+              );
+            })}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}

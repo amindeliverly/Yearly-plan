@@ -3,20 +3,22 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { adminMutations, admins } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
+import Chip, { type ChipTone } from "../components/Chip";
+import CopyButton from "../components/CopyButton";
+import RowActionsMenu, { type RowAction } from "../components/RowActionsMenu";
 import { usePermission } from "../hooks/usePermission";
-import { providerColor } from "../lib/providerColor";
 
-function statusBadge(status: string): string {
-  if (status === "active") return "bg-success-bg text-status-active-text border-success/20";
-  if (status === "suspended") return "bg-warning-bg text-status-warning-text border-warning/20";
-  return "bg-bg-muted text-text-secondary border-border-base";
+function statusTone(status: string): ChipTone {
+  if (status === "active") return "success";
+  if (status === "suspended") return "warning";
+  return "dimmed"; // decommissioned
 }
 
-function freeBadge(free: number | null): string {
-  if (free === null) return "bg-bg-muted text-text-muted";
-  if (free <= 2) return "bg-danger-bg text-status-failed-text font-bold";
-  if (free <= 5) return "bg-warning-bg text-status-warning-text font-bold";
-  return "bg-success-bg text-status-active-text font-bold";
+function freeTone(free: number | null): ChipTone {
+  if (free === null) return "dimmed";
+  if (free <= 2) return "danger";
+  if (free <= 5) return "warning";
+  return "success";
 }
 
 function relativeTime(iso: string | null | undefined): string {
@@ -169,8 +171,18 @@ export default function AdminPools() {
               </tr>
             </thead>
             <tbody className="text-body text-text-primary divide-y divide-border-base">
-              {list.data?.items.map((a) => (
-                <tr key={a.id} className="hover:bg-bg-app transition-colors">
+              {list.data?.items.map((a) => {
+                const rowActions: RowAction[] = [];
+                if (perm.isAdmin && a.status === "active")
+                  rowActions.push({ label: "Suspend", icon: "pause_circle", tone: "warning", onClick: () => suspend.mutate({ id: a.id, status: "suspended" }) });
+                if (perm.isAdmin && a.status === "suspended")
+                  rowActions.push({ label: "Activate", icon: "play_circle", onClick: () => suspend.mutate({ id: a.id, status: "active" }) });
+                if (perm.isSuperAdmin && a.status !== "decommissioned")
+                  rowActions.push({ label: "Decommission", icon: "power_settings_new", tone: "danger", onClick: () => { setDecomError(null); setDecommissionTarget({ id: a.id, name: a.display_name }); } });
+                if (perm.isSuperAdmin)
+                  rowActions.push({ label: "Hard delete", icon: "delete", tone: "danger", onClick: () => { setDeleteError(null); setDeleteTarget({ id: a.id, name: a.display_name }); } });
+                return (
+                <tr key={a.id} className={`group hover:bg-bg-app transition-colors ${a.status !== "active" ? "opacity-60" : ""}`}>
                   <td className="px-md py-sm whitespace-nowrap">
                     <Link
                       to={`/admin-pools/${a.id}`}
@@ -180,7 +192,10 @@ export default function AdminPools() {
                     </Link>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap font-mono text-text-secondary text-[13px]">
-                    {a.domain}
+                    <span className="inline-flex items-center gap-1">
+                      {a.domain}
+                      <CopyButton value={a.domain} label="Copy domain" />
+                    </span>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-caption">
                     {a.project_sheet ? (
@@ -199,31 +214,26 @@ export default function AdminPools() {
                   </td>
                   <td className="px-md py-sm whitespace-nowrap">
                     {a.provider ? (
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-caption border ${providerColor(a.provider)}`}
-                      >
-                        {a.provider}
-                      </span>
+                      <Chip hashColor={a.provider}>{a.provider}</Chip>
                     ) : (
                       <span className="text-text-muted text-caption">—</span>
                     )}
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
-                    {a.impersonation_email}
+                    <span className="inline-flex items-center gap-1">
+                      {a.impersonation_email}
+                      <CopyButton value={a.impersonation_email} label="Copy email" />
+                    </span>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-right">{a.total_licenses}</td>
                   <td className="px-md py-sm whitespace-nowrap text-right">
                     {a.used_licenses ?? "—"}
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-right">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-label ${freeBadge(a.free_licenses)}`}>
-                      {a.free_licenses ?? "—"}
-                    </span>
+                    <Chip tone={freeTone(a.free_licenses)}>{a.free_licenses ?? "—"}</Chip>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${statusBadge(a.status)}`}>
-                      {a.status}
-                    </span>
+                    <Chip tone={statusTone(a.status)}>{a.status}</Chip>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-text-muted text-caption">
                     {relativeTime(a.license_synced_at)}
@@ -251,52 +261,12 @@ export default function AdminPools() {
                           <span className="material-symbols-outlined text-[18px]">edit</span>
                         </Link>
                       )}
-                      {perm.isAdmin && a.status === "active" && (
-                        <button
-                          onClick={() => suspend.mutate({ id: a.id, status: "suspended" })}
-                          title="Suspend"
-                          className="text-text-muted hover:text-status-warning-text p-1 rounded hover:bg-warning-bg"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">pause_circle</span>
-                        </button>
-                      )}
-                      {perm.isAdmin && a.status === "suspended" && (
-                        <button
-                          onClick={() => suspend.mutate({ id: a.id, status: "active" })}
-                          title="Activate"
-                          className="text-text-muted hover:text-status-active-text p-1 rounded hover:bg-success-bg"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">play_circle</span>
-                        </button>
-                      )}
-                      {perm.isSuperAdmin && a.status !== "decommissioned" && (
-                        <button
-                          onClick={() => {
-                            setDecomError(null);
-                            setDecommissionTarget({ id: a.id, name: a.display_name });
-                          }}
-                          title="Decommission"
-                          className="text-text-muted hover:text-danger p-1 rounded hover:bg-danger-bg"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">power_settings_new</span>
-                        </button>
-                      )}
-                      {perm.isSuperAdmin && (
-                        <button
-                          onClick={() => {
-                            setDeleteError(null);
-                            setDeleteTarget({ id: a.id, name: a.display_name });
-                          }}
-                          title="Hard delete"
-                          className="text-text-muted hover:text-danger p-1 rounded hover:bg-danger-bg"
-                        >
-                          <span className="material-symbols-outlined text-[18px]">delete</span>
-                        </button>
-                      )}
+                      <RowActionsMenu actions={rowActions} />
                     </div>
                   </td>
                 </tr>
-              ))}
+                );
+              })}
             </tbody>
           </table>
         </div>

@@ -2,14 +2,15 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { auth, staff } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
+import Chip, { type ChipTone } from "../components/Chip";
 import type { StaffRole, StaffUser } from "../api/types";
 
-const ROLE_BADGE: Record<StaffRole, string> = {
-  super_admin: "bg-info-bg text-status-pending-text border-info/20",
-  admin: "bg-brand-primary/10 text-brand-primary border-brand-primary/20",
-  support: "bg-success-bg text-status-active-text border-success/20",
-  read_only: "bg-bg-muted text-text-secondary border-border-base",
-};
+function roleTone(role: StaffRole): ChipTone {
+  if (role === "super_admin") return "pending";
+  if (role === "admin") return "brand";
+  if (role === "support") return "success";
+  return "neutral"; // read_only
+}
 
 export default function Staff() {
   const qc = useQueryClient();
@@ -162,11 +163,7 @@ export default function Staff() {
                           <option value="read_only">read_only</option>
                         </select>
                       ) : (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${ROLE_BADGE[s.role]}`}
-                        >
-                          {s.role}
-                        </span>
+                        <Chip tone={roleTone(s.role)}>{s.role}</Chip>
                       )}
                     </td>
                     <td className="px-md py-sm">
@@ -179,15 +176,9 @@ export default function Staff() {
                           }
                         />
                       ) : (
-                        <span
-                          className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
-                            s.isActive
-                              ? "bg-success-bg text-status-active-text border-success/20"
-                              : "bg-bg-muted text-text-muted border-border-base"
-                          }`}
-                        >
+                        <Chip tone={s.isActive ? "success" : "dimmed"}>
                           {s.isActive ? "active" : "inactive"}
-                        </span>
+                        </Chip>
                       )}
                     </td>
                     <td className="px-md py-sm text-caption text-text-muted">

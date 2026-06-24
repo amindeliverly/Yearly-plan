@@ -3,18 +3,30 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { orders } from "../api/endpoints";
 import type { OrderStatus } from "../api/types";
+import Chip, { type ChipTone } from "../components/Chip";
+import CopyButton from "../components/CopyButton";
 
-const STATUS_BADGE: Record<OrderStatus, string> = {
-  pending: "bg-bg-muted text-text-secondary border-border-base",
-  provisioning: "bg-info-bg text-status-pending-text border-info/20",
-  active: "bg-success-bg text-status-active-text border-success/20",
-  partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
-  cancelled: "bg-bg-muted text-text-muted border-border-base",
-  expired: "bg-danger-bg text-status-failed-text border-danger/20",
-  suspended: "bg-warning-bg text-status-warning-text border-warning/20",
-  pending_delete: "bg-danger-bg text-status-failed-text border-danger/20",
-  deleted: "bg-bg-muted text-text-muted border-border-base",
-};
+const INACTIVE_ORDER = ["cancelled", "expired", "deleted", "pending_delete"];
+
+function statusTone(status: OrderStatus): ChipTone {
+  switch (status) {
+    case "active":
+      return "success";
+    case "provisioning":
+      return "pending";
+    case "partially_active":
+    case "suspended":
+      return "warning";
+    case "expired":
+    case "pending_delete":
+      return "danger";
+    case "cancelled":
+    case "deleted":
+      return "dimmed";
+    default:
+      return "neutral"; // pending
+  }
+}
 
 export default function Orders() {
   const [search, setSearch] = useState("");
@@ -144,14 +156,20 @@ export default function Orders() {
             </thead>
             <tbody className="text-body text-text-primary divide-y divide-border-base">
               {list.data?.items.map((o) => (
-                <tr key={o.id} className="hover:bg-bg-app transition-colors align-top">
+                <tr
+                  key={o.id}
+                  className={`group hover:bg-bg-app transition-colors align-top ${INACTIVE_ORDER.includes(o.status) ? "opacity-60" : ""}`}
+                >
                   <td className="px-md py-sm whitespace-nowrap">
-                    <Link
-                      to={`/orders/${o.id}`}
-                      className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
-                    >
-                      {o.orderNumber}
-                    </Link>
+                    <span className="inline-flex items-center gap-1">
+                      <Link
+                        to={`/orders/${o.id}`}
+                        className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
+                      >
+                        {o.orderNumber}
+                      </Link>
+                      <CopyButton value={o.orderNumber} label="Copy order #" />
+                    </span>
                   </td>
                   <td className="px-md py-sm">
                     <Link
@@ -160,22 +178,37 @@ export default function Orders() {
                     >
                       {o.client.fullName}
                     </Link>
-                    <div className="text-caption text-text-muted">{o.client.email}</div>
+                    <div className="text-caption text-text-muted inline-flex items-center gap-1">
+                      {o.client.email}
+                      <CopyButton value={o.client.email} label="Copy email" />
+                    </div>
                   </td>
                   <td className="px-md py-sm font-mono text-[13px] text-text-secondary">
-                    {o.domains.slice(0, 3).map((d) => d.domain).join(", ")}
-                    {o.domains.length > 3 && (
-                      <span className="text-text-muted"> +{o.domains.length - 3}</span>
-                    )}
+                    <span className="inline-flex items-center gap-1">
+                      <span>
+                        {o.domains.slice(0, 3).map((d) => d.domain).join(", ")}
+                        {o.domains.length > 3 && (
+                          <span className="text-text-muted"> +{o.domains.length - 3}</span>
+                        )}
+                      </span>
+                      {o.domains.length > 0 && (
+                        <CopyButton
+                          value={o.domains.map((d) => d.domain).join(", ")}
+                          label="Copy domains"
+                        />
+                      )}
+                    </span>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-right">{o.totalSeats}</td>
-                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
-                    {o.subscriptionType}
+                  <td className="px-md py-sm whitespace-nowrap">
+                    {o.subscriptionType ? (
+                      <Chip tone="neutral">{o.subscriptionType}</Chip>
+                    ) : (
+                      <span className="text-text-muted text-caption">—</span>
+                    )}
                   </td>
                   <td className="px-md py-sm whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${STATUS_BADGE[o.status]}`}>
-                      {o.status}
-                    </span>
+                    <Chip tone={statusTone(o.status)}>{o.status}</Chip>
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
                     {new Date(o.createdAt).toLocaleDateString()}

@@ -2,6 +2,8 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { employees } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
+import Chip from "../components/Chip";
+import RowActionsMenu from "../components/RowActionsMenu";
 import { usePermission } from "../hooks/usePermission";
 import type { Employee } from "../api/types";
 
@@ -178,34 +180,27 @@ export default function Employees() {
                     {e.joinedAt ? new Date(e.joinedAt).toLocaleDateString() : "—"}
                   </td>
                   <td className="px-md py-sm">
-                    <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
-                        e.isActive
-                          ? "bg-success-bg text-status-active-text border-success/20"
-                          : "bg-bg-muted text-text-muted border-border-base"
-                      }`}
-                    >
+                    <Chip tone={e.isActive ? "success" : "dimmed"}>
                       {e.isActive ? "active" : "inactive"}
-                    </span>
+                    </Chip>
                   </td>
                   {perm.isAdmin && (
                     <td className="px-md py-sm text-right">
-                      <div className="inline-flex items-center gap-sm">
-                        <button
-                          className="text-brand-primary hover:text-brand-primary-hover hover:underline text-caption"
-                          onClick={() => openEdit(e)}
-                        >
-                          Edit
-                        </button>
-                        {perm.isSuperAdmin && (
-                          <button
-                            className="text-danger hover:underline text-caption"
-                            onClick={() => setConfirmDelete(e)}
-                          >
-                            Delete
-                          </button>
-                        )}
-                      </div>
+                      <RowActionsMenu
+                        actions={[
+                          { label: "Edit", icon: "edit", onClick: () => openEdit(e) },
+                          ...(perm.isSuperAdmin
+                            ? [
+                                {
+                                  label: "Delete",
+                                  icon: "delete",
+                                  tone: "danger" as const,
+                                  onClick: () => setConfirmDelete(e),
+                                },
+                              ]
+                            : []),
+                        ]}
+                      />
                     </td>
                   )}
                 </tr>

@@ -3,13 +3,15 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { clients } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
+import Chip, { type ChipTone } from "../components/Chip";
+import CopyButton from "../components/CopyButton";
 
-function statusBadge(status: string): string {
-  if (status === "active") return "bg-success-bg text-status-active-text border-success/20";
-  if (status === "pending_cancel") return "bg-warning-bg text-status-warning-text border-warning/20";
-  if (status === "suspended") return "bg-danger-bg text-status-failed-text border-danger/20";
-  if (status === "transferred") return "bg-info-bg text-status-pending-text border-info/20";
-  return "bg-bg-muted text-text-secondary border-border-base";
+function statusTone(status: string): ChipTone {
+  if (status === "active") return "success";
+  if (status === "pending_cancel") return "warning";
+  if (status === "suspended") return "danger";
+  if (status === "transferred") return "pending";
+  return "dimmed";
 }
 
 export default function ClientList() {
@@ -83,7 +85,10 @@ export default function ClientList() {
               {list.data?.items.map((c) => {
                 const s = c.summary;
                 return (
-                  <tr key={c.id} className="hover:bg-bg-app transition-colors">
+                  <tr
+                    key={c.id}
+                    className={`group hover:bg-bg-app transition-colors ${c.status !== "active" && c.status !== "pending_cancel" ? "opacity-60" : ""}`}
+                  >
                     <td className="px-md py-sm">
                       <Link
                         to={`/clients/${c.id}`}
@@ -91,13 +96,23 @@ export default function ClientList() {
                       >
                         {c.fullName}
                       </Link>
-                      <div className="text-caption text-text-muted font-mono">{c.email}</div>
+                      <div className="text-caption text-text-muted font-mono inline-flex items-center gap-1">
+                        {c.email}
+                        <CopyButton value={c.email} label="Copy email" />
+                      </div>
                       {c.companyName && (
                         <div className="text-caption text-text-muted">{c.companyName}</div>
                       )}
                     </td>
                     <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
-                      {c.primaryDomain}
+                      {c.primaryDomain ? (
+                        <span className="inline-flex items-center gap-1">
+                          {c.primaryDomain}
+                          <CopyButton value={c.primaryDomain} label="Copy domain" />
+                        </span>
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td className="px-md py-sm whitespace-nowrap text-right">
                       <span className="font-medium">{s?.activeOrders ?? 0}</span>
@@ -146,11 +161,7 @@ export default function ClientList() {
                       </div>
                     </td>
                     <td className="px-md py-sm whitespace-nowrap">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${statusBadge(c.status)}`}
-                      >
-                        {c.status}
-                      </span>
+                      <Chip tone={statusTone(c.status)}>{c.status}</Chip>
                     </td>
                   </tr>
                 );
