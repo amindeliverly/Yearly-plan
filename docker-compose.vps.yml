@@ -12,6 +12,14 @@ services:
     command: sh /app/run-workers.sh
     volumes:
       - pd_profiles:/app/.pd-profiles
+    environment:
+      # Prisma's default pool is 5 on this 2-vCPU VPS; the worker runs up to ~16
+      # database jobs at once (see backend/src/lib/database.ts).
+      DB_CONNECTION_LIMIT: "20"
+
+  backend:
+    environment:
+      DB_CONNECTION_LIMIT: "10"
 
   # Cloudflare tunnel: serves https://dashboard.testdeliverly.xyz (and the older
   # dashboard.annualreachoutly.com) from the frontend container, which proxies
