@@ -241,6 +241,7 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
 /**
  * Pool filter by the last access check (sync or audit):
  *   ok | problem (no access) | unchecked | empty (reachable, no users besides our admin)
+ *   | in_use (reachable and not empty: the "In use" part of the Pool access bar)
  *   or one exact status (admin_missing, dwd_missing, not_admin, suspended, error)
  */
 export type AccessFilter =
@@ -248,6 +249,7 @@ export type AccessFilter =
   | "problem"
   | "unchecked"
   | "empty"
+  | "in_use"
   | "admin_missing"
   | "dwd_missing"
   | "not_admin"
@@ -274,6 +276,11 @@ function accessCondition(access: AccessFilter): Prisma.Sql {
     case "empty":
       // ready for a new client: active, reachable, no users besides our admin
       return Prisma.sql`a.status::text = 'active' AND a.access_status = 'ok' AND a.workspace_user_count = 0`;
+    case "in_use":
+      // reachable and not empty, counted like the audit summary (ok minus empty,
+      // decommissioned pools left out); a pool whose users were never counted stays in
+      return Prisma.sql`a.status::text <> 'decommissioned' AND a.access_status = 'ok'
+        AND NOT (a.status::text = 'active' AND COALESCE(a.workspace_user_count, -1) = 0)`;
     default:
       return Prisma.sql`a.access_status = ${access}`;
   }

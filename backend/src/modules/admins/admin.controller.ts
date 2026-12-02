@@ -103,7 +103,7 @@ const listSchema = z.object({
   status: z.enum(["active", "suspended", "decommissioned"]).optional(),
   search: z.string().optional(),
   access: z
-    .enum(["ok", "problem", "unchecked", "empty", "admin_missing", "dwd_missing", "not_admin", "suspended", "error"])
+    .enum(["ok", "problem", "unchecked", "empty", "in_use", "admin_missing", "dwd_missing", "not_admin", "suspended", "error"])
     .optional(),
   limit: z.coerce.number().int().min(1).max(2000).optional(),
   offset: z.coerce.number().int().min(0).optional(),
