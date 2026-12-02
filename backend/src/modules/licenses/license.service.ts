@@ -1,57 +1,44 @@
 import { prisma, refreshLicenseStatusView } from "../../lib/database.js";
-import { callGoogleApi, skuFor } from "../../lib/googleApiClient.js";
+import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
 import { config } from "../../lib/config.js";
-import { NotFoundError } from "../../lib/errors.js";
+import { NotFoundError, PoolAccessError } from "../../lib/errors.js";
 import { notificationQueue } from "../../lib/queues.js";
+import { classifyAccessError, isOurAccount, operatorOnSubdomain } from "../admins/poolOperator.js";
 
 /**
- * Returns the used-license count for an admin pool.
+ * Counts the users in a pool's workspace (Google Directory users.list), including
+ * users created outside our system. `otherUsers` leaves out our operator admin.
  *
- * Primary source: Google Directory API users.list. This counts EVERY user
- * in the workspace, including pre-existing users created outside our system.
- *
- * Fallback: if Google denies the list operation (some workspace ACLs return
- * 403 even with valid DWD), we fall back to counting our own DB's
- * order_users that are pointed at this admin pool and not yet deleted.
- * This will under-count pre-existing users but never blocks the sync.
+ * Failures are not hidden. A pool whose admin no longer works used to fall back to
+ * our own order_users count (often 0), which saved it as "synced, every seat free"
+ * and made order auto-pick choose it first.
  */
-export async function fetchUsedLicenseCount(
-  impersonationEmail: string,
-  _sku: { productId: string; skuId: string },
-  adminAccountId?: string,
-): Promise<{ used: number; source: "google_directory" | "local_db" }> {
-  try {
-    let total = 0;
-    let pageToken: string | undefined;
-    do {
-      const res = await callGoogleApi(impersonationEmail, async ({ directory }) => {
-        return directory.users.list({
-          customer: "my_customer",
-          maxResults: 500,
-          pageToken,
-        });
-      });
-      total += res.data.users?.length ?? 0;
-      pageToken = res.data.nextPageToken ?? undefined;
-    } while (pageToken);
-    return { used: total, source: "google_directory" };
-  } catch (err) {
-    const e = err as { code?: number; status?: number; httpStatus?: number; message?: string };
-    const status = e.httpStatus ?? e.code ?? e.status;
-    const isForbidden = status === 403 || /not authorized/i.test(e.message ?? "") || /forbidden/i.test(e.message ?? "");
-    if (isForbidden && adminAccountId) {
-      logger.warn(
-        { adminAccountId, message: e.message },
-        "users.list denied by workspace ACL — falling back to local DB count",
-      );
-      const used = await prisma.orderUser.count({
-        where: { adminAccountId, status: { not: "deleted" } },
-      });
-      return { used, source: "local_db" };
+export async function fetchUsedLicenseCount(operator: {
+  impersonationEmail: string;
+  consoleEmail?: string | null;
+  isPlaceholder?: boolean | null;
+  placeholderEmail?: string | null;
+}): Promise<{ used: number; otherUsers: number; source: "google_directory" }> {
+  let used = 0;
+  let otherUsers = 0;
+  let pageToken: string | undefined;
+  do {
+    const res = await callGoogleApi(operator.impersonationEmail, async ({ directory }) =>
+      directory.users.list({
+        customer: "my_customer",
+        maxResults: 500,
+        pageToken,
+        fields: "users(primaryEmail),nextPageToken",
+      }),
+    );
+    for (const u of res.data.users ?? []) {
+      used += 1;
+      if (!isOurAccount(operator, u.primaryEmail)) otherUsers += 1;
     }
-    throw err;
-  }
+    pageToken = res.data.nextPageToken ?? undefined;
+  } while (pageToken);
+  return { used, otherUsers, source: "google_directory" };
 }
 
 export async function syncAdminLicense(adminId: string): Promise<{
@@ -63,11 +50,29 @@ export async function syncAdminLicense(adminId: string): Promise<{
   const admin = await prisma.adminAccount.findUnique({ where: { id: adminId } });
   if (!admin) throw new NotFoundError("Admin account");
 
-  const { used, source } = await fetchUsedLicenseCount(
-    admin.impersonationEmail,
-    skuFor(admin),
-    adminId,
-  );
+  let counted: Awaited<ReturnType<typeof fetchUsedLicenseCount>>;
+  try {
+    counted = await fetchUsedLicenseCount(admin);
+  } catch (e) {
+    // Record why the pool can't be reached; a pool we can't reach is never "synced".
+    const { status, message } = classifyAccessError(e);
+    await prisma.adminAccount.update({
+      where: { id: adminId },
+      data: { accessStatus: status, accessCheckedAt: new Date(), accessError: message },
+    });
+    if (status !== "error") throw new PoolAccessError(status, message);
+    throw e;
+  }
+  const source = counted.source;
+  let used = counted.used;
+  // Seats our own admin never sells are not "used": a legacy placeholder super-admin
+  // on an idle pool, and, once a pool has been recycled, the operator admin itself (it
+  // lives on the pool's sub-domain and its license is released for every client).
+  // Google's users.list counts these accounts; the local-DB fallback (order_users)
+  // never does, so only adjust the Google count.
+  if (source === "google_directory" && used > 0 && (admin.isPlaceholder || operatorOnSubdomain(admin))) {
+    used -= 1;
+  }
   const free = Math.max(0, admin.totalLicenses - used);
 
   await prisma.licenseSnapshot.create({
@@ -88,9 +93,16 @@ export async function syncAdminLicense(adminId: string): Promise<{
     logger.warn({ err }, "license view refresh failed after single sync"),
   );
 
+  const now = new Date();
   await prisma.adminAccount.update({
     where: { id: adminId },
-    data: { licenseSyncedAt: new Date() },
+    data: {
+      licenseSyncedAt: now,
+      accessStatus: "ok",
+      accessCheckedAt: now,
+      accessError: null,
+      workspaceUserCount: counted.otherUsers,
+    },
   });
 
   if (free <= config.LOW_LICENSE_THRESHOLD) {

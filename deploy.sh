@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-command deploy to the VPS (dashboard.annualreachoutly.com).
+# One-command deploy to the VPS (dashboard.testdeliverly.xyz; the old
+# dashboard.annualreachoutly.com hostname is still routed by the tunnel).
 #
 #   ./deploy.sh
 #
@@ -31,6 +32,7 @@ ssh "$VPS" "cd $REMOTE && docker compose -f docker-compose.yml -f docker-compose
 
 echo "==> 4/4  Health check…"
 sleep 3
-code=$(curl -s -o /dev/null -w '%{http_code}' https://dashboard.annualreachoutly.com/ || echo 000)
-echo "    https://dashboard.annualreachoutly.com/ -> $code"
+DASHBOARD_URL="${DASHBOARD_URL:-https://dashboard.testdeliverly.xyz}"
+code=$(curl -s -o /dev/null -w '%{http_code}' "$DASHBOARD_URL/" || echo 000)
+echo "    $DASHBOARD_URL/ -> $code"
 echo "Done. (Tip: 'git push origin main' to keep GitHub in sync.)"

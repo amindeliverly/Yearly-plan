@@ -2,11 +2,26 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { admins } from "../api/endpoints";
+import Chip, { type ChipTone } from "../components/Chip";
 
+const CSV_HEADER =
+  "displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,totalLicenses,adminCreatedAt,provider,recoveryEmail";
+
+// recoveryEmail is optional: the second row leaves it empty on purpose.
 const EXAMPLE_CSV =
-  "displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,totalLicenses,adminCreatedAt,provider\n" +
-  "Pool-001,Acme Onboarding,https://docs.google.com/spreadsheets/d/abc123,admin@pool001.com,Str0ngPass!,admin@pool001.com,3,2026-01-15,Provider A\n" +
-  "Pool-002,Beta Project,https://docs.google.com/spreadsheets/d/def456,admin@pool002.com,An0therPass!,admin@pool002.com,5,2026-02-01,Provider B\n";
+  CSV_HEADER +
+  "\n" +
+  "Pool-001,Acme Onboarding,https://docs.google.com/spreadsheets/d/abc123,admin@pool001.com,Str0ngPass!,admin@pool001.com,3,2026-01-15,Provider A,recovery@example.com\n" +
+  "Pool-002,Beta Project,https://docs.google.com/spreadsheets/d/def456,admin@pool002.com,An0therPass!,admin@pool002.com,5,2026-02-01,Provider B,\n";
+
+type ImportRowStatus = Awaited<ReturnType<typeof admins.bulkImport>>["items"][number]["status"];
+
+const ROW_STATUS: Record<ImportRowStatus, { tone: ChipTone; label: string }> = {
+  created: { tone: "success", label: "Created" },
+  updated: { tone: "pending", label: "Updated" },
+  skipped: { tone: "dimmed", label: "Skipped" },
+  failed: { tone: "danger", label: "Failed" },
+};
 
 export default function BulkImportAdmins() {
   const qc = useQueryClient();
@@ -16,7 +31,11 @@ export default function BulkImportAdmins() {
 
   const importMutation = useMutation({
     mutationFn: () => admins.bulkImport(csv, { verify, autoSync }),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-pools"] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-pools"] });
+      // New pools start as "Not checked" in the Admin Pools audit counts.
+      qc.invalidateQueries({ queryKey: ["pool-audit-summary"] });
+    },
   });
 
   const downloadExample = () => {
@@ -38,6 +57,7 @@ export default function BulkImportAdmins() {
   };
 
   const result = importMutation.data;
+  const updatedCount = result?.updated ?? 0;
   const errorMsg = importMutation.error
     ? (importMutation.error as { response?: { data?: { message?: string } }; message: string })
         .response?.data?.message ??
@@ -58,8 +78,9 @@ export default function BulkImportAdmins() {
           Bulk Import Admin Pools
         </h1>
         <p className="text-body text-text-secondary mt-1">
-          Upload or paste a CSV with one admin pool per row. Existing pools (matched by primary
-          email or domain) will be skipped automatically.
+          Upload or paste a CSV with one admin pool per row. A row whose pool already exists (same
+          primary email or domain) is skipped, except that a filled{" "}
+          <code className="font-mono">recoveryEmail</code> is saved onto that pool.
         </p>
       </div>
 
@@ -75,14 +96,17 @@ export default function BulkImportAdmins() {
         <p className="text-caption text-text-secondary mb-1">
           Optional columns:{" "}
           <code className="font-mono text-text-primary">
-            projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider
+            projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider,
+            recoveryEmail
           </code>
         </p>
         <p className="text-caption text-text-muted mb-md">
           <code className="font-mono">domain</code> is derived from{" "}
           <code className="font-mono">primaryEmail</code>; SKU/product default from settings;
           customer ID is filled in by Google sync. <code className="font-mono">projectSheet</code>{" "}
-          is a full URL and <code className="font-mono">adminCreatedAt</code> a date (YYYY-MM-DD).
+          is a full URL and <code className="font-mono">adminCreatedAt</code> a date (YYYY-MM-DD).{" "}
+          <code className="font-mono">recoveryEmail</code> is the pool's recovery email; Google may
+          ask for it when our admin signs in.
         </p>
         <button type="button" className="btn-secondary" onClick={downloadExample}>
           <span className="material-symbols-outlined text-[18px]">download</span>
@@ -104,7 +128,7 @@ export default function BulkImportAdmins() {
         <textarea
           className="input font-mono text-caption"
           rows={10}
-          placeholder="displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,..."
+          placeholder={CSV_HEADER}
           value={csv}
           onChange={(e) => setCsv(e.target.value)}
         />
@@ -156,9 +180,10 @@ export default function BulkImportAdmins() {
       {result && (
         <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
           <h2 className="text-h3 font-h3 text-text-primary mb-md">Results</h2>
-          <div className="grid grid-cols-4 gap-sm mb-md">
+          <div className="grid grid-cols-2 sm:grid-cols-5 gap-sm mb-md">
             <Stat label="Total rows" value={result.total} />
             <Stat label="Created" value={result.created} tone="success" />
+            <Stat label="Updated" value={updatedCount} tone="info" />
             <Stat label="Skipped" value={result.skipped} tone="muted" />
             <Stat label="Failed" value={result.failed} tone="danger" />
           </div>
@@ -174,31 +199,33 @@ export default function BulkImportAdmins() {
                 </tr>
               </thead>
               <tbody className="text-body text-text-primary divide-y divide-border-base">
-                {result.items.map((item, i) => (
-                  <tr key={i}>
-                    <td className="px-md py-sm font-mono text-caption">{item.row}</td>
-                    <td className="px-md py-sm font-mono text-caption">{item.domain}</td>
-                    <td className="px-md py-sm">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
-                          item.status === "created"
-                            ? "bg-success-bg text-status-active-text border-success/20"
-                            : item.status === "skipped"
-                              ? "bg-bg-muted text-text-muted border-border-base"
-                              : "bg-danger-bg text-status-failed-text border-danger/20"
-                        }`}
-                      >
-                        {item.status}
-                      </span>
-                    </td>
-                    <td className="px-md py-sm text-caption text-text-secondary">
-                      {item.message ?? ""}
-                    </td>
-                  </tr>
-                ))}
+                {result.items.map((item, i) => {
+                  const st: { tone: ChipTone; label: string } = ROW_STATUS[item.status] ?? {
+                    tone: "neutral",
+                    label: item.status,
+                  };
+                  return (
+                    <tr key={i}>
+                      <td className="px-md py-sm font-mono text-caption">{item.row}</td>
+                      <td className="px-md py-sm font-mono text-caption">{item.domain}</td>
+                      <td className="px-md py-sm">
+                        <Chip tone={st.tone}>{st.label}</Chip>
+                      </td>
+                      <td className="px-md py-sm text-caption text-text-secondary">
+                        {item.message ?? ""}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
+          {updatedCount > 0 && (
+            <p className="text-caption text-text-muted mt-sm">
+              Recovery email saved on {updatedCount} existing pool{updatedCount === 1 ? "" : "s"};
+              nothing else on {updatedCount === 1 ? "it" : "them"} was changed.
+            </p>
+          )}
           {autoSync && result.created > 0 && (
             <p className="text-caption text-text-muted mt-sm">
               License sync for {result.created} created pool{result.created === 1 ? "" : "s"} has been
@@ -234,16 +261,18 @@ function Stat({
 }: {
   label: string;
   value: number;
-  tone?: "success" | "danger" | "muted";
+  tone?: "success" | "info" | "danger" | "muted";
 }) {
   const valueColor =
     tone === "success"
       ? "text-status-active-text"
-      : tone === "danger"
-        ? "text-status-failed-text"
-        : tone === "muted"
-          ? "text-text-muted"
-          : "text-text-primary";
+      : tone === "info"
+        ? "text-status-pending-text"
+        : tone === "danger"
+          ? "text-status-failed-text"
+          : tone === "muted"
+            ? "text-text-muted"
+            : "text-text-primary";
   return (
     <div className="bg-bg-surface border border-border-base rounded-lg p-md">
       <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>

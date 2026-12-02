@@ -19,6 +19,11 @@ import { notificationRouter } from "./modules/notifications/notification.routes.
 import { auditRouter } from "./modules/audit/audit.routes.js";
 import { orderRouter } from "./modules/orders/order.routes.js";
 import { projectsRouter } from "./modules/projects/projects.routes.js";
+import { systemDomainsRouter } from "./modules/systemDomains/systemDomain.routes.js";
+import { settingsRouter } from "./modules/settings/settings.routes.js";
+import { migrationsRouter } from "./modules/migrations/migration.routes.js";
+import { proxiesRouter } from "./modules/proxies/proxy.routes.js";
+import { poolAuditRouter } from "./modules/poolAudit/poolAudit.routes.js";
 import { domainsRouter } from "./modules/domains/domains.routes.js";
 import { staffRouter } from "./modules/staff/staff.routes.js";
 import { employeesRouter } from "./modules/employees/employees.routes.js";
@@ -83,6 +88,11 @@ export function createApp() {
   app.use("/api/subscriptions", subscriptionRouter);
   app.use("/api/notifications", notificationRouter);
   app.use("/api/audit", auditRouter);
+  app.use("/api/system-domains", writeLimiter, systemDomainsRouter);
+  app.use("/api/settings", writeLimiter, settingsRouter);
+  app.use("/api/migrations", migrationsRouter);
+  app.use("/api/proxies", writeLimiter, proxiesRouter);
+  app.use("/api/pool-audit", poolAuditRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "not found" });
@@ -90,8 +100,11 @@ export function createApp() {
 
   const errorHandler: ErrorRequestHandler = (err, req, res, _next) => {
     if (err instanceof ZodError) {
+      const first = err.issues[0];
       res.status(400).json({
         error: "VALIDATION_ERROR",
+        // a readable line for the dashboard, e.g. "recoveryEmail: Invalid email"
+        message: first ? `${first.path.join(".") || "input"}: ${first.message}` : "Invalid input",
         details: err.flatten(),
       });
       return;

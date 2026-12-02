@@ -1,10 +1,11 @@
 import { useState } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { admins } from "../api/endpoints";
 
 export default function NewAdminPool() {
   const navigate = useNavigate();
+  const qc = useQueryClient();
   const [form, setForm] = useState({
     displayName: "",
     primaryEmail: "",
@@ -14,6 +15,7 @@ export default function NewAdminPool() {
     password: "",
     provider: "",
     adminCreatedAt: "",
+    recoveryEmail: "",
     totalLicenses: 20,
   });
   const [verifyResult, setVerifyResult] = useState<
@@ -56,6 +58,7 @@ export default function NewAdminPool() {
         password: form.password || undefined,
         provider: form.provider || undefined,
         adminCreatedAt: form.adminCreatedAt || undefined,
+        recoveryEmail: form.recoveryEmail.trim() || undefined,
         totalLicenses: Number(form.totalLicenses),
       }),
     onSuccess: async (admin) => {
@@ -64,6 +67,9 @@ export default function NewAdminPool() {
       } catch {
         // ignore — admin saved, just sync didn't work
       }
+      // Show the new pool (and its access status from the sync) right away.
+      qc.invalidateQueries({ queryKey: ["admin-pools"] });
+      qc.invalidateQueries({ queryKey: ["pool-audit-summary"] });
       navigate("/admin-pools");
     },
     onError: (err: { response?: { data?: { message?: string } }; message: string }) => {
@@ -247,19 +253,35 @@ export default function NewAdminPool() {
           </div>
         </div>
 
-        <div>
-          <label className="label">Password</label>
-          <input
-            className="input"
-            type="password"
-            autoComplete="new-password"
-            placeholder="Admin account password"
-            value={form.password}
-            onChange={(e) => setForm({ ...form, password: e.target.value })}
-          />
-          <p className="text-caption text-text-muted mt-1">
-            Stored for your reference — only <strong>Admin</strong> and <strong>Super Admin</strong> can reveal it later.
-          </p>
+        <div className="grid grid-cols-2 gap-4">
+          <div>
+            <label className="label">Password</label>
+            <input
+              className="input"
+              type="password"
+              autoComplete="new-password"
+              placeholder="Admin account password"
+              value={form.password}
+              onChange={(e) => setForm({ ...form, password: e.target.value })}
+            />
+            <p className="text-caption text-text-muted mt-1">
+              Stored for your reference — only <strong>Admin</strong> and <strong>Super Admin</strong> can reveal it later.
+            </p>
+          </div>
+          <div>
+            <label className="label">Recovery email</label>
+            <input
+              className="input"
+              type="email"
+              autoComplete="off"
+              placeholder="recovery@example.com"
+              value={form.recoveryEmail}
+              onChange={(e) => setForm({ ...form, recoveryEmail: e.target.value })}
+            />
+            <p className="text-caption text-text-muted mt-1">
+              Google may ask for it when our admin signs in during a primary-domain swap.
+            </p>
+          </div>
         </div>
 
         <div className="flex justify-end gap-sm pt-md border-t border-border-base">

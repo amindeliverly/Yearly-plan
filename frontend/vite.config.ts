@@ -14,7 +14,12 @@ export default defineConfig({
     port: 5173,
     // Vite 6 blocks requests whose Host header is unknown ("Blocked request").
     // Allow the public tunnel host plus local development.
-    allowedHosts: ["dashboard.annualreachoutly.com", "localhost", "127.0.0.1"],
+    allowedHosts: [
+      "dashboard.testdeliverly.xyz",
+      "dashboard.annualreachoutly.com",
+      "localhost",
+      "127.0.0.1",
+    ],
     ...(tunnelHost
       ? { hmr: { host: tunnelHost, protocol: "wss", clientPort: 443 } }
       : {}),

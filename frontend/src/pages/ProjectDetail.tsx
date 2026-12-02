@@ -1,8 +1,11 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
 import { providerColor } from "../lib/providerColor";
+import { usePermission } from "../hooks/usePermission";
 import StatCard from "../components/StatCard";
+import ConfirmModal from "../components/ConfirmModal";
 import type { OrderDomainStatus } from "../api/types";
 
 const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
@@ -20,6 +23,20 @@ export default function ProjectDetail() {
   const project = useQuery({
     queryKey: ["project", name],
     queryFn: () => projects.get(name),
+  });
+
+  const qc = useQueryClient();
+  const perm = usePermission();
+  const [confirmCancel, setConfirmCancel] = useState(false);
+  const [cancelError, setCancelError] = useState<string | null>(null);
+  const cancelMut = useMutation({
+    mutationFn: () => projects.cancel(name),
+    onSuccess: () => {
+      setConfirmCancel(false);
+      qc.invalidateQueries({ queryKey: ["project", name] });
+    },
+    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
+      setCancelError(err.response?.data?.message ?? err.message),
   });
 
   if (project.isLoading) return <div className="text-text-muted">Loading...</div>;
@@ -41,15 +58,66 @@ export default function ProjectDetail() {
         Back to projects
       </Link>
 
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight flex items-center gap-2">
-          <span className="material-symbols-outlined">folder_open</span>
-          {p.projectName}
-        </h1>
-        <p className="text-body text-text-secondary mt-1">
-          {p.adminCount} admin pool{p.adminCount === 1 ? "" : "s"} in this project.
-        </p>
+      <div className="flex items-start justify-between gap-md">
+        <div>
+          <div className="flex items-center gap-2 flex-wrap">
+            <h1 className="text-display font-display text-text-primary tracking-tight flex items-center gap-2">
+              <span className="material-symbols-outlined">folder_open</span>
+              {p.projectName}
+            </h1>
+            {p.code && (
+              <span
+                title="Project order ID"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-label font-mono font-semibold bg-brand-primary/10 text-brand-primary border border-brand-primary/20"
+              >
+                <span className="material-symbols-outlined text-[14px]">tag</span>
+                {p.code}
+              </span>
+            )}
+          </div>
+          <p className="text-body text-text-secondary mt-1">
+            {p.adminCount} admin pool{p.adminCount === 1 ? "" : "s"} in this project.
+            {p.notes ? ` ${p.notes}` : ""}
+          </p>
+        </div>
+        {perm.isAdmin && p.totals.activeDomains > 0 && (
+          <button
+            className="btn-danger shrink-0"
+            onClick={() => {
+              setCancelError(null);
+              setConfirmCancel(true);
+            }}
+          >
+            <span className="material-symbols-outlined text-[18px]">cancel</span>
+            Cancel project
+          </button>
+        )}
       </div>
+
+      <ConfirmModal
+        open={confirmCancel}
+        title={`Cancel project ${p.code ?? p.projectName}?`}
+        message={
+          <>
+            <p>
+              This will <strong>delete every active client user and domain</strong> across all{" "}
+              {p.adminCount} pool{p.adminCount === 1 ? "" : "s"} in this project (super-admins are
+              demoted first), free their licenses, and return the pools to the available pool. This
+              cannot be undone.
+            </p>
+            <p className="mt-2">
+              {p.totals.activeDomains} active domain{p.totals.activeDomains === 1 ? "" : "s"} ·{" "}
+              {p.totals.activeUsers} active user{p.totals.activeUsers === 1 ? "" : "s"}
+            </p>
+          </>
+        }
+        confirmLabel="Cancel entire project"
+        requireText={p.projectName}
+        busy={cancelMut.isPending}
+        errorMessage={cancelError}
+        onConfirm={() => cancelMut.mutate()}
+        onClose={() => setConfirmCancel(false)}
+      />
 
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-sm">
         <StatCard label="Admin Pools" value={p.adminCount} tone="brand" icon="dns" />

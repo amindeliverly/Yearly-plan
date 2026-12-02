@@ -74,10 +74,19 @@ export default function OrderDetail() {
   const [cancelKind, setCancelKind] = useState<
     | { kind: "order" }
     | { kind: "domain"; id: string; domain: string; userCount: number }
+    | { kind: "domains-bulk"; ids: string[]; count: number }
     | { kind: "user"; id: string; email: string }
     | null
   >(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  const [selectedDomainIds, setSelectedDomainIds] = useState<Set<string>>(new Set());
+  const toggleDomain = (domainId: string) =>
+    setSelectedDomainIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(domainId)) next.delete(domainId);
+      else next.add(domainId);
+      return next;
+    });
 
   const cancelOrder = useMutation({
     mutationFn: () => orders.cancelOrder(id!),
@@ -92,6 +101,20 @@ export default function OrderDetail() {
     mutationFn: (domainId: string) => orders.cancelDomain(domainId),
     onSuccess: () => {
       setCancelKind(null);
+      qc.invalidateQueries({ queryKey: ["order", id] });
+    },
+    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
+      setCancelError(err.response?.data?.message ?? err.message),
+  });
+  const cancelSelectedDomains = useMutation({
+    mutationFn: async (ids: string[]) => {
+      const results = await Promise.allSettled(ids.map((did) => orders.cancelDomain(did)));
+      const failed = results.filter((r) => r.status === "rejected").length;
+      if (failed > 0) throw new Error(`${failed} of ${ids.length} domain(s) failed to cancel.`);
+    },
+    onSuccess: () => {
+      setCancelKind(null);
+      setSelectedDomainIds(new Set());
       qc.invalidateQueries({ queryKey: ["order", id] });
     },
     onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
@@ -200,10 +223,45 @@ export default function OrderDetail() {
           Download users CSV
         </button>
       </div>
+      {perm.isAdmin && selectedDomainIds.size > 0 && (
+        <div className="sticky top-2 z-10 flex items-center justify-between gap-md bg-brand-primary/10 border border-brand-primary/30 rounded-lg px-md py-sm shadow-sm">
+          <span className="text-body text-text-primary font-medium">
+            {selectedDomainIds.size} domain{selectedDomainIds.size === 1 ? "" : "s"} selected
+          </span>
+          <div className="flex items-center gap-sm">
+            <button className="btn-secondary text-caption" onClick={() => setSelectedDomainIds(new Set())}>
+              Clear
+            </button>
+            <button
+              className="btn-danger text-caption"
+              onClick={() => {
+                setCancelError(null);
+                setCancelKind({
+                  kind: "domains-bulk",
+                  ids: [...selectedDomainIds],
+                  count: selectedDomainIds.size,
+                });
+              }}
+            >
+              <span className="material-symbols-outlined text-[16px]">cancel</span>
+              Cancel selected domains
+            </button>
+          </div>
+        </div>
+      )}
       <div className="flex flex-col gap-md">
         {o.domains.map((d) => (
           <div key={d.id} className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
             <div className="flex items-center gap-sm flex-wrap">
+              {perm.isAdmin && d.status !== "cancelled" && (
+                <input
+                  type="checkbox"
+                  className="w-4 h-4 accent-brand-primary cursor-pointer"
+                  checked={selectedDomainIds.has(d.id)}
+                  onChange={() => toggleDomain(d.id)}
+                  title="Select for bulk cancel"
+                />
+              )}
               <h3 className="font-mono font-semibold text-text-primary">{d.domain}</h3>
               <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${DOMAIN_BADGE[d.status]}`}>
                 {d.status}
@@ -301,7 +359,18 @@ export default function OrderDetail() {
                 <tbody className="text-body text-text-primary divide-y divide-border-base">
                   {d.users.map((u) => (
                     <tr key={u.id} className="hover:bg-bg-app transition-colors">
-                      <td className="px-sm py-sm font-mono text-caption">{u.email}</td>
+                      <td className="px-sm py-sm font-mono text-caption">
+                        {u.email}
+                        {u.isWorkspaceAdmin && (
+                          <span
+                            title="Google super-admin — this user manages the domain in admin.google.com"
+                            className="ml-2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold border bg-brand-primary/10 text-brand-primary border-brand-primary/20 align-middle"
+                          >
+                            <span className="material-symbols-outlined text-[12px]">shield_person</span>
+                            Admin
+                          </span>
+                        )}
+                      </td>
                       <td className="px-sm py-sm text-caption">{u.fullName}</td>
                       <td className="px-sm py-sm">
                         <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${USER_BADGE[u.status]}`}>
@@ -381,6 +450,34 @@ export default function OrderDetail() {
         errorMessage={cancelError}
         onConfirm={() => {
           if (cancelKind?.kind === "domain") cancelDomain.mutate(cancelKind.id);
+        }}
+        onClose={() => setCancelKind(null)}
+      />
+
+      <ConfirmModal
+        open={cancelKind?.kind === "domains-bulk"}
+        title={
+          cancelKind?.kind === "domains-bulk"
+            ? `Cancel ${cancelKind.count} domain${cancelKind.count === 1 ? "" : "s"}?`
+            : ""
+        }
+        message={
+          cancelKind?.kind === "domains-bulk" && (
+            <p>
+              All active users on the{" "}
+              <strong>
+                {cancelKind.count} selected domain{cancelKind.count === 1 ? "" : "s"}
+              </strong>{" "}
+              will be deleted from Google, their licenses freed, and each domain removed from its
+              admin pool. Cannot be undone.
+            </p>
+          )
+        }
+        confirmLabel="Cancel selected domains"
+        busy={cancelSelectedDomains.isPending}
+        errorMessage={cancelError}
+        onConfirm={() => {
+          if (cancelKind?.kind === "domains-bulk") cancelSelectedDomains.mutate(cancelKind.ids);
         }}
         onClose={() => setCancelKind(null)}
       />

@@ -18,12 +18,47 @@ import { syncAdminLicense } from "../licenses/license.service.js";
 import { licenseSyncQueue } from "../../lib/queues.js";
 import { logger } from "../../lib/logger.js";
 import { prisma } from "../../lib/database.js";
+import { listPoolEvents } from "./poolEvent.service.js";
+import { rotatePoolToPlaceholder } from "./adminRotation.service.js";
+import { listPoolCandidates } from "./poolEligibility.js";
 
 // "" -> undefined so blank optional form fields don't fail url/date validation.
 const blankToUndef = (v: unknown) =>
   typeof v === "string" && v.trim() === "" ? undefined : v;
 const optionalUrl = z.preprocess(blankToUndef, z.string().url().optional());
 const optionalDate = z.preprocess(blankToUndef, z.coerce.date().optional());
+
+const candidatesSchema = z.object({
+  clientId: z.preprocess(blankToUndef, z.string().uuid().optional()),
+});
+
+/** Pools for the New Order picker: each marked eligible or not for this client, with the reason. */
+export async function listPoolCandidatesController(req: Request, res: Response): Promise<void> {
+  const { clientId } = candidatesSchema.parse(req.query);
+  res.json({ items: await listPoolCandidates({ clientId: clientId ?? null }) });
+}
+
+export async function listPoolEventsController(req: Request, res: Response): Promise<void> {
+  res.json(await listPoolEvents(req.params.id!));
+}
+
+export async function rotatePoolController(req: Request, res: Response): Promise<void> {
+  const result = await rotatePoolToPlaceholder(req.params.id!, {
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+  });
+  await writeAudit({
+    eventType: "admin_pool.rotated_to_placeholder",
+    actorType: "staff",
+    actorId: req.user?.sub,
+    actorEmail: req.user?.email,
+    targetType: "admin_account",
+    targetId: req.params.id!,
+    adminAccountId: req.params.id!,
+    payload: { result },
+  });
+  res.json(result);
+}
 
 const createSchema = z.object({
   displayName: z.string().min(1),
@@ -41,6 +76,7 @@ const createSchema = z.object({
   skuId: z.string().optional(),
   productId: z.string().optional(),
   notes: z.string().optional(),
+  recoveryEmail: z.preprocess(blankToUndef, z.string().email().optional()),
 });
 
 const updateSchema = z.object({
@@ -57,12 +93,19 @@ const updateSchema = z.object({
   password: z.string().optional(),
   provider: z.string().optional(),
   adminCreatedAt: optionalDate,
+  // Browser-automation (Change primary domain) credentials
+  consoleEmail: z.string().optional(),
+  consolePassword: z.string().optional(),
+  recoveryEmail: z.string().optional(),
 });
 
 const listSchema = z.object({
   status: z.enum(["active", "suspended", "decommissioned"]).optional(),
   search: z.string().optional(),
-  limit: z.coerce.number().int().min(1).max(1000).optional(),
+  access: z
+    .enum(["ok", "problem", "unchecked", "empty", "admin_missing", "dwd_missing", "not_admin", "suspended", "error"])
+    .optional(),
+  limit: z.coerce.number().int().min(1).max(2000).optional(),
   offset: z.coerce.number().int().min(0).optional(),
   orderBy: z.enum(["free_licenses_asc", "free_licenses_desc", "name"]).optional(),
 });
@@ -89,7 +132,7 @@ export async function createAdminController(req: Request, res: Response): Promis
 export async function updateAdminController(req: Request, res: Response): Promise<void> {
   const data = updateSchema.parse(req.body);
   const admin = await updateAdmin(req.params.id!, data);
-  const { password, ...auditData } = data;
+  const { password, consolePassword, ...auditData } = data;
   await writeAudit({
     eventType: "admin_account.updated",
     actorType: "staff",
@@ -99,15 +142,19 @@ export async function updateAdminController(req: Request, res: Response): Promis
     targetId: admin.id,
     targetLabel: admin.domain,
     adminAccountId: admin.id,
-    payload: { ...auditData, passwordChanged: Boolean(password) },
+    payload: { ...auditData, passwordChanged: Boolean(password), consolePasswordChanged: Boolean(consolePassword) },
     ip: req.ip,
   });
-  res.json(admin);
+  const { password: _pw, consolePassword: _cpw, ...safe } = admin;
+  res.json(safe);
 }
 
 export async function getAdminController(req: Request, res: Response): Promise<void> {
   const admin = await getAdmin(req.params.id!);
-  res.json(admin);
+  // Never leak the stored secrets in the detail payload; expose only whether
+  // they are set so the edit form can show a "set ✓" hint.
+  const { password, consolePassword, ...rest } = admin;
+  res.json({ ...rest, passwordSet: Boolean(password), consolePasswordSet: Boolean(consolePassword) });
 }
 
 export async function listAdminsController(req: Request, res: Response): Promise<void> {
@@ -286,7 +333,10 @@ interface BulkRow {
   totalLicenses?: string;
   adminCreatedAt?: string;
   provider?: string;
+  recoveryEmail?: string;
 }
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const bulkImportSchema = z.object({
   csv: z.string().min(10),
@@ -297,7 +347,10 @@ const bulkImportSchema = z.object({
 /**
  * Bulk-create admin pools from CSV text.
  * Required columns: displayName, primaryEmail, impersonationEmail
- * Optional columns: projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider
+ * Optional columns: projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider,
+ *   recoveryEmail
+ * A row whose pool already exists is skipped, except that a non-empty recoveryEmail is
+ * saved onto the existing pool ("updated"), so a sheet can fill in recovery emails later.
  * Derived/auto: domain (from primaryEmail), skuId/productId (env defaults), customerId (Google sync).
  */
 export async function bulkImportController(req: Request, res: Response): Promise<void> {
@@ -319,10 +372,17 @@ export async function bulkImportController(req: Request, res: Response): Promise
   const results: {
     total: number;
     created: number;
+    updated: number;
     skipped: number;
     failed: number;
-    items: Array<{ row: number; domain: string; status: "created" | "skipped" | "failed"; message?: string; adminId?: string }>;
-  } = { total: rows.length, created: 0, skipped: 0, failed: 0, items: [] };
+    items: Array<{
+      row: number;
+      domain: string;
+      status: "created" | "updated" | "skipped" | "failed";
+      message?: string;
+      adminId?: string;
+    }>;
+  } = { total: rows.length, created: 0, updated: 0, skipped: 0, failed: 0, items: [] };
 
   // Process rows with a bounded concurrency pool. Each row is a distinct
   // impersonation email (independent rate-limit bucket), so this is safe and
@@ -344,16 +404,32 @@ export async function bulkImportController(req: Request, res: Response): Promise
         if (!dom) {
           throw new Error("could not derive domain from primaryEmail (missing '@'?)");
         }
+        const recoveryEmail = row.recoveryEmail?.trim().toLowerCase() || undefined;
+        if (recoveryEmail && !EMAIL_RE.test(recoveryEmail)) {
+          throw new Error(`recoveryEmail "${row.recoveryEmail}" is not a valid email`);
+        }
 
         const existing = await prisma.adminAccount.findFirst({
           where: {
             OR: [{ primaryEmail: row.primaryEmail.toLowerCase() }, { domain: dom }],
           },
-          select: { id: true },
+          select: { id: true, recoveryEmail: true },
         });
         if (existing) {
-          results.skipped++;
-          results.items.push({ row: lineNum, domain: dom, status: "skipped", message: "already exists" });
+          if (recoveryEmail && recoveryEmail !== existing.recoveryEmail) {
+            await prisma.adminAccount.update({ where: { id: existing.id }, data: { recoveryEmail } });
+            results.updated++;
+            results.items.push({
+              row: lineNum,
+              domain: dom,
+              status: "updated",
+              message: "already exists; recovery email saved",
+              adminId: existing.id,
+            });
+          } else {
+            results.skipped++;
+            results.items.push({ row: lineNum, domain: dom, status: "skipped", message: "already exists" });
+          }
           continue;
         }
 
@@ -379,6 +455,7 @@ export async function bulkImportController(req: Request, res: Response): Promise
           provider: row.provider || undefined,
           adminCreatedAt: row.adminCreatedAt || undefined,
           totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
+          recoveryEmail,
         });
 
         createdIds.push(admin.id);

@@ -1,20 +1,27 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import Papa from "papaparse";
-import { admins, clients, employees, orders } from "../api/endpoints";
-import type { ManualPaymentGateway, PaymentMethod } from "../api/types";
+import { admins, billing, clients, employees, orders } from "../api/endpoints";
+import type { AccessStatus, ManualPaymentGateway, PaymentMethod, PoolCandidate } from "../api/types";
+import Chip from "../components/Chip";
 
 interface UserDraft {
   emailPrefix: string;
   fullName: string;
   password?: string;
 }
+interface DetectMatch {
+  adminId: string;
+  displayName: string;
+  verified: boolean;
+}
 interface DomainDraft {
   domain: string;
   adminAccountId: string;
   detectInfo?: {
-    matches: Array<{ adminId: string; displayName: string; verified: boolean }>;
+    matches: DetectMatch[];
     errors: number;
     scanned: number;
   };
@@ -28,6 +35,269 @@ interface CsvRow {
   emailPrefix: string;
   fullName: string;
   password?: string;
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Admin pool choice. One pool holds one client: a pool can take this order only
+// if it already holds this client's domains, or if it is empty and the system can
+// act in it. The server enforces this (and auto-picks when no pool is chosen);
+// the helpers below mirror its rules so staff see problems before submitting.
+// ─────────────────────────────────────────────────────────────────────────────
+
+const ACCESS_LABEL: Record<AccessStatus, string> = {
+  ok: "Working",
+  admin_missing: "Admin missing",
+  dwd_missing: "No API access",
+  not_admin: "Not an admin",
+  suspended: "Suspended",
+  error: "Check failed",
+};
+
+/** Short group name for a pool that can't take this client (same order of checks as the server). */
+function unavailableGroup(c: PoolCandidate): string {
+  const reason = (c.reason ?? "").toLowerCase();
+  if (reason.includes("recycle")) return "Recycle running";
+  if (c.accessStatus !== "ok") return c.accessStatus ? ACCESS_LABEL[c.accessStatus] : "Not checked";
+  if (reason.includes("another client")) return "Used by another client";
+  if (reason.startsWith("not empty")) return "Not empty";
+  if (reason.includes("unknown")) return "User count unknown";
+  return "Other";
+}
+
+/** A reason without its "category:" prefix, e.g. "5 user(s) in Google that no order records". */
+function reasonDetail(reason: string | null): string {
+  if (!reason) return "not available";
+  const i = reason.indexOf(": ");
+  return i >= 0 ? reason.slice(i + 2) : reason;
+}
+
+function poolLabel(c: PoolCandidate): string {
+  return `${c.displayName} — ${c.domain} (${c.freeLicenses} free)`;
+}
+
+function plural(n: number, word: string): string {
+  return `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+}
+
+/** Detect asks Google about every active pool, so it can outlast the request timeout. */
+function detectErrorText(err: unknown): string {
+  const e = err as {
+    code?: string;
+    message?: string;
+    response?: { data?: { message?: string; error?: string } };
+  };
+  if (e.code === "ECONNABORTED" || e.code === "ETIMEDOUT") {
+    return "Detect took too long: it checks every pool in Google. Pick the pool by hand, or try again later.";
+  }
+  return `Detect failed: ${e.response?.data?.message ?? e.response?.data?.error ?? e.message ?? "unknown error"}`;
+}
+
+/** Where one domain of the order goes, as the server would decide it. */
+type PoolPlanEntry =
+  | { kind: "ok"; poolId: string; auto: boolean }
+  /** auto-pick finds no pool with enough free seats */
+  | { kind: "no_pool" }
+  /** the chosen pool lacks free seats */
+  | { kind: "short"; poolId: string; free: number }
+  /** the chosen pool can't take this client */
+  | { kind: "ineligible"; poolId: string }
+  /** the chosen pool is not active */
+  | { kind: "inactive"; poolId: string };
+
+/**
+ * Mirror of the server's pool assignment (createOrder): chosen pools first, then
+ * auto-pick for the rest, biggest seat need first, preferring pools this client
+ * already uses (or claimed earlier in this order), then the most free seats.
+ */
+function planPools(
+  domains: Array<{ adminAccountId?: string; seats: number }>,
+  candidates: PoolCandidate[],
+): PoolPlanEntry[] {
+  const byId = new Map(candidates.map((c) => [c.id, c]));
+  const remaining = new Map(candidates.map((c) => [c.id, c.freeLicenses]));
+  const claimed = new Set<string>();
+  const usable = (c: PoolCandidate) => claimed.has(c.id) || c.eligible;
+  const out: PoolPlanEntry[] = domains.map(() => ({ kind: "no_pool" }));
+
+  domains.forEach((d, i) => {
+    if (!d.adminAccountId) return;
+    const c = byId.get(d.adminAccountId);
+    if (!c) {
+      out[i] = { kind: "inactive", poolId: d.adminAccountId };
+      return;
+    }
+    if (!usable(c)) {
+      out[i] = { kind: "ineligible", poolId: c.id };
+      return;
+    }
+    const free = remaining.get(c.id) ?? 0;
+    if (free < d.seats) {
+      out[i] = { kind: "short", poolId: c.id, free };
+      return;
+    }
+    remaining.set(c.id, free - d.seats);
+    claimed.add(c.id);
+    out[i] = { kind: "ok", poolId: c.id, auto: false };
+  });
+
+  const autoDomains = domains
+    .map((d, i) => ({ i, seats: d.seats, auto: !d.adminAccountId }))
+    .filter((d) => d.auto)
+    .sort((a, b) => b.seats - a.seats);
+  for (const { i, seats } of autoDomains) {
+    const pick = candidates
+      .filter((c) => usable(c) && (remaining.get(c.id) ?? 0) >= seats)
+      .sort(
+        (a, b) =>
+          Number(claimed.has(b.id) || b.sameClient) - Number(claimed.has(a.id) || a.sameClient) ||
+          (remaining.get(b.id) ?? 0) - (remaining.get(a.id) ?? 0),
+      )[0];
+    if (!pick) continue; // stays "no_pool"
+    remaining.set(pick.id, (remaining.get(pick.id) ?? 0) - seats);
+    claimed.add(pick.id);
+    out[i] = { kind: "ok", poolId: pick.id, auto: true };
+  }
+  return out;
+}
+
+interface PoolSelectProps {
+  index: number;
+  value: string;
+  onPick: (index: number, adminAccountId: string) => void;
+  className: string;
+  eligible: PoolCandidate[];
+  candidateById: Map<string, PoolCandidate>;
+  /** <optgroup>s of pools that can't take this client, built once and shared by every select */
+  unavailableOptions: ReactNode;
+  showUnavailable: boolean;
+  loading: boolean;
+  detectMatches?: DetectMatch[];
+}
+
+/** Pool picker for one domain: auto-pick, the pools that can take this client, and on request the rest (disabled). */
+const PoolSelect = memo(function PoolSelect({
+  index,
+  value,
+  onPick,
+  className,
+  eligible,
+  candidateById,
+  unavailableOptions,
+  showUnavailable,
+  loading,
+  detectMatches,
+}: PoolSelectProps) {
+  const found = new Set(detectMatches?.map((m) => m.adminId));
+  const selected = value ? candidateById.get(value) : undefined;
+  // Keep the current pick visible when it isn't listed: an unavailable pool while
+  // those are hidden (e.g. set by Detect), or a pool that is no longer active.
+  const pickHidden = !!value && !selected?.eligible && !(selected && showUnavailable);
+  let hiddenLabel = "";
+  if (pickHidden) {
+    const detected = detectMatches?.find((m) => m.adminId === value)?.displayName ?? "Chosen pool";
+    hiddenLabel = selected
+      ? `${poolLabel(selected)} · ${reasonDetail(selected.reason)}`
+      : loading
+        ? detected
+        : `${detected} (not active)`;
+  }
+  return (
+    <select
+      className={className}
+      aria-label="Admin pool"
+      value={value}
+      onChange={(e) => onPick(index, e.target.value)}
+    >
+      <option value="">Auto-pick a pool</option>
+      {loading && <option disabled>Loading pools…</option>}
+      {eligible.length > 0 && (
+        <optgroup label={`Can take this client (${eligible.length.toLocaleString()})`}>
+          {eligible.map((c) => (
+            <option key={c.id} value={c.id}>
+              {`${poolLabel(c)}${c.sameClient ? " · this client's pool" : ""}${found.has(c.id) ? " ✓ has this domain" : ""}`}
+            </option>
+          ))}
+        </optgroup>
+      )}
+      {pickHidden && (
+        <option value={value} disabled>
+          {hiddenLabel}
+        </option>
+      )}
+      {showUnavailable && unavailableOptions}
+    </select>
+  );
+});
+
+/** What happens to one domain's pool: a warning, or the pool auto-pick will likely use. */
+function PoolNotice({
+  entry,
+  seats,
+  candidateById,
+  detectMatches,
+  existingClient,
+}: {
+  entry: PoolPlanEntry | undefined;
+  seats: number;
+  candidateById: Map<string, PoolCandidate>;
+  detectMatches?: DetectMatch[];
+  existingClient: boolean;
+}) {
+  if (!entry) return null;
+  const pool = entry.kind === "no_pool" ? undefined : candidateById.get(entry.poolId);
+
+  if (entry.kind === "ok") {
+    if (!entry.auto || !pool) return null;
+    return (
+      <p className="text-caption text-text-muted">
+        Auto-pick will likely use {pool.displayName} — {pool.domain} ({pool.freeLicenses} free)
+        {pool.sameClient ? ", this client's pool" : ""}.
+      </p>
+    );
+  }
+
+  const name = pool?.displayName ?? "This pool";
+  let title: string;
+  let body: ReactNode;
+  if (entry.kind === "no_pool") {
+    title = `No pool can take ${plural(seats, "user")} for this domain.`;
+    body = (
+      <>
+        One pool holds one client, so{" "}
+        {existingClient ? "this client needs room in one of its own pools or" : "a new client needs"} an empty
+        pool. Run an audit on{" "}
+        {/* New tab, so the order being typed here isn't lost. */}
+        <Link to="/admin-pools" target="_blank" rel="noreferrer" className="font-medium underline">
+          Admin Pools
+        </Link>
+        , add pools, or recycle a cancelled client's pool.
+      </>
+    );
+  } else if (entry.kind === "short") {
+    title = `${name} has ${plural(entry.free, "free seat")} left, but this domain needs ${seats}.`;
+    body = "Pick another pool or use auto-pick.";
+  } else if (entry.kind === "ineligible") {
+    const poolId = entry.poolId;
+    const reason = pool?.reason ?? "not available";
+    title = `${name} can't take this client.`;
+    body = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. ${
+      detectMatches?.some((m) => m.adminId === poolId)
+        ? "This domain already lives in that workspace, so the order will be refused. If it belongs to that pool's client, import the client from the Admin Pools audit, then order as an existing client."
+        : "The order will be refused. Pick another pool or use auto-pick."
+    }`;
+  } else {
+    title = "The chosen pool is no longer active.";
+    body = "Pick another pool or use auto-pick.";
+  }
+  return (
+    <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-caption p-sm rounded-lg flex gap-2">
+      <span className="material-symbols-outlined text-[16px] shrink-0">warning</span>
+      <div className="min-w-0">
+        <div className="font-medium">{title}</div>
+        <div>{body}</div>
+      </div>
+    </div>
+  );
 }
 
 export default function NewOrder() {
@@ -58,14 +328,15 @@ export default function NewOrder() {
     dealClosedById: "",
   });
 
-  // Step 2c — Payment method
+  // Step 2c — Payment method. Manual is the default: unpaid Stripe orders are
+  // suspended and deleted automatically.
   const [payment, setPayment] = useState<{
     method: PaymentMethod;
     manualGateway: ManualPaymentGateway | "";
     manualInfo: string;
     manuallyPaid: boolean;
   }>({
-    method: "stripe",
+    method: "manual",
     manualGateway: "",
     manualInfo: "",
     manuallyPaid: false,
@@ -81,6 +352,7 @@ export default function NewOrder() {
   ]);
   const [passwordMode, setPasswordMode] = useState<PasswordMode>("auto");
   const [commonPassword, setCommonPassword] = useState("");
+  const [showUnavailable, setShowUnavailable] = useState(false);
 
   // CSV mode state
   const [csvRows, setCsvRows] = useState<CsvRow[]>([]);
@@ -109,10 +381,53 @@ export default function NewOrder() {
     });
   }, [userMode, meta.numberOfDomains, meta.accountsPerDomain]);
 
-  const adminList = useQuery({
-    queryKey: ["admins-for-order"],
-    queryFn: () => admins.list({ status: "active", orderBy: "free_licenses_desc", limit: 1000 }),
+  // Every active pool, marked eligible or not for this client (one pool holds one
+  // client). Refetched when the selected client changes; no id = a new client.
+  const poolClientId = clientMode === "existing" && clientId ? clientId : undefined;
+  const candidateList = useQuery({
+    queryKey: ["pool-candidates", poolClientId ?? "new-client"],
+    queryFn: () => admins.candidates(poolClientId),
   });
+
+  const pools = useMemo(() => {
+    const all = candidateList.data ?? [];
+    const byId = new Map(all.map((c) => [c.id, c]));
+    const eligible = all.filter((c) => c.eligible);
+    const groups = new Map<string, PoolCandidate[]>();
+    for (const c of all) {
+      if (c.eligible) continue;
+      const label = unavailableGroup(c);
+      const list = groups.get(label);
+      if (list) list.push(c);
+      else groups.set(label, [c]);
+    }
+    const unavailable = [...groups.entries()]
+      .map(([label, items]) => ({ label, items }))
+      .sort((a, b) => b.items.length - a.items.length);
+    return {
+      byId,
+      eligible,
+      unavailable,
+      unavailableCount: all.length - eligible.length,
+      ownCount: eligible.filter((c) => c.sameClient).length,
+      maxFree: eligible.reduce((m, c) => Math.max(m, c.freeLicenses), 0),
+    };
+  }, [candidateList.data]);
+
+  // Built once per candidate list and shared by every pool select (can be ~1,500 options).
+  const unavailableOptions = useMemo(
+    () =>
+      pools.unavailable.map((g) => (
+        <optgroup key={g.label} label={`${g.label} (${g.items.length.toLocaleString()})`}>
+          {g.items.map((c) => (
+            <option key={c.id} value={c.id} disabled>
+              {`${poolLabel(c)} · ${reasonDetail(c.reason)}`}
+            </option>
+          ))}
+        </optgroup>
+      )),
+    [pools],
+  );
 
   const clientList = useQuery({
     queryKey: ["clients", "for-order", clientSearch],
@@ -124,6 +439,16 @@ export default function NewOrder() {
     queryKey: ["employees", "for-order"],
     queryFn: () => employees.list({ active: true }),
   });
+
+  // Whether Stripe is set up (server-wide). null = unknown (the lookup failed).
+  const stripeSetup = useQuery({
+    queryKey: ["billing", "stripe-configured"],
+    queryFn: async () => (await billing.config()).stripeConfigured,
+    enabled: payment.method === "stripe",
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const stripeConfigured = stripeSetup.data ?? null;
 
   // Auto-fill plan + cost from existing client's latest order
   useEffect(() => {
@@ -151,19 +476,27 @@ export default function NewOrder() {
   const detect = useMutation({
     mutationFn: ({ domain }: { domain: string; di: number }) => admins.detectDomain(domain),
     onSuccess: (data, vars) => {
+      // Prefer a found pool that can take this client. Otherwise keep the first one,
+      // so the conflict shows: the domain already lives in that workspace.
+      const pick = data.matches.find((m) => pools.byId.get(m.adminId)?.eligible) ?? data.matches[0];
       setDomainsDraft((prev) =>
         prev.map((d, idx) =>
           idx === vars.di
             ? {
                 ...d,
                 detectInfo: { matches: data.matches, errors: data.errors.length, scanned: data.scannedPools },
-                adminAccountId: data.matches[0]?.adminId ?? d.adminAccountId,
+                adminAccountId: pick?.adminId ?? d.adminAccountId,
               }
             : d,
         ),
       );
     },
   });
+
+  // Stable so the memoized pool selects don't re-render on unrelated edits.
+  const setPool = useCallback((di: number, adminAccountId: string) => {
+    setDomainsDraft((prev) => prev.map((x, idx) => (idx === di ? { ...x, adminAccountId } : x)));
+  }, []);
 
   // ────────────────────────────────────────────────────────────────────
   // Build the final domains[] payload from the chosen mode
@@ -217,6 +550,28 @@ export default function NewOrder() {
   }, [builtDomains]);
 
   const totalPrice = totalSeats * (meta.costPerSeat || 0);
+
+  // Where each domain's users will go (same order as builtDomains); null until pools load.
+  const poolPlan = useMemo(
+    () =>
+      candidateList.data
+        ? planPools(
+            builtDomains.map((d) => ({ adminAccountId: d.adminAccountId, seats: d.users.length })),
+            candidateList.data,
+          )
+        : null,
+    [candidateList.data, builtDomains],
+  );
+  const poolProblems = poolPlan?.filter((p) => p.kind !== "ok").length ?? 0;
+  const existingClient = clientMode === "existing" && !!clientId;
+
+  /** Plan entry and seat need for one pool-picker row: by position in template mode, by name in CSV mode. */
+  const poolRow = (di: number, domain: string): { entry?: PoolPlanEntry; seats: number } => {
+    const idx =
+      userMode === "template" ? di : builtDomains.findIndex((b) => b.domain === domain.toLowerCase());
+    if (idx < 0) return { seats: 0 };
+    return { entry: poolPlan?.[idx], seats: builtDomains[idx]?.users.length ?? 0 };
+  };
 
   // ────────────────────────────────────────────────────────────────────
   const submit = useMutation({
@@ -534,18 +889,6 @@ export default function NewOrder() {
           <div className="flex gap-sm mb-md">
             <button
               type="button"
-              onClick={() => setPayment({ ...payment, method: "stripe" })}
-              className={
-                payment.method === "stripe"
-                  ? "btn-primary"
-                  : "btn-secondary"
-              }
-            >
-              <span className="material-symbols-outlined text-[18px]">credit_card</span>
-              Stripe (default)
-            </button>
-            <button
-              type="button"
               onClick={() => setPayment({ ...payment, method: "manual" })}
               className={
                 payment.method === "manual"
@@ -554,16 +897,58 @@ export default function NewOrder() {
               }
             >
               <span className="material-symbols-outlined text-[18px]">account_balance</span>
-              Manual
+              Manual (default)
+            </button>
+            <button
+              type="button"
+              onClick={() => setPayment({ ...payment, method: "stripe" })}
+              className={
+                payment.method === "stripe"
+                  ? "btn-primary"
+                  : "btn-secondary"
+              }
+            >
+              <span className="material-symbols-outlined text-[18px]">credit_card</span>
+              Stripe
             </button>
           </div>
 
-          {payment.method === "stripe" && (
-            <p className="text-caption text-text-secondary">
-              A Stripe payment link will be auto-generated after the order is created. The link
-              and "Copy link" button appear on the order detail page.
-            </p>
-          )}
+          {payment.method === "stripe" &&
+            (stripeConfigured === false ? (
+              <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg flex gap-sm">
+                <span className="material-symbols-outlined text-[18px] shrink-0">warning</span>
+                <div className="flex flex-col items-start gap-sm">
+                  <span>
+                    Stripe isn't set up, so this order gets no payment link and no automatic suspend or
+                    delete. Use Manual.
+                  </span>
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    onClick={() => setPayment({ ...payment, method: "manual" })}
+                  >
+                    <span className="material-symbols-outlined text-[18px]">account_balance</span>
+                    Switch to Manual
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-sm">
+                <div className="bg-info-bg border border-info/20 text-status-pending-text text-body p-md rounded-lg flex gap-sm">
+                  <span className="material-symbols-outlined text-[18px] shrink-0">schedule</span>
+                  <span>
+                    Stripe orders are suspended after 7 days and deleted after 9 days unless paid
+                    through the Stripe link.
+                  </span>
+                </div>
+                {stripeConfigured && (
+                  <p className="text-caption text-text-secondary">
+                    A Stripe payment link will be auto-generated after the order is created. The link
+                    and "Copy link" button appear on the order detail page.
+                  </p>
+                )}
+              </div>
+            ))}
 
           {payment.method === "manual" && (
             <div className="flex flex-col gap-sm">
@@ -629,6 +1014,69 @@ export default function NewOrder() {
             </button>
           </div>
 
+          {/* Pool availability: one pool holds one client */}
+          <div className="bg-bg-app rounded-lg p-md mb-md text-body flex flex-col gap-xs">
+            <div className="flex flex-wrap items-center justify-between gap-sm">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="material-symbols-outlined text-[18px] text-brand-primary">dns</span>
+                {candidateList.isLoading ? (
+                  <span className="text-text-secondary">Checking which pools can take this client…</span>
+                ) : candidateList.isError ? (
+                  <span className="text-status-failed-text">
+                    Couldn't load pools. Auto-pick still works when you submit.
+                  </span>
+                ) : (
+                  <span className="text-text-primary">
+                    <span className="font-semibold">{pools.eligible.length.toLocaleString()}</span>{" "}
+                    pool{pools.eligible.length === 1 ? "" : "s"} can take this client
+                    {pools.ownCount > 0 && ` (${pools.ownCount} of its own)`}
+                    {pools.eligible.length > 0 && (
+                      <span className="text-text-secondary"> · most free seats: {pools.maxFree}</span>
+                    )}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-md">
+                <label className="flex items-center gap-2 text-caption text-text-secondary">
+                  <input
+                    type="checkbox"
+                    className="accent-brand-primary"
+                    checked={showUnavailable}
+                    disabled={pools.unavailableCount === 0}
+                    onChange={(e) => setShowUnavailable(e.target.checked)}
+                  />
+                  Show unavailable pools ({pools.unavailableCount.toLocaleString()})
+                </label>
+                <button
+                  type="button"
+                  className="text-caption text-brand-primary hover:underline inline-flex items-center gap-1 disabled:opacity-50"
+                  disabled={candidateList.isFetching}
+                  onClick={() => void candidateList.refetch()}
+                >
+                  <span className={`material-symbols-outlined text-[14px] ${candidateList.isFetching ? "spinner" : ""}`}>
+                    refresh
+                  </span>
+                  Refresh
+                </button>
+              </div>
+            </div>
+            <p className="text-caption text-text-secondary">
+              One pool holds one client. A new client only goes into an empty pool the system can act in;
+              an existing client can also use its own pools.
+            </p>
+            {pools.unavailable.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1 text-caption text-text-muted">
+                <span>Unavailable:</span>
+                {pools.unavailable.slice(0, 4).map((g) => (
+                  <Chip key={g.label} tone="neutral">
+                    {g.label} · {g.items.length.toLocaleString()}
+                  </Chip>
+                ))}
+                {pools.unavailable.length > 4 && <span>+{pools.unavailable.length - 4} more</span>}
+              </div>
+            )}
+          </div>
+
           {userMode === "template" ? (
             <div className="space-y-4">
               {/* Password mode */}
@@ -658,48 +1106,69 @@ export default function NewOrder() {
               <div>
                 <h3 className="text-sm font-medium mb-2">Domains ({domainsDraft.length})</h3>
                 <div className="space-y-2">
-                  {domainsDraft.map((d, di) => (
-                    <div key={di} className="border border-border-base rounded-lg p-md space-y-sm">
-                      <div className="flex items-baseline gap-2">
-                        <input
-                          className="input flex-1"
-                          placeholder={`Domain ${di + 1} (e.g. site${di + 1}.com)`}
-                          value={d.domain}
-                          onChange={(e) =>
-                            setDomainsDraft(domainsDraft.map((x, idx) => (idx === di ? { ...x, domain: e.target.value } : x)))
-                          }
-                        />
-                        <button
-                          type="button"
-                          className="btn-secondary text-xs"
-                          disabled={!d.domain || detect.isPending}
-                          onClick={() => detect.mutate({ domain: d.domain, di })}
-                        >
-                          Detect
-                        </button>
-                      </div>
-                      {d.detectInfo && d.detectInfo.matches.length > 0 && (
-                        <div className="text-caption bg-success-bg text-status-active-text p-sm rounded">
-                          Found in: {d.detectInfo.matches.map((m) => m.displayName).join(", ")}
+                  {domainsDraft.map((d, di) => {
+                    const row = poolRow(di, d.domain);
+                    const detecting = detect.isPending && detect.variables?.di === di;
+                    return (
+                      <div key={di} className="border border-border-base rounded-lg p-md space-y-sm">
+                        <div className="flex items-baseline gap-2">
+                          <input
+                            className="input flex-1"
+                            placeholder={`Domain ${di + 1} (e.g. site${di + 1}.com)`}
+                            value={d.domain}
+                            onChange={(e) =>
+                              // A new name makes the last Detect result stale.
+                              setDomainsDraft((prev) =>
+                                prev.map((x, idx) => (idx === di ? { ...x, domain: e.target.value, detectInfo: undefined } : x)),
+                              )
+                            }
+                          />
+                          <button
+                            type="button"
+                            className="btn-secondary text-xs"
+                            disabled={!d.domain || detect.isPending}
+                            onClick={() => detect.mutate({ domain: d.domain, di })}
+                          >
+                            {detecting ? "Detecting…" : "Detect"}
+                          </button>
                         </div>
-                      )}
-                      <select
-                        className="input text-sm"
-                        value={d.adminAccountId}
-                        onChange={(e) =>
-                          setDomainsDraft(domainsDraft.map((x, idx) => (idx === di ? { ...x, adminAccountId: e.target.value } : x)))
-                        }
-                      >
-                        <option value="">Auto-pick admin pool (most free)</option>
-                        {adminList.data?.items.map((a) => (
-                          <option key={a.id} value={a.id}>
-                            {a.display_name} — {a.domain} ({a.free_licenses ?? a.total_licenses} free)
-                            {d.detectInfo?.matches.find((m) => m.adminId === a.id) ? " ✓ has this domain" : ""}
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-                  ))}
+                        {d.detectInfo &&
+                          (d.detectInfo.matches.length > 0 ? (
+                            <div className="text-caption bg-success-bg text-status-active-text p-sm rounded">
+                              Found in: {d.detectInfo.matches.map((m) => m.displayName).join(", ")}
+                            </div>
+                          ) : (
+                            <div className="text-caption text-text-muted">
+                              Not found in any pool.
+                              {d.detectInfo.errors > 0 &&
+                                ` ${d.detectInfo.errors.toLocaleString()} of ${d.detectInfo.scanned.toLocaleString()} pools couldn't be checked.`}
+                            </div>
+                          ))}
+                        {detect.isError && detect.variables?.di === di && (
+                          <div className="text-caption text-status-failed-text">{detectErrorText(detect.error)}</div>
+                        )}
+                        <PoolSelect
+                          index={di}
+                          value={d.adminAccountId}
+                          onPick={setPool}
+                          className="input text-sm"
+                          eligible={pools.eligible}
+                          candidateById={pools.byId}
+                          unavailableOptions={unavailableOptions}
+                          showUnavailable={showUnavailable}
+                          loading={candidateList.isLoading}
+                          detectMatches={d.detectInfo?.matches}
+                        />
+                        <PoolNotice
+                          entry={row.entry}
+                          seats={row.seats}
+                          candidateById={pools.byId}
+                          detectMatches={d.detectInfo?.matches}
+                          existingClient={existingClient}
+                        />
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -778,25 +1247,40 @@ export default function NewOrder() {
                   <div>
                     <h3 className="text-sm font-medium mb-2">Assign admin pool per domain</h3>
                     <div className="space-y-2">
-                      {domainsDraft.map((d, di) => (
-                        <div key={di} className="flex items-center gap-2 text-sm">
-                          <span className="font-mono w-48">{d.domain}</span>
-                          <select
-                            className="input text-sm flex-1"
-                            value={d.adminAccountId}
-                            onChange={(e) =>
-                              setDomainsDraft(domainsDraft.map((x, idx) => (idx === di ? { ...x, adminAccountId: e.target.value } : x)))
-                            }
-                          >
-                            <option value="">Auto-pick</option>
-                            {adminList.data?.items.map((a) => (
-                              <option key={a.id} value={a.id}>
-                                {a.display_name} — {a.domain} ({a.free_licenses ?? a.total_licenses} free)
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      ))}
+                      {domainsDraft.map((d, di) => {
+                        const row = poolRow(di, d.domain);
+                        return (
+                          <div key={di} className="border border-border-base rounded-lg p-sm space-y-1">
+                            <div className="flex items-baseline gap-2 text-sm min-w-0">
+                              <span className="font-mono truncate" title={d.domain}>
+                                {d.domain}
+                              </span>
+                              <span className="text-caption text-text-muted whitespace-nowrap">
+                                {plural(row.seats, "user")}
+                              </span>
+                            </div>
+                            <PoolSelect
+                              index={di}
+                              value={d.adminAccountId}
+                              onPick={setPool}
+                              className="input text-sm"
+                              eligible={pools.eligible}
+                              candidateById={pools.byId}
+                              unavailableOptions={unavailableOptions}
+                              showUnavailable={showUnavailable}
+                              loading={candidateList.isLoading}
+                              detectMatches={d.detectInfo?.matches}
+                            />
+                            <PoolNotice
+                              entry={row.entry}
+                              seats={row.seats}
+                              candidateById={pools.byId}
+                              detectMatches={d.detectInfo?.matches}
+                              existingClient={existingClient}
+                            />
+                          </div>
+                        );
+                      })}
                     </div>
                   </div>
 
@@ -846,6 +1330,12 @@ export default function NewOrder() {
             <span className="font-semibold text-brand-primary whitespace-nowrap">
               {meta.currency} {totalPrice.toFixed(2)} / {meta.billingCycle === "yearly" ? "year" : "mo"}
             </span>
+            {poolProblems > 0 && (
+              <span className="hidden md:inline-flex items-center gap-1 text-caption font-medium text-status-warning-text whitespace-nowrap">
+                <span className="material-symbols-outlined text-[16px]">warning</span>
+                Pool issue on {plural(poolProblems, "domain")}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-3 shrink-0">
             <Link to="/orders" className="btn-secondary">Cancel</Link>

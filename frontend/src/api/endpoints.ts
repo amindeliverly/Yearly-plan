@@ -1,5 +1,10 @@
 import { api } from "./client";
 import type {
+  AccessFilter,
+  AdoptReport,
+  PoolAuditSummary,
+  PoolCandidate,
+  PoolWorkspace,
   AdminAccount,
   AdminUsage,
   AuditLog,
@@ -14,9 +19,15 @@ import type {
   ProjectRow,
   ProjectDetail,
   ProvisioningJob,
+  PoolEvent,
   StaffRole,
   StaffUser,
+  SystemDomain,
   Subscription,
+  MigrationRunSummary,
+  MigrationRunDetail,
+  MigrationTask,
+  Proxy,
   User,
   WorkspaceUsersResult,
 } from "./types";
@@ -26,8 +37,17 @@ export const auth = {
 };
 
 export const admins = {
-  list: (params?: Record<string, string | number>) =>
+  /** params: status, search, access (AccessFilter), limit (max 2000), offset, orderBy */
+  list: (params?: Record<string, string | number> & { access?: AccessFilter }) =>
     api.get<ListResult<AdminAccount>>("/api/admins", { params }).then((r) => r.data),
+  /**
+   * Every active pool, marked eligible or not for this client (omit clientId for a
+   * new client), eligible first. One pool holds one client.
+   */
+  candidates: (clientId?: string) =>
+    api
+      .get<{ items: PoolCandidate[] }>("/api/admins/candidates", { params: clientId ? { clientId } : {} })
+      .then((r) => r.data.items),
   get: (id: string) =>
     api.get<AdminAccount>(`/api/admins/${id}`).then((r) => r.data),
   // Reveal the stored admin password — backend gates this to admin/super_admin.
@@ -59,7 +79,7 @@ export const admins = {
       scannedPools: number;
       matches: Array<{ adminId: string; displayName: string; verified: boolean }>;
       errors: Array<{ adminId: string; displayName: string; error: string }>;
-    }>("/api/admins/detect-domain", { domain }).then((r) => r.data),
+    }>("/api/admins/detect-domain", { domain }, { timeout: 180_000 }).then((r) => r.data),
   usage: (id: string) =>
     api.get<AdminUsage>(`/api/admins/${id}/usage`).then((r) => r.data),
   multiUsage: (adminIds: string[]) =>
@@ -68,12 +88,14 @@ export const admins = {
     api.post<{
       total: number;
       created: number;
+      /** existing pools whose recoveryEmail was filled in from the sheet */
+      updated: number;
       skipped: number;
       failed: number;
       items: Array<{
         row: number;
         domain: string;
-        status: "created" | "skipped" | "failed";
+        status: "created" | "updated" | "skipped" | "failed";
         message?: string;
         adminId?: string;
       }>;
@@ -82,6 +104,30 @@ export const admins = {
       verify: opts?.verify ?? false,
       autoSync: opts?.autoSync ?? true,
     }, { timeout: 120_000 }).then((r) => r.data),
+  events: (id: string) =>
+    api.get<{ items: PoolEvent[] }>(`/api/admins/${id}/events`).then((r) => r.data),
+  rotatePlaceholder: (id: string) =>
+    api
+      .post<{ ok: boolean; placeholderEmail?: string | null; alreadyPlaceholder?: boolean }>(
+        `/api/admins/${id}/rotate-placeholder`,
+      )
+      .then((r) => r.data),
+};
+
+/** Pool access audit + adopting existing clients into orders. */
+export const poolAudit = {
+  summary: () => api.get<PoolAuditSummary>("/api/pool-audit/summary").then((r) => r.data),
+  /** Queue audits for the given pools, or a scope. Runs in the background (worker). */
+  run: (body: { adminIds?: string[]; scope?: "all" | "problems" | "unchecked" }) =>
+    api.post<{ queued: number; alreadyQueued: number }>("/api/pool-audit/run", body).then((r) => r.data),
+  /** Stored audit for one pool: access status, domains, admins and users. */
+  pool: (id: string) => api.get<PoolWorkspace>(`/api/pool-audit/pools/${id}`).then((r) => r.data),
+  /** Audit one pool now and return the fresh result. */
+  runOne: (id: string) =>
+    api.post<PoolWorkspace>(`/api/pool-audit/pools/${id}/run`, {}, { timeout: 120_000 }).then((r) => r.data),
+  /** Plan (dryRun, default) or create client + order records for audited pools. No Google writes. */
+  adopt: (body: { adminIds?: string[]; dryRun?: boolean }) =>
+    api.post<AdoptReport>("/api/pool-audit/adopt", body, { timeout: 120_000 }).then((r) => r.data),
 };
 
 export const projects = {
@@ -90,6 +136,13 @@ export const projects = {
   // name passed as a query param so spaces/slashes in free-text names are safe.
   get: (name: string) =>
     api.get<ProjectDetail>("/api/projects/detail", { params: { name } }).then((r) => r.data),
+  cancel: (projectName: string) =>
+    api
+      .post<{ ok: boolean; poolsInProject: number; domainsCancelled: number }>(
+        "/api/projects/cancel",
+        { projectName },
+      )
+      .then((r) => r.data),
 };
 
 export const licenses = {
@@ -188,6 +241,61 @@ export const staff = {
     api.delete<StaffUser>(`/api/staff/${id}`).then((r) => r.data),
 };
 
+export const systemDomains = {
+  list: () => api.get<{ items: SystemDomain[] }>("/api/system-domains").then((r) => r.data),
+  create: (data: { domain: string; label?: string; notes?: string }) =>
+    api.post<SystemDomain>("/api/system-domains", data).then((r) => r.data),
+  setActive: (id: string, active: boolean) =>
+    api
+      .patch<SystemDomain>(`/api/system-domains/${id}/active`, { active })
+      .then((r) => r.data),
+  remove: (id: string) =>
+    api.delete<{ ok: boolean }>(`/api/system-domains/${id}`).then((r) => r.data),
+};
+
+export const settings = {
+  get: () => api.get<Record<string, string>>("/api/settings").then((r) => r.data),
+  update: (data: {
+    cancel_grace_days?: number | string;
+    cloudflare_api_email?: string;
+    cloudflare_api_key?: string;
+    migration_concurrency?: number | string;
+  }) => api.patch<Record<string, string>>("/api/settings", data).then((r) => r.data),
+};
+
+export const migrations = {
+  list: () => api.get<MigrationRunSummary[]>("/api/migrations").then((r) => r.data),
+  get: (id: string) => api.get<MigrationRunDetail>(`/api/migrations/${id}`).then((r) => r.data),
+  retryTask: (taskId: string) =>
+    api.post<MigrationTask>(`/api/migrations/tasks/${taskId}/retry`).then((r) => r.data),
+};
+
+export const proxies = {
+  list: () => api.get<{ items: Proxy[] }>("/api/proxies").then((r) => r.data),
+  create: (data: Record<string, unknown>) =>
+    api.post<Proxy>("/api/proxies", data).then((r) => r.data),
+  update: (id: string, data: Record<string, unknown>) =>
+    api.patch<Proxy>(`/api/proxies/${id}`, data).then((r) => r.data),
+  remove: (id: string) => api.delete<{ ok: boolean }>(`/api/proxies/${id}`).then((r) => r.data),
+  /**
+   * Add many proxies from pasted text, one per line: host:port, host:port:user:pass,
+   * or protocol://user:pass@host:port. Already-added proxies are skipped.
+   */
+  bulkAdd: (text: string) =>
+    api
+      .post<{
+        created: number;
+        skipped: number;
+        failed: number;
+        items: Array<{ line: number; status: "created" | "skipped" | "failed"; label?: string; message?: string }>;
+      }>("/api/proxies/bulk", { text }, { timeout: 120_000 })
+      .then((r) => r.data),
+  test: (id: string) =>
+    api
+      .post<{ ok: boolean; egressIp?: string; error?: string }>(`/api/proxies/${id}/test`)
+      .then((r) => r.data),
+};
+
 export const employees = {
   list: (params?: { search?: string; active?: boolean }) =>
     api
@@ -253,6 +361,8 @@ export interface OrderBilling {
 }
 
 export const billing = {
+  /** Server-wide billing setup (is Stripe configured?). */
+  config: () => api.get<{ stripeConfigured: boolean }>("/api/billing/config").then((r) => r.data),
   get: (orderId: string) =>
     api.get<OrderBilling>(`/api/billing/orders/${orderId}`).then((r) => r.data),
   createStripeLink: (orderId: string) =>

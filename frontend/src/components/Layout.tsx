@@ -49,6 +49,7 @@ const SECTIONS: NavSection[] = [
     items: [
       { to: "/cancel", label: "Cancel by Domain", icon: "block", minRole: "support" },
       { to: "/transfer", label: "Transfer", icon: "swap_horiz", minRole: "admin" },
+      { to: "/migrations", label: "Migrations", icon: "sync_alt", minRole: "support" },
       { to: "/jobs", label: "Job Queue", icon: "queue" },
     ],
   },
@@ -68,6 +69,9 @@ const SECTIONS: NavSection[] = [
     heading: "System Setup",
     items: [
       { to: "/employees", label: "Employees", icon: "groups_2" },
+      { to: "/system-domains", label: "System Domains", icon: "dns", minRole: "admin" },
+      { to: "/proxies", label: "Proxies", icon: "vpn_lock", minRole: "admin" },
+      { to: "/settings", label: "Settings", icon: "settings", minRole: "admin" },
       { to: "/audit", label: "Activity", icon: "timeline", minRole: "support" },
       { to: "/staff", label: "Staff", icon: "badge", minRole: "super_admin" },
       { to: "/permissions", label: "Permissions", icon: "shield" },

@@ -1,6 +1,7 @@
 import { prisma } from "../../lib/database.js";
 import { NotFoundError } from "../../lib/errors.js";
 import { getAdminUsage } from "../admins/admin.service.js";
+import { getProjectMetaByName } from "./project.repo.js";
 import type { Prisma } from "@prisma/client";
 
 // Admins with no project_name (NULL / empty / whitespace) collapse into one bucket.
@@ -40,13 +41,21 @@ export async function listProjects(q: ListProjectsQuery = {}) {
     ORDER BY admin_count DESC, project_name ASC
   `;
 
-  const items = rows.map((r) => ({
-    projectName: r.project_name,
-    adminCount: Number(r.admin_count),
-    totalLicenses: Number(r.total_licenses),
-    used: Number(r.used),
-    free: Number(r.free),
-  }));
+  const metas = await prisma.project.findMany({ select: { id: true, code: true, name: true } });
+  const metaByName = new Map(metas.map((m) => [m.name, m]));
+
+  const items = rows.map((r) => {
+    const meta = metaByName.get(r.project_name);
+    return {
+      projectName: r.project_name,
+      projectId: meta?.id ?? null,
+      code: meta?.code ?? null,
+      adminCount: Number(r.admin_count),
+      totalLicenses: Number(r.total_licenses),
+      used: Number(r.used),
+      free: Number(r.free),
+    };
+  });
 
   return { items, total: items.length, limit: items.length, offset: 0 };
 }
@@ -78,5 +87,15 @@ export async function getProjectByName(name: string) {
     uniqueOrders: new Set(usage.flatMap((u) => u.domains.map((d) => d.order.id))).size,
   };
 
-  return { projectName: name, adminCount: usage.length, totals, pools: usage };
+  const meta = name === UNASSIGNED ? null : await getProjectMetaByName(name);
+
+  return {
+    projectName: name,
+    projectId: meta?.id ?? null,
+    code: meta?.code ?? null,
+    notes: meta?.notes ?? null,
+    adminCount: usage.length,
+    totals,
+    pools: usage,
+  };
 }

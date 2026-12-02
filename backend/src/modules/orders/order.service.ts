@@ -1,5 +1,6 @@
 import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError, CapacityError } from "../../lib/errors.js";
+import { listPoolCandidates, type PoolCandidate } from "../admins/poolEligibility.js";
 import type {
   OrderStatus,
   BillingCycle,
@@ -11,10 +12,12 @@ import type {
 /**
  * Reusable order-number generator: ORD-YYYY-NNNN
  */
-async function nextOrderNumber(): Promise<string> {
+export async function nextOrderNumber(
+  db: Pick<Prisma.TransactionClient, "order"> = prisma,
+): Promise<string> {
   const year = new Date().getFullYear();
   const prefix = `ORD-${year}-`;
-  const last = await prisma.order.findFirst({
+  const last = await db.order.findFirst({
     where: { orderNumber: { startsWith: prefix } },
     orderBy: { orderNumber: "desc" },
     select: { orderNumber: true },
@@ -104,6 +107,22 @@ export async function createOrder(input: CreateOrderInput) {
     }
   }
 
+  // Everything from here runs under one transaction-scoped lock shared by every
+  // writer of pool placements (createOrder, adopt). Without it, two orders for two
+  // new clients could read the same empty pool and both land in it.
+  return prisma.$transaction(
+    async (tx) => {
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${POOL_PLACEMENT_LOCK})`;
+      return placeOrder(tx, input, clientId!);
+    },
+    { maxWait: 10_000, timeout: 30_000 },
+  );
+}
+
+/** Advisory-lock key serialising pool placement (createOrder and adopt). */
+export const POOL_PLACEMENT_LOCK = 7_272_741;
+
+async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput, clientId: string) {
   // Validate domains. Reuse is allowed ONLY if the existing active order for
   // that domain belongs to the same client — in that case we pin the new
   // order's domain to the same admin pool. Different-client reuse stays
@@ -120,10 +139,12 @@ export async function createOrder(input: CreateOrderInput) {
       googleDomainId: string | null;
     }
   >();
+  // Domains this client already runs in a pool: they stay pinned to that pool.
+  const pinnedDomains = new Set<string>();
 
   for (const d of input.domains) {
     const lowerDomain = d.domain.toLowerCase();
-    const existing = await prisma.orderDomain.findFirst({
+    const existing = await tx.orderDomain.findFirst({
       where: {
         domain: lowerDomain,
         removedAt: null,
@@ -139,6 +160,13 @@ export async function createOrder(input: CreateOrderInput) {
           `Domain ${d.domain} is already in use by another client (order ${existing.order.orderNumber}). Domains cannot be shared across clients.`,
         );
       }
+      // Its removal is still running; when it finishes it deletes every user on the
+      // domain, new ones included.
+      if (existing.status === "cancelling") {
+        throw new ConflictError(
+          `${d.domain} is still being removed from its pool (order ${existing.order.orderNumber}). Wait for that to finish, then order it again.`,
+        );
+      }
       // Same client — auto-pin to the existing admin pool so Google stays
       // consistent (a workspace owns the domain). Reject if staff manually
       // picked a different pool.
@@ -149,6 +177,7 @@ export async function createOrder(input: CreateOrderInput) {
           );
         }
         d.adminAccountId = existing.adminAccountId;
+        pinnedDomains.add(lowerDomain);
       }
       reusedDomainInfo.set(lowerDomain, {
         verificationStatus: existing.verificationStatus,
@@ -173,74 +202,94 @@ export async function createOrder(input: CreateOrderInput) {
     }
   }
 
-  // Admin assignment per domain.
-  //   - If staff manually picked an adminAccountId for a domain, validate it.
-  //   - Otherwise, auto-pick the active pool with most free licenses.
-  // Within one order, the same pool can be reused if it has enough capacity.
-  const allAdmins = await prisma.$queryRaw<Array<{ id: string; free: number; status: string }>>`
-    SELECT a.id, COALESCE(s.free_licenses, a.total_licenses)::int AS free, a.status::text AS status
-    FROM admin_accounts a
-    LEFT JOIN current_license_status s ON s.admin_account_id = a.id
-    ORDER BY free DESC
-  `;
-  const remainingByAdmin = new Map<string, number>();
-  const adminStatus = new Map<string, string>();
-  for (const a of allAdmins) {
-    remainingByAdmin.set(a.id, a.free);
-    adminStatus.set(a.id, a.status);
-  }
+  // Admin assignment per domain. One pool holds one client: a pool qualifies if it
+  // already holds this client's domains, or if it is empty and reachable (see
+  // poolEligibility). A pool claimed earlier in this same order counts as this
+  // client's. Staff picks are checked against the same rules.
+  const candidates = await listPoolCandidates({ clientId }, tx);
+  const candidateById = new Map(candidates.map((c) => [c.id, c]));
+  const remainingByAdmin = new Map(candidates.map((c) => [c.id, c.freeLicenses]));
+  const claimed = new Set<string>();
+  const usable = (id: string) => claimed.has(id) || candidateById.get(id)?.eligible === true;
+  // Projects of the pools this client already uses: an empty pool from one of them
+  // is preferred, and keeps its project label.
+  const clientProjects = new Set(
+    candidates.filter((c) => c.sameClient && c.projectName).map((c) => c.projectName!),
+  );
 
   const adminAssignments = new Map<string, string>();
 
-  // Step A: process domains where staff manually picked a pool — these get priority
+  // Step A: domains with a pool already set (staff's pick, or pinned by reuse)
   for (const d of input.domains) {
     if (!d.adminAccountId) continue;
+    const domainLower = d.domain.toLowerCase();
     const seatsNeeded = d.users.length;
-    if (adminStatus.get(d.adminAccountId) !== "active") {
-      throw new ConflictError(
-        `Selected admin pool for ${d.domain} is not active.`,
-      );
+    const c = candidateById.get(d.adminAccountId);
+    if (!c) {
+      throw new ConflictError(`Selected admin pool for ${d.domain} is not active.`);
     }
-    const free = remainingByAdmin.get(d.adminAccountId);
-    if (free === undefined) {
-      throw new NotFoundError(`Selected admin pool for ${d.domain}`);
+    if (!pinnedDomains.has(domainLower) && !usable(c.id)) {
+      throw new ConflictError(`${c.displayName} can't take this client: ${c.reason}.`);
     }
+    const free = remainingByAdmin.get(c.id) ?? 0;
     if (free < seatsNeeded) {
       throw new CapacityError(
         `Selected admin pool has ${free} free license(s), but ${d.domain} needs ${seatsNeeded}.`,
       );
     }
-    adminAssignments.set(d.domain.toLowerCase(), d.adminAccountId);
-    remainingByAdmin.set(d.adminAccountId, free - seatsNeeded);
+    adminAssignments.set(domainLower, c.id);
+    remainingByAdmin.set(c.id, free - seatsNeeded);
+    // A pinned domain goes back to its pool even if that pool is no longer eligible
+    // (shared or unreachable), but the order's new domains must not follow it there.
+    if (!pinnedDomains.has(domainLower) || c.eligible) claimed.add(c.id);
   }
 
-  // Step B: auto-pick for the rest, biggest seat-need first for best fit
+  // Step B: auto-pick for the rest, biggest seat-need first. Pools this client
+  // already uses (or claimed above) come first, with the most room; then empty
+  // pools, preferring the client's own projects and the tightest fit, so big
+  // empty pools stay free for big clients.
+  const isOwn = (c: PoolCandidate) => claimed.has(c.id) || c.sameClient;
   const remaining = input.domains
     .filter((d) => !d.adminAccountId)
     .sort((a, b) => b.users.length - a.users.length);
   for (const d of remaining) {
     const seatsNeeded = d.users.length;
-    const pick = [...remainingByAdmin.entries()]
-      .filter(([id, free]) => adminStatus.get(id) === "active" && free >= seatsNeeded)
-      .sort((a, b) => b[1] - a[1])[0];
+    const room = (c: PoolCandidate) => remainingByAdmin.get(c.id) ?? 0;
+    const pick = candidates
+      .filter((c) => usable(c.id) && room(c) >= seatsNeeded)
+      .sort((a, b) => {
+        if (isOwn(a) !== isOwn(b)) return Number(isOwn(b)) - Number(isOwn(a));
+        if (isOwn(a)) return room(b) - room(a);
+        const ap = a.projectName !== null && clientProjects.has(a.projectName);
+        const bp = b.projectName !== null && clientProjects.has(b.projectName);
+        if (ap !== bp) return Number(bp) - Number(ap);
+        return room(a) - room(b) || a.displayName.localeCompare(b.displayName);
+      })[0];
     if (!pick) {
       throw new CapacityError(
-        `No admin pool has ${seatsNeeded} free licenses for domain ${d.domain}. Increase capacity or add a new admin pool.`,
+        `No empty admin pool has ${seatsNeeded} free licenses for ${d.domain}. Run an audit to find empty pools, add a new pool, or recycle a cancelled client's pool.`,
       );
     }
-    adminAssignments.set(d.domain.toLowerCase(), pick[0]);
-    remainingByAdmin.set(pick[0], pick[1] - seatsNeeded);
+    adminAssignments.set(d.domain.toLowerCase(), pick.id);
+    remainingByAdmin.set(pick.id, room(pick) - seatsNeeded);
+    claimed.add(pick.id);
   }
+
+  // An empty pool taken by this client leaves the project of whoever used it before;
+  // otherwise "Cancel project" on that old project would cancel this client.
+  const freshPools = [...new Set(adminAssignments.values())].filter((id) => {
+    const c = candidateById.get(id);
+    return !!c && !c.sameClient && !(c.projectName && clientProjects.has(c.projectName));
+  });
 
   // Compute order totals & dates
   const totalSeats = input.domains.reduce((sum, d) => sum + d.users.length, 0);
   const startDate = input.startDate ?? new Date();
   const endDate = addPeriod(startDate, input.billingCycle ?? "yearly");
 
-  const orderNumber = await nextOrderNumber();
+  const orderNumber = await nextOrderNumber(tx);
 
-  // Create everything in one transaction
-  const order = await prisma.$transaction(async (tx) => {
+  {
     const o = await tx.order.create({
       data: {
         orderNumber,
@@ -259,7 +308,7 @@ export async function createOrder(input: CreateOrderInput) {
         groupName: input.groupName,
         groupLink: input.groupLink,
         dealClosedById: input.dealClosedById,
-        paymentMethod: input.paymentMethod ?? "stripe",
+        paymentMethod: input.paymentMethod ?? "manual",
         manualPaymentGateway: input.manualPaymentGateway,
         manualBillingInfo: input.manualBillingInfo,
         manuallyPaid: input.manuallyPaid ?? false,
@@ -284,7 +333,8 @@ export async function createOrder(input: CreateOrderInput) {
           googleDomainId: reused?.googleDomainId ?? null,
         },
       });
-      for (const u of d.users) {
+      for (let ui = 0; ui < d.users.length; ui++) {
+        const u = d.users[ui]!;
         const emailPrefix = u.emailPrefix.toLowerCase();
         const email = `${emailPrefix}@${domainLower}`;
         const [givenName, ...familyParts] = u.fullName.trim().split(/\s+/);
@@ -300,16 +350,28 @@ export async function createOrder(input: CreateOrderInput) {
             familyName: familyParts.join(" ") || "User",
             tempPassword: u.password ?? null,
             passwordIsPermanent: !!u.password,
+            // The first user of a NEW domain is the designated workspace super-admin
+            // (granted on Google during provisioning so the client self-manages).
+            // An add-on to a domain the client already runs must not add another.
+            isWorkspaceAdmin: ui === 0 && !pinnedDomains.has(domainLower),
             status: "pending",
           },
         });
       }
     }
 
-    return o;
-  });
+    if (freshPools.length > 0) {
+      await tx.adminAccount.updateMany({
+        where: {
+          id: { in: freshPools },
+          OR: [{ projectId: { not: null } }, { projectName: { not: null } }],
+        },
+        data: { projectId: null, projectName: null },
+      });
+    }
 
-  return order;
+    return o;
+  }
 }
 
 function addPeriod(d: Date, cycle: BillingCycle): Date {

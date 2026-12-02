@@ -64,6 +64,9 @@ export default function Projects() {
                       <span className="material-symbols-outlined text-[18px]">folder</span>
                       {p.projectName}
                     </Link>
+                    {p.code && (
+                      <span className="ml-2 font-mono text-caption text-text-muted">{p.code}</span>
+                    )}
                   </td>
                   <td className="px-md py-sm whitespace-nowrap text-right font-medium">
                     {p.adminCount}

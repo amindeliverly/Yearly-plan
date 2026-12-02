@@ -18,6 +18,18 @@ const worker = new Worker(
         free: number;
         threshold: number;
       };
+      // Every license sweep (every 30 min) re-enqueues this for each low admin,
+      // so alert at most once per admin per 24h (logged-but-suppressed counts too).
+      const recentlyAlerted = await prisma.notificationLog.findFirst({
+        where: {
+          entityType: "admin_account",
+          entityId: data.adminAccountId,
+          subject: { startsWith: "Low license alert" },
+          sentAt: { gte: new Date(Date.now() - 24 * 3600 * 1000) },
+        },
+        select: { id: true },
+      });
+      if (recentlyAlerted) return;
       await broadcastToRule(
         "low_license_threshold",
         `Low license alert — ${data.domain}`,

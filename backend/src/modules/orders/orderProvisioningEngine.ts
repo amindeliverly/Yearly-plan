@@ -4,8 +4,11 @@ import { NotFoundError } from "../../lib/errors.js";
 import { generateTemporaryPassword } from "../../lib/passwords.js";
 import { logger } from "../../lib/logger.js";
 import { writeAudit } from "../audit/audit.service.js";
+import { recordPoolEvent } from "../admins/poolEvent.service.js";
+import { reclaimPoolForOrder } from "../admins/adminRotation.service.js";
 import { provisionQueue } from "../../lib/queues.js";
 import { generateVerificationToken } from "./domainVerify.service.js";
+import { ensureGoogleVerificationTxt } from "../../lib/cloudflare.js";
 
 export async function enqueueOrderProvisioning(orderId: string, initiatedBy?: string, initiatedByEmail?: string) {
   const order = await prisma.order.findUnique({
@@ -114,6 +117,12 @@ export async function executeOrderProvisioning(orderId: string): Promise<void> {
         where: { id: od.id },
         data: { verificationToken: token, verificationStatus: "pending_dns" },
       });
+      // Auto-add the verification TXT via Cloudflare (kept live). The
+      // domain-verify worker then polls Google until the Directory flag flips
+      // and provisions users — fully headless.
+      await ensureGoogleVerificationTxt(od.domain, token).catch((e) =>
+        logger.warn({ err: e, domain: od.domain }, "cloudflare auto-TXT failed"),
+      );
     } catch (err) {
       const e = err as { message?: string };
       tokenError = e.message ?? "unknown error";
@@ -213,10 +222,17 @@ export async function provisionUsersForDomain(
   }
   const impersonationEmail = od.adminAccount.impersonationEmail;
   const sku = skuFor(od.adminAccount);
+
+  // A client is landing on this pool: clear the idle markers and, on a recycled pool,
+  // take the operator admin's license back (the admin itself stays). This runs before
+  // any user is created, so the client's last seat isn't still held by the operator.
+  await reclaimPoolForOrder(od.adminAccount.id);
+
   const pendingUsers = od.users.filter((u) => u.status === "pending" || u.status === "failed");
 
   let ok = 0;
   let failed = 0;
+  const activatedIds: string[] = [];
   for (const u of pendingUsers) {
     let googleUserId: string | null = null;
     let tempPassword: string | null = null;
@@ -301,6 +317,7 @@ export async function provisionUsersForDomain(
         },
       });
       ok++;
+      activatedIds.push(u.id);
     } catch (err) {
       const e = err as { message?: string };
       logger.error({ err, email: u.email }, "user create failed");
@@ -330,10 +347,69 @@ export async function provisionUsersForDomain(
     },
   });
 
+  // If the domain's designated admin (first user) was provisioned in THIS
+  // pass, grant it Google super-admin so the client can self-manage their
+  // domain at admin.google.com. One pool = one client, so full super-admin is
+  // safe — there is no cross-client isolation to protect.
+  const designatedAdmin = od.users.find((u) => u.isWorkspaceAdmin);
+  if (designatedAdmin && activatedIds.includes(designatedAdmin.id)) {
+    await grantWorkspaceSuperAdmin(impersonationEmail, designatedAdmin);
+  }
+
+  if (ok > 0) {
+    await recordPoolEvent({
+      adminAccountId: od.adminAccount.id,
+      eventType: "domain_provisioned",
+      clientLabel: od.domain,
+      detail: `${ok} user(s) provisioned.`,
+    });
+  }
+
   // Bubble up to order status
   await refreshOrderStatus(od.orderId);
 
   return { allOk: failed === 0, ok, failed };
+}
+
+/**
+ * Grant Google super-admin to a designated order user (the first user of its
+ * domain). makeAdmin is idempotent; non-fatal on failure (logged). Called once,
+ * right after the designated user is provisioned.
+ */
+async function grantWorkspaceSuperAdmin(
+  impersonationEmail: string,
+  user: { id: string; email: string; orderId: string; adminAccountId: string | null },
+): Promise<void> {
+  try {
+    await callGoogleApi(impersonationEmail, async ({ directory }) => {
+      await directory.users.makeAdmin({
+        userKey: user.email,
+        requestBody: { status: true },
+      });
+    });
+    await writeAudit({
+      eventType: "order_user.granted_admin",
+      actorType: "system",
+      targetType: "order_user",
+      targetId: user.id,
+      targetLabel: user.email,
+      adminAccountId: user.adminAccountId ?? undefined,
+      payload: { orderId: user.orderId },
+    });
+    if (user.adminAccountId) {
+      await recordPoolEvent({
+        adminAccountId: user.adminAccountId,
+        eventType: "admin_granted",
+        adminEmail: user.email,
+        detail: "First user of the domain granted Google super-admin.",
+      });
+    }
+  } catch (err) {
+    logger.warn(
+      { err, email: user.email },
+      "makeAdmin (designated admin) failed — grant manually or re-provision",
+    );
+  }
 }
 
 /**

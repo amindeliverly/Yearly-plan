@@ -50,6 +50,97 @@ export interface AdminAccount {
   project_sheet: string | null;
   provider: string | null;
   admin_created_at: string | null;
+  // Last access check (license sync or audit). null = never checked.
+  access_status?: AccessStatus | null;
+  access_checked_at?: string | null;
+  access_error?: string | null;
+  /** users in Google other than our operator admin */
+  workspace_user_count?: number | null;
+  /** super-admins in Google other than our operator admin */
+  workspace_admin_count?: number | null;
+}
+
+/**
+ * Can the system act in a pool's workspace through its stored admin?
+ *   ok            — works
+ *   admin_missing — Google doesn't know the admin any more (deleted, renamed, workspace gone)
+ *   dwd_missing   — the workspace never granted our service account its scopes
+ *   not_admin     — the account exists but isn't an admin
+ *   suspended     — the account or workspace is suspended
+ *   error         — the check failed for another reason; try again
+ */
+export type AccessStatus = "ok" | "admin_missing" | "dwd_missing" | "not_admin" | "suspended" | "error";
+
+/** Admin Pools list filter: one status, or a group. "empty" = reachable with no users besides our admin. */
+export type AccessFilter = AccessStatus | "problem" | "unchecked" | "empty";
+
+/** A pool as offered by the New Order picker for one client. */
+export interface PoolCandidate {
+  id: string;
+  displayName: string;
+  domain: string;
+  projectName: string | null;
+  provider: string | null;
+  totalLicenses: number;
+  freeLicenses: number;
+  accessStatus: AccessStatus | null;
+  workspaceUserCount: number | null;
+  /** the pool already holds this client's domains (add-on order) */
+  sameClient: boolean;
+  eligible: boolean;
+  /** why the pool can't take this client; null when eligible */
+  reason: string | null;
+}
+
+export interface PoolAuditSummary {
+  /** pool counts keyed by access status, plus "unchecked" */
+  byStatus: Partial<Record<AccessStatus | "unchecked", number>>;
+  /** reachable active pools with no users besides our admin */
+  emptyPools: number;
+  lastCheckedAt: string | null;
+  queue: { waiting: number; active: number };
+}
+
+export interface PoolWorkspaceUserRow {
+  id: string;
+  email: string;
+  fullName: string | null;
+  googleUserId: string | null;
+  isAdmin: boolean;
+  isDelegatedAdmin: boolean;
+  /** our own operator admin (the account the system acts as) */
+  isOperator: boolean;
+  suspended: boolean;
+  orgUnitPath: string | null;
+  googleCreatedAt: string | null;
+  lastLoginAt: string | null;
+  auditedAt: string;
+}
+
+export interface PoolWorkspace {
+  id: string;
+  displayName: string;
+  impersonationEmail: string;
+  accessStatus: AccessStatus | null;
+  accessCheckedAt: string | null;
+  accessError: string | null;
+  workspaceUserCount: number | null;
+  workspaceAdminCount: number | null;
+  workspaceDomains: Array<{ domain: string; isPrimary: boolean; verified: boolean }>;
+  /** from the last successful audit; kept when a later audit fails */
+  users: PoolWorkspaceUserRow[];
+}
+
+export interface AdoptReport {
+  dryRun: boolean;
+  clients: number;
+  orders: number;
+  pools: number;
+  domains: number;
+  users: number;
+  plan: Array<{ client: string; email: string; pools: number; domains: number; users: number }>;
+  skipped: Array<{ pool: string; reason: string }>;
+  notReady: { notAudited: number; noAccess: number; empty: number };
 }
 
 export interface WorkspaceUser {
@@ -72,6 +163,8 @@ export interface WorkspaceUsersResult {
 
 export interface ProjectRow {
   projectName: string;
+  projectId: string | null;
+  code: string | null;
   adminCount: number;
   totalLicenses: number;
   used: number;
@@ -80,6 +173,9 @@ export interface ProjectRow {
 
 export interface ProjectDetail {
   projectName: string;
+  projectId: string | null;
+  code: string | null;
+  notes: string | null;
   adminCount: number;
   totals: {
     totalLicenses: number;
@@ -206,6 +302,36 @@ export type OrderDomainStatus =
   | "failed"
   | "cancelled";
 
+export interface SystemDomain {
+  id: string;
+  domain: string;
+  label: string | null;
+  active: boolean;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  /**
+   * Is the domain's zone in the Cloudflare account saved in Settings? The recycle
+   * publishes each pool's sub-domain verification record through that account.
+   */
+  cloudflare?:
+    | { state: "active"; zoneName: string }
+    | { state: "pending"; zoneName: string; zoneStatus: string }
+    | { state: "missing" }
+    | { state: "not_configured" }
+    | { state: "error"; error: string };
+}
+
+export interface PoolEvent {
+  id: string;
+  eventType: string;
+  projectName: string | null;
+  clientLabel: string | null;
+  adminEmail: string | null;
+  detail: string | null;
+  createdAt: string;
+}
+
 export type OrderUserStatus = "pending" | "active" | "failed" | "deleted";
 
 export interface OrderUserRow {
@@ -216,6 +342,7 @@ export interface OrderUserRow {
   givenName: string | null;
   familyName: string | null;
   status: OrderUserStatus;
+  isWorkspaceAdmin: boolean;
   googleUserId: string | null;
   tempPassword: string | null;
   provisionedAt: string | null;
@@ -411,4 +538,87 @@ export interface ListResult<T> {
   total: number;
   limit: number;
   offset: number;
+}
+
+// ── Migrations (primary-domain recycle) ──────────────────────────────────────
+export type MigrationRunStatus = "running" | "completed" | "partial" | "failed";
+export type MigrationTaskStatus = "pending" | "running" | "waiting" | "succeeded" | "failed";
+export type MigrationStepStatus = "pending" | "running" | "done" | "failed" | "waiting";
+
+export interface MigrationStep {
+  key: string;
+  label: string;
+  status: MigrationStepStatus;
+  message?: string;
+  at?: string;
+  shots?: string[];
+}
+
+export interface MigrationRunSummary {
+  id: string;
+  label: string;
+  projectName: string | null;
+  status: MigrationRunStatus;
+  totalTasks: number;
+  counts: Record<string, number>;
+  createdByEmail: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MigrationTask {
+  id: string;
+  migrationRunId: string;
+  adminAccountId: string;
+  orderDomainId: string | null;
+  clientDomain: string;
+  targetSubdomain: string | null;
+  status: MigrationTaskStatus;
+  currentStep: string | null;
+  steps: MigrationStep[];
+  errorMessage: string | null;
+  attempts: number;
+  nextAttemptAt: string | null;
+  startedAt: string | null;
+  finishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+  adminAccount?: {
+    id: string;
+    domain: string;
+    displayName: string;
+    impersonationEmail: string;
+    projectName: string | null;
+  };
+}
+
+export interface Proxy {
+  id: string;
+  label: string;
+  protocol: string;
+  host: string;
+  port: number;
+  username: string | null;
+  active: boolean;
+  status: string;
+  lastError: string | null;
+  egressIp: string | null;
+  lastUsedAt: string | null;
+  hasPassword: boolean;
+  pools: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface MigrationRunDetail {
+  id: string;
+  label: string;
+  projectName: string | null;
+  kind: string;
+  status: MigrationRunStatus;
+  totalTasks: number;
+  createdByEmail: string | null;
+  createdAt: string;
+  updatedAt: string;
+  tasks: MigrationTask[];
 }

@@ -67,6 +67,36 @@ export default function EditAdminPool() {
     },
   });
 
+  // Browser-automation credentials — saved independently of the main form.
+  const [creds, setCreds] = useState({ consoleEmail: "", recoveryEmail: "", consolePassword: "" });
+  const [credSaved, setCredSaved] = useState(false);
+  useEffect(() => {
+    if (admin.data) {
+      const d = admin.data as unknown as Record<string, string | null>;
+      setCreds({
+        consoleEmail: d.consoleEmail ?? d.console_email ?? "",
+        recoveryEmail: d.recoveryEmail ?? d.recovery_email ?? "",
+        consolePassword: "",
+      });
+    }
+  }, [admin.data]);
+  const credSave = useMutation({
+    mutationFn: () =>
+      admins.update(id!, {
+        consoleEmail: creds.consoleEmail.trim(),
+        recoveryEmail: creds.recoveryEmail.trim(),
+        ...(creds.consolePassword.trim() ? { consolePassword: creds.consolePassword.trim() } : {}),
+      }),
+    onSuccess: () => {
+      setCredSaved(true);
+      setCreds((c) => ({ ...c, consolePassword: "" }));
+      qc.invalidateQueries({ queryKey: ["admin", id] });
+      setTimeout(() => setCredSaved(false), 2000);
+    },
+    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
+      setError(err.response?.data?.message ?? err.message),
+  });
+
   if (admin.isLoading) return <div className="text-text-muted">Loading...</div>;
   if (!admin.data) return <div className="text-text-muted">Not found</div>;
 
@@ -218,6 +248,62 @@ export default function EditAdminPool() {
           </button>
         </div>
       </form>
+
+      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
+        <div>
+          <h2 className="text-h3 font-h3 text-text-primary">Browser automation (Change primary domain)</h2>
+          <p className="text-caption text-text-muted mt-1">
+            Used to sign in to the Google Admin Console for the primary-domain swap on cancellation.
+            Login email &amp; password default to the impersonation email and the stored password above —
+            fill these only to override. The console password is write-only.
+          </p>
+        </div>
+        <div className="grid grid-cols-2 gap-md">
+          <div>
+            <label className="label">Console login email (optional)</label>
+            <input
+              className="input"
+              placeholder="defaults to impersonation email"
+              value={creds.consoleEmail}
+              onChange={(e) => setCreds({ ...creds, consoleEmail: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="label">Recovery email</label>
+            <input
+              className="input"
+              placeholder="for 'verify it's you' challenges"
+              value={creds.recoveryEmail}
+              onChange={(e) => setCreds({ ...creds, recoveryEmail: e.target.value })}
+            />
+          </div>
+        </div>
+        <div>
+          <label className="label">Console password (optional override)</label>
+          <input
+            type="password"
+            autoComplete="new-password"
+            className="input"
+            placeholder="leave blank — uses the stored account password above"
+            value={creds.consolePassword}
+            onChange={(e) => setCreds({ ...creds, consolePassword: e.target.value })}
+          />
+        </div>
+        <div className="flex items-center gap-sm">
+          <button
+            type="button"
+            className="btn-primary"
+            onClick={() => {
+              setError(null);
+              credSave.mutate();
+            }}
+            disabled={credSave.isPending}
+          >
+            {credSave.isPending ? "Saving..." : "Save credentials"}
+          </button>
+          {credSaved && <span className="text-caption text-status-active-text">Saved ✓</span>}
+        </div>
+      </div>
     </div>
   );
 }

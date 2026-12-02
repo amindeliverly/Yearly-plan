@@ -4,6 +4,7 @@ import { logger } from "../../lib/logger.js";
 import { NotFoundError, AppError } from "../../lib/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { cancelOrder } from "../orders/orderCancellation.service.js";
+import { stripeConfigured } from "./stripe.client.js";
 
 function addDays(d: Date, days: number): Date {
   const next = new Date(d);
@@ -17,6 +18,12 @@ function addDays(d: Date, days: number): Date {
  * BILLING_NEW_ORDER_DELETE_DAYS (default 9), permanently delete.
  */
 export async function scheduleStripeNewOrder(orderId: string) {
+  // Without Stripe there is no way for the client to pay, so never arm the
+  // auto-suspend / auto-delete timers (they would delete a paying client).
+  if (!stripeConfigured()) {
+    logger.warn({ orderId }, "Stripe is not configured; new-order auto-suspend/delete timers not set");
+    return;
+  }
   const now = new Date();
   await prisma.order.update({
     where: { id: orderId },
@@ -170,10 +177,15 @@ export async function lifecycleDeleteOrder(
  * Skips manual orders (those rely on staff alerts, not auto-action).
  */
 export async function runDueSuspensions() {
+  if (!stripeConfigured()) return { checked: 0, suspended: 0, skipped: "stripe_not_configured" };
   const now = new Date();
   const due = await prisma.order.findMany({
     where: {
       paymentMethod: "stripe",
+      // only orders that really went through Stripe (a payment link exists) and
+      // were not marked paid by hand
+      stripePayment: { isNot: null },
+      manuallyPaid: false,
       scheduledSuspendAt: { not: null, lte: now },
       status: { in: ["active", "partially_active", "pending"] },
     },
@@ -197,10 +209,14 @@ export async function runDueSuspensions() {
  * Find Stripe-paid orders whose scheduledDeleteAt has passed and delete them.
  */
 export async function runDueDeletions() {
+  // Never auto-delete a client while Stripe can't take their payment.
+  if (!stripeConfigured()) return { checked: 0, deleted: 0, skipped: "stripe_not_configured" };
   const now = new Date();
   const due = await prisma.order.findMany({
     where: {
       paymentMethod: "stripe",
+      stripePayment: { isNot: null },
+      manuallyPaid: false,
       scheduledDeleteAt: { not: null, lte: now },
       status: { in: ["suspended", "pending_delete", "pending"] },
     },

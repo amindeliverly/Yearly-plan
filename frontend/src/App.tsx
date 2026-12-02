@@ -12,6 +12,8 @@ import BulkImportAdmins from "./pages/BulkImportAdmins";
 import DomainHealth from "./pages/DomainHealth";
 import Staff from "./pages/Staff";
 import Permissions from "./pages/Permissions";
+import SystemDomains from "./pages/SystemDomains";
+import Settings from "./pages/Settings";
 import Employees from "./pages/Employees";
 import BillingDashboard from "./pages/BillingDashboard";
 import Orders from "./pages/Orders";
@@ -27,6 +29,9 @@ import TransferClient from "./pages/TransferClient";
 import JobQueue, { JobDetail } from "./pages/JobQueue";
 import AuditLog from "./pages/AuditLog";
 import Renewals from "./pages/Renewals";
+import Migrations from "./pages/Migrations";
+import MigrationDetail from "./pages/MigrationDetail";
+import Proxies from "./pages/Proxies";
 
 export default function App() {
   return (
@@ -52,6 +57,14 @@ export default function App() {
           />
           <Route path="domain-health" element={<DomainHealth />} />
           <Route path="staff" element={<Staff />} />
+          <Route
+            path="system-domains"
+            element={<RequireRole min="admin"><SystemDomains /></RequireRole>}
+          />
+          <Route
+            path="settings"
+            element={<RequireRole min="admin"><Settings /></RequireRole>}
+          />
           <Route path="permissions" element={<Permissions />} />
           <Route path="employees" element={<Employees />} />
           <Route path="billing/pending" element={<BillingDashboard tab="pending-bills" />} />
@@ -76,6 +89,9 @@ export default function App() {
             path="transfer"
             element={<RequireRole min="admin"><TransferClient /></RequireRole>}
           />
+          <Route path="migrations" element={<Migrations />} />
+          <Route path="migrations/:id" element={<MigrationDetail />} />
+          <Route path="proxies" element={<RequireRole min="admin"><Proxies /></RequireRole>} />
           <Route path="jobs" element={<JobQueue />} />
           <Route path="jobs/:id" element={<JobDetail />} />
           <Route

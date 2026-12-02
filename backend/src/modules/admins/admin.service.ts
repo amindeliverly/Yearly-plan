@@ -1,7 +1,10 @@
 import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
-import type { AdminAccountStatus, Prisma } from "@prisma/client";
+import { upsertProjectByName } from "../projects/project.repo.js";
+import { listPoolCandidates } from "./poolEligibility.js";
+import { ACCESS_PROBLEMS } from "./poolOperator.js";
+import { Prisma, type AdminAccountStatus } from "@prisma/client";
 
 export interface CreateAdminInput {
   displayName: string;
@@ -19,6 +22,8 @@ export interface CreateAdminInput {
   skuId?: string;
   productId?: string;
   notes?: string;
+  /** Recovery email Google may ask for when the operator admin signs in (optional). */
+  recoveryEmail?: string;
 }
 
 /** Derive the workspace domain from an email address (the part after '@'), lowercased. */
@@ -53,6 +58,10 @@ export async function createAdmin(input: CreateAdminInput) {
     throw new ConflictError("Admin with this email or domain already exists");
   }
 
+  const project = input.projectName?.trim()
+    ? await upsertProjectByName(input.projectName)
+    : null;
+
   return prisma.adminAccount.create({
     data: {
       displayName: input.displayName,
@@ -60,9 +69,11 @@ export async function createAdmin(input: CreateAdminInput) {
       domain,
       impersonationEmail: input.impersonationEmail.toLowerCase(),
       projectName: input.projectName || null,
+      projectId: project?.id ?? null,
       projectSheet: input.projectSheet || null,
       password: input.password || null,
       provider: input.provider || null,
+      recoveryEmail: input.recoveryEmail?.trim() ? input.recoveryEmail.trim().toLowerCase() : null,
       adminCreatedAt: parseAdminDate(input.adminCreatedAt),
       customerId: input.customerId,
       totalLicenses: input.totalLicenses ?? 20,
@@ -87,9 +98,18 @@ export interface UpdateAdminInput {
   password?: string;
   provider?: string;
   adminCreatedAt?: Date | string | null;
+  consoleEmail?: string;
+  consolePassword?: string;
+  recoveryEmail?: string;
 }
 
 export async function updateAdmin(id: string, input: UpdateAdminInput) {
+  const current = await prisma.adminAccount.findUnique({
+    where: { id },
+    select: { impersonationEmail: true, projectName: true },
+  });
+  if (!current) throw new NotFoundError("Admin account");
+
   const data: Prisma.AdminAccountUpdateInput = {};
   if (input.displayName !== undefined) data.displayName = input.displayName;
   if (input.status !== undefined) data.status = input.status;
@@ -97,11 +117,29 @@ export async function updateAdmin(id: string, input: UpdateAdminInput) {
   if (input.notes !== undefined) data.notes = input.notes;
   if (input.customerId !== undefined) data.customerId = input.customerId;
   if (input.impersonationEmail !== undefined) {
-    data.impersonationEmail = input.impersonationEmail.toLowerCase();
+    const imp = input.impersonationEmail.toLowerCase();
+    data.impersonationEmail = imp;
+    // A new admin means the old access result no longer applies: let the next
+    // sweep or audit check the pool again.
+    if (imp !== current.impersonationEmail.toLowerCase()) {
+      data.accessStatus = null;
+      data.accessError = null;
+      data.accessCheckedAt = null;
+    }
   }
   if (input.skuId !== undefined) data.skuId = input.skuId || null;
   if (input.productId !== undefined) data.productId = input.productId || null;
-  if (input.projectName !== undefined) data.projectName = input.projectName || null;
+  if (input.projectName !== undefined) {
+    // Keep the project link in step with the name (Projects, Cancel project and
+    // the client import all group by it).
+    const name = input.projectName?.trim() || null;
+    if (name !== (current.projectName?.trim() || null)) {
+      data.projectName = name;
+      data.project = name
+        ? { connect: { id: (await upsertProjectByName(name))!.id } }
+        : { disconnect: true };
+    }
+  }
   if (input.projectSheet !== undefined) data.projectSheet = input.projectSheet || null;
   if (input.provider !== undefined) data.provider = input.provider || null;
   if (input.adminCreatedAt !== undefined) {
@@ -110,6 +148,18 @@ export async function updateAdmin(id: string, input: UpdateAdminInput) {
   // Password: only overwrite when a non-empty value is supplied (blank = keep existing).
   if (input.password !== undefined && input.password !== "") {
     data.password = input.password;
+  }
+  // Browser-automation credentials (all optional; console* fall back to
+  // impersonationEmail / password when null). consolePassword is a write-only
+  // secret — only overwrite on a non-empty value.
+  if (input.consoleEmail !== undefined) {
+    data.consoleEmail = input.consoleEmail ? input.consoleEmail.toLowerCase() : null;
+  }
+  if (input.recoveryEmail !== undefined) {
+    data.recoveryEmail = input.recoveryEmail ? input.recoveryEmail.toLowerCase() : null;
+  }
+  if (input.consolePassword !== undefined && input.consolePassword !== "") {
+    data.consolePassword = input.consolePassword;
   }
 
   try {
@@ -188,17 +238,61 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
   };
 }
 
+/**
+ * Pool filter by the last access check (sync or audit):
+ *   ok | problem (no access) | unchecked | empty (reachable, no users besides our admin)
+ *   or one exact status (admin_missing, dwd_missing, not_admin, suspended, error)
+ */
+export type AccessFilter =
+  | "ok"
+  | "problem"
+  | "unchecked"
+  | "empty"
+  | "admin_missing"
+  | "dwd_missing"
+  | "not_admin"
+  | "suspended"
+  | "error";
+
 export interface ListAdminsQuery {
   status?: AdminAccountStatus;
   search?: string;
+  access?: AccessFilter;
   limit?: number;
   offset?: number;
   orderBy?: "free_licenses_asc" | "free_licenses_desc" | "name";
 }
 
+function accessCondition(access: AccessFilter): Prisma.Sql {
+  switch (access) {
+    case "ok":
+      return Prisma.sql`a.access_status = 'ok'`;
+    case "problem":
+      return Prisma.sql`a.access_status IN (${Prisma.join([...ACCESS_PROBLEMS, "error"])})`;
+    case "unchecked":
+      return Prisma.sql`a.access_status IS NULL`;
+    case "empty":
+      // ready for a new client: active, reachable, no users besides our admin
+      return Prisma.sql`a.status::text = 'active' AND a.access_status = 'ok' AND a.workspace_user_count = 0`;
+    default:
+      return Prisma.sql`a.access_status = ${access}`;
+  }
+}
+
 export async function listAdmins(q: ListAdminsQuery = {}) {
-  const limit = Math.min(q.limit ?? 50, 1000);
+  const limit = Math.min(q.limit ?? 50, 2000);
   const offset = q.offset ?? 0;
+
+  const conds: Prisma.Sql[] = [];
+  if (q.status) conds.push(Prisma.sql`a.status::text = ${q.status}`);
+  if (q.search) {
+    const s = `%${q.search}%`;
+    conds.push(
+      Prisma.sql`(a.display_name ILIKE ${s} OR a.domain ILIKE ${s} OR a.primary_email ILIKE ${s} OR a.project_name ILIKE ${s})`,
+    );
+  }
+  if (q.access) conds.push(accessCondition(q.access));
+  const where = conds.length ? Prisma.sql`WHERE ${Prisma.join(conds, " AND ")}` : Prisma.empty;
 
   const rows = await prisma.$queryRaw<Array<{
     id: string;
@@ -216,6 +310,11 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
     project_sheet: string | null;
     provider: string | null;
     admin_created_at: Date | null;
+    access_status: string | null;
+    access_checked_at: Date | null;
+    access_error: string | null;
+    workspace_user_count: number | null;
+    workspace_admin_count: number | null;
   }>>`
     SELECT
       a.id,
@@ -232,12 +331,15 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
       a.project_name,
       a.project_sheet,
       a.provider,
-      a.admin_created_at
+      a.admin_created_at,
+      a.access_status,
+      a.access_checked_at,
+      a.access_error,
+      a.workspace_user_count,
+      a.workspace_admin_count
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
-    WHERE
-      (${q.status ?? null}::text IS NULL OR a.status::text = ${q.status ?? null})
-      AND (${q.search ?? null}::text IS NULL OR a.display_name ILIKE '%' || ${q.search ?? null} || '%' OR a.domain ILIKE '%' || ${q.search ?? null} || '%' OR a.primary_email ILIKE '%' || ${q.search ?? null} || '%')
+    ${where}
     ORDER BY
       CASE WHEN ${q.orderBy ?? "free_licenses_desc"} = 'free_licenses_asc' THEN COALESCE(s.free_licenses, a.total_licenses) END ASC,
       CASE WHEN ${q.orderBy ?? "free_licenses_desc"} = 'free_licenses_desc' THEN COALESCE(s.free_licenses, a.total_licenses) END DESC,
@@ -246,11 +348,9 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
     OFFSET ${offset}
   `;
 
-  const total = await prisma.adminAccount.count({
-    where: {
-      ...(q.status && { status: q.status }),
-    },
-  });
+  const [{ count: total }] = await prisma.$queryRaw<[{ count: number }]>`
+    SELECT COUNT(*)::int AS count FROM admin_accounts a ${where}
+  `;
 
   return { items: rows, total, limit, offset };
 }
@@ -507,15 +607,8 @@ export async function getAdminUsage(adminIds: string[]) {
   });
 }
 
+/** Legacy client flow: an empty, reachable pool with a free seat (see poolEligibility). */
 export async function pickBestAdminForProvision(): Promise<string | null> {
-  const rows = await prisma.$queryRaw<Array<{ id: string; free_licenses: number }>>`
-    SELECT a.id, COALESCE(s.free_licenses, a.total_licenses) AS free_licenses
-    FROM admin_accounts a
-    LEFT JOIN current_license_status s ON s.admin_account_id = a.id
-    WHERE a.status = 'active'
-      AND COALESCE(s.free_licenses, a.total_licenses) > 0
-    ORDER BY free_licenses DESC, RANDOM()
-    LIMIT 1
-  `;
-  return rows[0]?.id ?? null;
+  const pick = (await listPoolCandidates()).find((c) => c.eligible && c.freeLicenses > 0);
+  return pick?.id ?? null;
 }

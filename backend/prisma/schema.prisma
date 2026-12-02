@@ -19,8 +19,29 @@ model AdminAccount {
   impersonationEmail  String   @map("impersonation_email")
   projectName         String?  @map("project_name")
   projectSheet        String?  @map("project_sheet")
+  projectId           String?  @map("project_id")
+  isPlaceholder       Boolean  @default(false) @map("is_placeholder")
+  placeholderEmail    String?  @map("placeholder_email")
+  placeholderDomain   String?  @map("placeholder_domain")
+  idleSince           DateTime? @map("idle_since")
   password            String?
   provider            String?
+  // Browser-automation (Change primary domain) credentials. Fall back to
+  // impersonationEmail / password when the console-specific values are null.
+  consoleEmail        String?  @map("console_email")
+  consolePassword     String?  @map("console_password")
+  recoveryEmail       String?  @map("recovery_email")
+  proxyId             String?  @map("proxy_id")
+  // Pool access audit: can the system still act in this workspace, and who lives in it.
+  // accessStatus: ok | admin_missing | dwd_missing | not_admin | suspended | error (null = never checked)
+  accessStatus        String?   @map("access_status")
+  accessCheckedAt     DateTime? @map("access_checked_at")
+  accessError         String?   @map("access_error")
+  // Users / super-admins in the workspace other than our operator admin, at the last check.
+  workspaceUserCount  Int?      @map("workspace_user_count")
+  workspaceAdminCount Int?      @map("workspace_admin_count")
+  // [{ domain, isPrimary, verified }] from the last audit
+  workspaceDomains    Json?     @map("workspace_domains")
   adminCreatedAt      DateTime? @map("admin_created_at")
   status              AdminAccountStatus @default(active)
   totalLicenses       Int      @default(20) @map("total_licenses")
@@ -36,10 +57,40 @@ model AdminAccount {
   clientDomains       ClientDomain[]
   orderDomains        OrderDomain[]
   orderUsers          OrderUser[]
+  project             Project?      @relation(fields: [projectId], references: [id])
+  poolEvents          AdminPoolEvent[]
+  migrationTasks      MigrationTask[]
+  workspaceUsers      PoolWorkspaceUser[]
+  proxy               Proxy?        @relation(fields: [proxyId], references: [id])
 
   @@index([status])
   @@index([domain])
+  @@index([projectId])
+  @@index([accessStatus])
   @@map("admin_accounts")
+}
+
+/// Users found in a pool's Google Workspace by the last access audit (replaced on each audit).
+model PoolWorkspaceUser {
+  id               String    @id @default(uuid())
+  adminAccountId   String    @map("admin_account_id")
+  email            String
+  fullName         String?   @map("full_name")
+  googleUserId     String?   @map("google_user_id")
+  isAdmin          Boolean   @default(false) @map("is_admin")
+  isDelegatedAdmin Boolean   @default(false) @map("is_delegated_admin")
+  isOperator       Boolean   @default(false) @map("is_operator")
+  suspended        Boolean   @default(false)
+  orgUnitPath      String?   @map("org_unit_path")
+  googleCreatedAt  DateTime? @map("google_created_at")
+  lastLoginAt      DateTime? @map("last_login_at")
+  auditedAt        DateTime  @default(now()) @map("audited_at")
+
+  adminAccount     AdminAccount @relation(fields: [adminAccountId], references: [id], onDelete: Cascade)
+
+  @@unique([adminAccountId, email])
+  @@index([email])
+  @@map("pool_workspace_users")
 }
 
 enum AdminAccountStatus {
@@ -136,7 +187,8 @@ model Order {
   dealClosedById      String?  @map("deal_closed_by_id")
 
   // Billing
-  paymentMethod       PaymentMethod @default(stripe) @map("payment_method")
+  // Manual by default: Stripe orders auto-suspend and auto-delete when unpaid.
+  paymentMethod       PaymentMethod @default(manual) @map("payment_method")
   manualPaymentGateway  ManualPaymentGateway? @map("manual_payment_gateway")
   manualBillingInfo     String? @map("manual_billing_info")
   manuallyPaid          Boolean @default(false) @map("manually_paid")
@@ -234,6 +286,7 @@ enum OrderDomainStatus {
   pending_provision
   provisioning
   active
+  cancelling
   failed
   cancelled
 }
@@ -254,6 +307,7 @@ model OrderUser {
   googleUserId        String?  @map("google_user_id")
   tempPassword        String?  @map("temp_password")
   passwordIsPermanent Boolean  @default(false) @map("password_is_permanent")
+  isWorkspaceAdmin  Boolean  @default(false) @map("is_workspace_admin")
   status            OrderUserStatus @default(pending)
   provisionedAt     DateTime? @map("provisioned_at")
   deletedAt         DateTime? @map("deleted_at")
@@ -302,6 +356,78 @@ model ClientDomain {
   @@index([domain])
   @@index([clientId])
   @@map("client_domains")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// System Domains — domains WE own, used to mint placeholder sub-domains that
+// keep an idle admin pool alive (a Google workspace must always have a
+// super-admin). The rotation engine adds `avail-<poolId>.<domain>` to an
+// emptied pool and grants a placeholder super-admin there; that seat is counted
+// as FREE (available for resale), not sold.
+// ─────────────────────────────────────────────────────────────────────────────
+model SystemDomain {
+  id        String   @id @default(uuid())
+  domain    String   @unique
+  label     String?
+  active    Boolean  @default(true)
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("system_domains")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Project — a first-class grouping of admin pools acquired/deployed together
+// (the "project order"). Each has a human code (PRJ-0001) shown as its order id.
+// Pools link via AdminAccount.projectId; projectName is kept in sync for the
+// existing free-text views.
+// ─────────────────────────────────────────────────────────────────────────────
+model Project {
+  id        String   @id @default(uuid())
+  code      String   @unique
+  name      String   @unique
+  notes     String?
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  admins    AdminAccount[]
+
+  @@map("projects")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Settings — small key/value store for operator-tunable values (e.g. the cancel
+// grace period in days, editable from the dashboard).
+// ─────────────────────────────────────────────────────────────────────────────
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@map("settings")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// AdminPoolEvent — the "life journey" of an admin pool: every time it takes on a
+// client/project, grants a super-admin, rotates to a placeholder, or is
+// reclaimed. Powers the per-pool timeline.
+// ─────────────────────────────────────────────────────────────────────────────
+model AdminPoolEvent {
+  id             String   @id @default(uuid())
+  adminAccountId String   @map("admin_account_id")
+  eventType      String   @map("event_type")
+  projectName    String?  @map("project_name")
+  clientLabel    String?  @map("client_label")
+  adminEmail     String?  @map("admin_email")
+  detail         String?
+  createdAt      DateTime @default(now()) @map("created_at")
+
+  adminAccount   AdminAccount @relation(fields: [adminAccountId], references: [id], onDelete: Cascade)
+
+  @@index([adminAccountId])
+  @@index([createdAt])
+  @@map("admin_pool_events")
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -587,4 +713,101 @@ model StripeWebhookEvent {
   @@index([eventType])
   @@index([processedAt])
   @@map("stripe_webhook_events")
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Migrations — a batch (single or multiple admin pools) whose primary domain is
+// being recycled onto a system sub-domain (browser automation). A MigrationRun
+// groups tasks triggered together; each MigrationTask tracks one pool's steps so
+// operators can see exactly what succeeded / failed / is pending, with per-step
+// screenshots for debugging.
+// ─────────────────────────────────────────────────────────────────────────────
+model MigrationRun {
+  id             String   @id @default(uuid())
+  label          String
+  projectName    String?  @map("project_name")
+  kind           String   @default("primary_swap")
+  status         MigrationRunStatus @default(running)
+  totalTasks     Int      @default(0) @map("total_tasks")
+  createdById    String?  @map("created_by_id")
+  createdByEmail String?  @map("created_by_email")
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  tasks          MigrationTask[]
+
+  @@index([status])
+  @@index([createdAt])
+  @@map("migration_runs")
+}
+
+model MigrationTask {
+  id              String   @id @default(uuid())
+  migrationRunId  String   @map("migration_run_id")
+  adminAccountId  String   @map("admin_account_id")
+  orderDomainId   String?  @map("order_domain_id")
+  clientDomain    String   @map("client_domain")
+  targetSubdomain String?  @map("target_subdomain")
+  status          MigrationTaskStatus @default(pending)
+  currentStep     String?  @map("current_step")
+  steps           Json     @default("[]")
+  errorMessage    String?  @map("error_message")
+  attempts        Int      @default(0)
+  nextAttemptAt   DateTime? @map("next_attempt_at")
+  claimToken      String?  @map("claim_token")
+  startedAt       DateTime? @map("started_at")
+  finishedAt      DateTime? @map("finished_at")
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  migrationRun    MigrationRun @relation(fields: [migrationRunId], references: [id], onDelete: Cascade)
+  adminAccount    AdminAccount @relation(fields: [adminAccountId], references: [id])
+
+  @@index([status, nextAttemptAt])
+  @@index([migrationRunId])
+  @@index([adminAccountId])
+  @@map("migration_tasks")
+}
+
+enum MigrationRunStatus {
+  running
+  completed
+  partial
+  failed
+}
+
+enum MigrationTaskStatus {
+  pending
+  running
+  waiting
+  succeeded
+  failed
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Proxies — egress IPs for the browser automation. Google hard-blocks automated
+// sign-in from datacenter IPs, so each browser worker routes through a
+// residential/mobile proxy. A pool sticks to one proxy (stable IP → the Google
+// session persists) via AdminAccount.proxyId.
+// ─────────────────────────────────────────────────────────────────────────────
+model Proxy {
+  id          String   @id @default(uuid())
+  label       String
+  protocol    String   @default("http")
+  host        String
+  port        Int
+  username    String?
+  password    String?
+  active      Boolean  @default(true)
+  status      String   @default("unknown")
+  lastError   String?  @map("last_error")
+  egressIp    String?  @map("egress_ip")
+  lastUsedAt  DateTime? @map("last_used_at")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+
+  admins      AdminAccount[]
+
+  @@index([active])
+  @@map("proxies")
 }

@@ -13,10 +13,16 @@ import {
 } from "./billing.controller.js";
 import { requireAuth, requireRole } from "../auth/auth.middleware.js";
 import { asyncHandler } from "../../lib/asyncHandler.js";
+import { stripeConfigured } from "./stripe.client.js";
 
 export const billingRouter = Router();
 
 billingRouter.use(requireAuth);
+
+/** Server-wide billing setup the dashboard needs before creating an order. */
+billingRouter.get("/config", requireRole("read_only"), (_req, res) => {
+  res.json({ stripeConfigured: stripeConfigured() });
+});
 
 billingRouter.get(
   "/orders/:orderId",

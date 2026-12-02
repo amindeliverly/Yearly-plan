@@ -46,6 +46,16 @@ export class CapacityError extends AppError {
   }
 }
 
+/** The system can't act in a pool's workspace (admin gone, no DWD, not an admin, suspended). */
+export class PoolAccessError extends AppError {
+  constructor(
+    public readonly accessStatus: string,
+    message: string,
+  ) {
+    super(409, "POOL_ACCESS", message);
+  }
+}
+
 export class GoogleApiError extends AppError {
   constructor(message: string, details?: unknown) {
     super(502, "GOOGLE_API_ERROR", message, details);

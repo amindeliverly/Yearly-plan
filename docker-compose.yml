@@ -23,6 +23,10 @@ services:
     image: redis:7-alpine
     container_name: alms-redis
     restart: unless-stopped
+    # Hard cap so a runaway queue can never again outgrow the VPS RAM (it hit
+    # 6.4 GB on a 7.8 GB box and crash-looped). noeviction: BullMQ must never
+    # have keys silently evicted — writes fail loudly instead.
+    command: ["redis-server", "--maxmemory", "1gb", "--maxmemory-policy", "noeviction"]
     ports:
       - "127.0.0.1:6379:6379"
     volumes:

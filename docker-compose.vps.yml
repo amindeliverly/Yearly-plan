@@ -6,11 +6,16 @@
 services:
   # The production backend image only ships compiled JS (dist/) + prod deps,
   # so run the COMPILED workers with node instead of `npm run workers` (tsx watch).
+  # Wrapped in xvfb-run so the "Change primary domain" browser automation can run
+  # Chrome headed under a virtual X display (Google blocks headless sign-in).
   worker:
-    command: sh -c "node dist/workers/licenseSyncWorker.js & node dist/workers/provisionWorker.js & node dist/workers/notificationWorker.js & node dist/workers/billingLifecycleWorker.js & wait"
+    command: sh /app/run-workers.sh
+    volumes:
+      - pd_profiles:/app/.pd-profiles
 
-  # Cloudflare tunnel: serves https://dashboard.annualreachoutly.com from the
-  # frontend container (which proxies /api and /auth to the backend). No public
+  # Cloudflare tunnel: serves https://dashboard.testdeliverly.xyz (and the older
+  # dashboard.annualreachoutly.com) from the frontend container, which proxies
+  # /api and /auth to the backend. Hostnames live in cloudflared/config.yml. No public
   # ports are opened on the VPS — the tunnel is an outbound connection.
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -35,3 +40,7 @@ services:
         condition: service_healthy
     restart: "no"
     profiles: ["tools"]
+
+volumes:
+  # persists per-admin Chrome profiles (cookies) for the primary-domain automation
+  pd_profiles:
