@@ -28,7 +28,10 @@ const worker = new Worker(
   },
   {
     connection: redis,
-    concurrency: 50,
+    // Each job needs database connections (snapshot, view refresh, status). The
+    // worker's Prisma pool is small (5 on this VPS), so 50 parallel jobs mostly
+    // timed out waiting for a connection and retried; 10 finishes the sweep faster.
+    concurrency: 10,
   },
 );
 

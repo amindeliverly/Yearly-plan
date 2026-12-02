@@ -55,8 +55,12 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
   const customer = admin.customerId ?? "my_customer";
   const now = new Date();
 
+  // Only a failure talking to Google says something about access. Database errors
+  // (e.g. a busy connection pool) are thrown as-is so the job retries without
+  // marking the pool "Check failed".
+  const rows: Prisma.PoolWorkspaceUserCreateManyInput[] = [];
+  let domains: WorkspaceDomain[];
   try {
-    const rows: Prisma.PoolWorkspaceUserCreateManyInput[] = [];
     let pageToken: string | undefined;
     let pages = 0;
     do {
@@ -87,34 +91,13 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
     } while (pageToken && pages < 40);
 
     const domRes = await callGoogleApi(imp, async ({ directory }) => directory.domains.list({ customer }));
-    const domains: WorkspaceDomain[] = (domRes.data.domains ?? [])
+    domains = (domRes.data.domains ?? [])
       .filter((d) => !!d.domainName)
       .map((d) => ({
         domain: d.domainName!.toLowerCase(),
         isPrimary: d.isPrimary === true,
         verified: d.verified === true,
       }));
-
-    const userCount = rows.filter((r) => !r.isOperator).length;
-    const adminCount = rows.filter((r) => !r.isOperator && r.isAdmin).length;
-
-    await prisma.$transaction([
-      prisma.poolWorkspaceUser.deleteMany({ where: { adminAccountId } }),
-      prisma.poolWorkspaceUser.createMany({ data: rows, skipDuplicates: true }),
-      prisma.adminAccount.update({
-        where: { id: adminAccountId },
-        data: {
-          accessStatus: "ok",
-          accessCheckedAt: now,
-          accessError: null,
-          workspaceUserCount: userCount,
-          workspaceAdminCount: adminCount,
-          workspaceDomains: domains as unknown as Prisma.InputJsonValue,
-        },
-      }),
-    ]);
-    await noteAccessChange(adminAccountId, admin.accessStatus, "ok", null);
-    return { adminAccountId, accessStatus: "ok", accessError: null, userCount, adminCount, domains };
   } catch (e) {
     const { status, message } = classifyAccessError(e);
     await prisma.adminAccount.update({
@@ -131,6 +114,27 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
       domains: (admin.workspaceDomains as unknown as WorkspaceDomain[] | null) ?? [],
     };
   }
+
+  const userCount = rows.filter((r) => !r.isOperator).length;
+  const adminCount = rows.filter((r) => !r.isOperator && r.isAdmin).length;
+
+  await prisma.$transaction([
+    prisma.poolWorkspaceUser.deleteMany({ where: { adminAccountId } }),
+    prisma.poolWorkspaceUser.createMany({ data: rows, skipDuplicates: true }),
+    prisma.adminAccount.update({
+      where: { id: adminAccountId },
+      data: {
+        accessStatus: "ok",
+        accessCheckedAt: now,
+        accessError: null,
+        workspaceUserCount: userCount,
+        workspaceAdminCount: adminCount,
+        workspaceDomains: domains as unknown as Prisma.InputJsonValue,
+      },
+    }),
+  ]);
+  await noteAccessChange(adminAccountId, admin.accessStatus, "ok", null);
+  return { adminAccountId, accessStatus: "ok", accessError: null, userCount, adminCount, domains };
 }
 
 /** Journal access being lost or regained (not every routine re-check). */
