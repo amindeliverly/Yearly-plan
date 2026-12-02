@@ -1,22 +1,43 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { clientMutations, clients, orders } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
+import PageHeader from "../components/PageHeader";
+import StatCard from "../components/StatCard";
+import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
-import type { OrderStatus } from "../api/types";
+import { formatDate, formatMoney } from "../lib/format";
+import type { Client, OrderStatus } from "../api/types";
 
-const ORDER_BADGE: Record<OrderStatus, string> = {
-  pending: "bg-bg-muted text-text-secondary border-border-base",
-  provisioning: "bg-info-bg text-status-pending-text border-info/20",
-  active: "bg-success-bg text-status-active-text border-success/20",
-  partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
-  cancelled: "bg-bg-muted text-text-muted border-border-base",
-  expired: "bg-danger-bg text-status-failed-text border-danger/20",
-  suspended: "bg-warning-bg text-status-warning-text border-warning/20",
-  pending_delete: "bg-danger-bg text-status-failed-text border-danger/20",
-  deleted: "bg-bg-muted text-text-muted border-border-base",
+const ORDER_TONE: Record<OrderStatus, DotTone> = {
+  pending: "neutral",
+  provisioning: "brand",
+  active: "success",
+  partially_active: "warning",
+  cancelled: "neutral",
+  expired: "danger",
+  suspended: "warning",
+  pending_delete: "danger",
+  deleted: "neutral",
 };
+
+const CLIENT_TONE: Record<Client["status"], DotTone> = {
+  active: "success",
+  pending_cancel: "warning",
+  // amber like a suspended order or pool: one color per status across the console
+  suspended: "warning",
+  transferred: "ink",
+  cancelled: "neutral",
+};
+
+function humanize(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function ClientDetail() {
   const { id } = useParams<{ id: string }>();
@@ -52,207 +73,176 @@ export default function ClientDetail() {
   });
 
   if (client.isLoading) {
-    return <div className="text-text-muted">Loading...</div>;
+    return <div className="text-body text-text-muted">Loading client…</div>;
   }
   if (!client.data) {
-    return <div className="text-text-muted">Not found</div>;
+    return <div className="text-body text-text-muted">Client not found</div>;
   }
   const c = client.data;
 
   return (
-    <div className="flex flex-col gap-lg">
-      <Link
-        to="/clients"
-        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
-      >
-        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
-        Back to clients
-      </Link>
+    <div>
+      <PageHeader
+        back={{ to: "/clients", label: "Clients" }}
+        title={c.fullName}
+        subtitle={<span className="font-mono">{c.email}</span>}
+        actions={
+          perm.isAdmin &&
+          c.status !== "cancelled" && (
+            <button
+              className="btn-danger"
+              onClick={() => {
+                setDeleteError(null);
+                setShowDelete(true);
+              }}
+            >
+              Delete client
+            </button>
+          )
+        }
+      />
 
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-display font-display text-text-primary tracking-tight">
-            {c.fullName}
-          </h1>
-          <p className="text-body text-text-secondary mt-1">{c.email}</p>
-        </div>
-        {perm.isAdmin && c.status !== "cancelled" && (
-          <button
-            className="btn-danger"
-            onClick={() => {
-              setDeleteError(null);
-              setShowDelete(true);
-            }}
-          >
-            <span className="material-symbols-outlined text-[18px]">delete</span>
-            Delete client
-          </button>
-        )}
-      </div>
+      <div className="flex flex-col gap-6">
+        {summary.data && (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
+              <StatCard
+                label="Active orders"
+                value={summary.data.totals.activeOrders.toLocaleString("en-US")}
+                hint={`of ${summary.data.totals.totalOrders.toLocaleString("en-US")} in total`}
+              />
+              <StatCard
+                label="Active accounts"
+                value={summary.data.totals.activeAccounts.toLocaleString("en-US")}
+              />
+              <StatCard
+                label="MRR"
+                value={formatMoney(summary.data.totals.mrr, summary.data.totals.currency)}
+                hint={`Monthly, billed in ${summary.data.totals.currency}`}
+              />
+            </div>
 
-      {summary.data && (
-        <>
-          <div className="grid grid-cols-4 gap-md">
-            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
-              <div className="text-caption uppercase tracking-wider text-text-muted">
-                Active Orders
-              </div>
-              <div className="text-h2 font-display mt-1 text-text-primary">
-                {summary.data.totals.activeOrders}
-                <span className="text-caption text-text-muted ml-1">
-                  / {summary.data.totals.totalOrders} total
-                </span>
-              </div>
-            </div>
-            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
-              <div className="text-caption uppercase tracking-wider text-text-muted">
-                Active Accounts
-              </div>
-              <div className="text-h2 font-display mt-1 text-text-primary">
-                {summary.data.totals.activeAccounts}
-              </div>
-            </div>
-            <div className="bg-success-bg border border-success/20 rounded-lg p-md shadow-sm">
-              <div className="text-caption uppercase tracking-wider text-status-active-text flex items-center gap-1">
-                <span className="material-symbols-outlined text-[14px]">attach_money</span>
-                MRR
-              </div>
-              <div className="text-h2 font-display mt-1 text-status-active-text">
-                {summary.data.totals.currency} {summary.data.totals.mrr.toFixed(2)}
-              </div>
-            </div>
-            <div className="bg-bg-surface border border-border-base rounded-lg p-md shadow-sm">
-              <div className="text-caption uppercase tracking-wider text-text-muted">Currency</div>
-              <div className="text-h2 font-display mt-1 text-text-primary">
-                {summary.data.totals.currency}
-              </div>
-            </div>
-          </div>
-
-          {(summary.data.alerts.pendingPayment > 0 ||
-            summary.data.alerts.failedPayment > 0 ||
-            summary.data.alerts.suspended > 0) && (
-            <div className="bg-warning-bg border border-warning/20 rounded-xl shadow-sm p-md flex flex-wrap items-center gap-md">
-              <span className="material-symbols-outlined text-[24px] text-status-warning-text">
-                warning
-              </span>
-              <div className="flex flex-wrap gap-md text-body">
+            {(summary.data.alerts.pendingPayment > 0 ||
+              summary.data.alerts.failedPayment > 0 ||
+              summary.data.alerts.suspended > 0) && (
+              <div className="flex flex-wrap items-center gap-x-6 gap-y-2 rounded-xl border border-border-base bg-bg-surface px-5 py-3">
+                <span className="text-label text-text-primary">Needs attention</span>
                 {summary.data.alerts.pendingPayment > 0 && (
-                  <div className="flex items-center gap-1">
-                    <span className="font-semibold text-status-warning-text">
-                      {summary.data.alerts.pendingPayment}
-                    </span>
-                    <span className="text-text-secondary">pending payment</span>
-                  </div>
+                  <StatusDot tone="warning" className="tabular-nums text-text-secondary">
+                    {summary.data.alerts.pendingPayment} pending payment
+                  </StatusDot>
                 )}
                 {summary.data.alerts.failedPayment > 0 && (
-                  <div className="flex items-center gap-1">
-                    <span className="font-semibold text-status-failed-text">
-                      {summary.data.alerts.failedPayment}
-                    </span>
-                    <span className="text-text-secondary">failed payment</span>
-                  </div>
+                  <StatusDot tone="danger" className="tabular-nums text-text-secondary">
+                    {summary.data.alerts.failedPayment} failed payment
+                  </StatusDot>
                 )}
                 {summary.data.alerts.suspended > 0 && (
-                  <div className="flex items-center gap-1">
-                    <span className="font-semibold text-status-failed-text">
-                      {summary.data.alerts.suspended}
-                    </span>
-                    <span className="text-text-secondary">suspended</span>
-                  </div>
+                  <StatusDot tone="warning" className="tabular-nums text-text-secondary">
+                    {summary.data.alerts.suspended} suspended
+                  </StatusDot>
                 )}
               </div>
-            </div>
-          )}
-        </>
-      )}
-
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
-        <h2 className="text-h3 font-h3 text-text-primary mb-md">Client Info</h2>
-        <dl className="grid grid-cols-2 gap-y-sm gap-x-lg">
-          <Field label="Email" value={c.email} />
-          <Field label="Company" value={c.companyName ?? "—"} />
-          <Field label="Phone" value={c.phone ?? "—"} />
-          <Field label="Status" value={c.status} />
-        </dl>
-      </div>
-
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <div className="px-lg py-md border-b border-border-base flex items-center justify-between">
-          <h2 className="text-h3 font-h3 text-text-primary">
-            Orders ({ordersQuery.data?.total ?? 0})
-          </h2>
-          {perm.isSupport && (
-            <Link
-              to="/orders/new"
-              className="text-label text-brand-primary hover:text-brand-primary-hover inline-flex items-center gap-1"
-            >
-              <span className="material-symbols-outlined text-[16px]">add</span>
-              New order
-            </Link>
-          )}
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
-              <tr>
-                <th className="px-md py-sm font-medium">Order #</th>
-                <th className="px-md py-sm font-medium">Plan</th>
-                <th className="px-md py-sm font-medium text-right">Domains</th>
-                <th className="px-md py-sm font-medium text-right">Seats</th>
-                <th className="px-md py-sm font-medium">Status</th>
-                <th className="px-md py-sm font-medium">Created</th>
-                <th className="px-md py-sm font-medium">Renewal</th>
-              </tr>
-            </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
-              {ordersQuery.data?.items.map((o) => (
-                <tr key={o.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <Link
-                      to={`/orders/${o.id}`}
-                      className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
-                    >
-                      {o.orderNumber}
-                    </Link>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
-                    {o.subscriptionType}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-right">{o.domains.length}</td>
-                  <td className="px-md py-sm whitespace-nowrap text-right">{o.totalSeats}</td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${ORDER_BADGE[o.status]}`}>
-                      {o.status}
-                    </span>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
-                    {new Date(o.createdAt).toLocaleDateString()}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-caption text-text-muted">
-                    {new Date(o.renewalDate).toLocaleDateString()}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {(ordersQuery.data?.items.length ?? 0) === 0 && !ordersQuery.isLoading && (
-          <div className="py-xl text-center text-text-muted">No orders yet for this client.</div>
+            )}
+          </>
         )}
+
+        <section className="rounded-xl border border-border-base bg-bg-surface p-6">
+          <h2 className="mb-4 text-h3 text-text-primary">Client info</h2>
+          <dl className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-2 lg:grid-cols-4">
+            <Field label="Email" value={<span className="font-mono">{c.email}</span>} />
+            <Field label="Company" value={c.companyName ?? "—"} />
+            <Field label="Phone" value={c.phone ?? "—"} />
+            <Field
+              label="Status"
+              value={
+                <span className="inline-flex items-center gap-1.5 align-top">
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASS[CLIENT_TONE[c.status] ?? "neutral"]}`} aria-hidden />
+                  {humanize(c.status)}
+                </span>
+              }
+            />
+          </dl>
+        </section>
+
+        <section className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+          <div className="flex items-center justify-between gap-4 border-b border-border-base px-5 py-3">
+            <h2 className="flex items-baseline gap-2 text-h3 text-text-primary">
+              Orders
+              <span className="text-body tabular-nums text-text-muted">
+                {(ordersQuery.data?.total ?? 0).toLocaleString("en-US")}
+              </span>
+            </h2>
+            {perm.isSupport && (
+              <Link to="/orders/new" className="btn-secondary">
+                New order
+              </Link>
+            )}
+          </div>
+          <div className="overflow-x-auto">
+            <table className="dense-table w-full border-collapse text-left">
+              <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
+                <tr>
+                  <th className={TH}>Order</th>
+                  <th className={TH}>Plan</th>
+                  <th className={`${TH} text-right`}>Domains</th>
+                  <th className={`${TH} text-right`}>Seats</th>
+                  <th className={TH}>Status</th>
+                  <th className={TH}>Created</th>
+                  <th className={TH}>Renewal</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border-base text-body text-text-primary">
+                {ordersQuery.data?.items.map((o) => (
+                  <tr key={o.id} className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                    <td className={`${TD} whitespace-nowrap`}>
+                      <Link
+                        to={`/orders/${o.id}`}
+                        className="font-mono font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
+                      >
+                        {o.orderNumber}
+                      </Link>
+                    </td>
+                    <td className={`${TD} whitespace-nowrap text-[13px] text-text-secondary`}>
+                      {o.subscriptionType}
+                    </td>
+                    <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                      {o.domains.length.toLocaleString("en-US")}
+                    </td>
+                    <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                      {o.totalSeats.toLocaleString("en-US")}
+                    </td>
+                    <td className={`${TD} whitespace-nowrap`}>
+                      <StatusDot tone={ORDER_TONE[o.status] ?? "neutral"}>{humanize(o.status)}</StatusDot>
+                    </td>
+                    <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                      {formatDate(o.createdAt)}
+                    </td>
+                    <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                      {formatDate(o.renewalDate)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {(ordersQuery.data?.items.length ?? 0) === 0 && !ordersQuery.isLoading && (
+            <div className="py-12 text-center text-body text-text-muted">No orders for this client yet</div>
+          )}
+        </section>
       </div>
 
       <ConfirmModal
         open={showDelete}
-        title={`Delete client "${c.fullName}"?`}
+        title={`Delete client ${c.fullName}?`}
         message={
           <>
             <p>
-              The client will be marked <strong>cancelled</strong> in our system. This does NOT delete
-              their existing Google users or domains — those must be cancelled separately at the order level.
+              The client is marked cancelled in this console. Their Google users and domains stay in
+              Google until you cancel them on each order.
             </p>
             <p className="mt-2 text-caption text-text-muted">
-              If the client has active orders, the request will be rejected — cancel the orders first.
+              A client with active orders can't be deleted. Cancel those orders first.
             </p>
           </>
         }
@@ -266,11 +256,11 @@ export default function ClientDetail() {
   );
 }
 
-function Field({ label, value }: { label: string; value: string }) {
+function Field({ label, value }: { label: string; value: ReactNode }) {
   return (
-    <>
-      <dt className="text-caption text-text-muted uppercase tracking-wider">{label}</dt>
-      <dd className="text-body text-text-primary font-medium">{value}</dd>
-    </>
+    <div className="min-w-0">
+      <dt className="text-caption text-text-muted">{label}</dt>
+      <dd className="mt-1 truncate text-body text-text-primary">{value}</dd>
+    </div>
   );
 }

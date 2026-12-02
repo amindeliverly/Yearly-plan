@@ -4,53 +4,82 @@
 
 @layer base {
   html {
-    font-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+    font-family: "Funnel Sans", ui-sans-serif, system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
   }
   body {
-    font-feature-settings: "cv11", "ss01";
+    @apply bg-bg-app text-text-primary;
   }
+  /* figures line up in every table and in anything set in the "mono" role */
+  table,
+  .font-mono {
+    font-variant-numeric: tabular-nums;
+  }
+  /* one icon set, one size and stroke, colored by its text role */
   .material-symbols-outlined {
-    font-variation-settings: "FILL" 0, "wght" 400, "GRAD" 0, "opsz" 24;
+    font-variation-settings: "FILL" 0, "wght" 300, "GRAD" 0, "opsz" 20;
+    font-size: 18px;
+    line-height: 1;
     vertical-align: middle;
+  }
+  :focus-visible {
+    outline: 2px solid rgb(11 89 241 / 0.45);
+    outline-offset: 2px;
   }
 }
 
 @layer components {
   .btn {
-    @apply inline-flex items-center justify-center gap-2 rounded-lg px-md py-sm text-label font-medium transition-colors;
+    @apply inline-flex h-9 items-center justify-center gap-2 rounded-lg px-4 text-[14px] font-medium leading-none whitespace-nowrap transition-[background-color,border-color,color,transform] duration-150 ease-out active:scale-[0.98] disabled:pointer-events-none disabled:opacity-50;
   }
   .btn-primary {
-    @apply btn bg-brand-primary text-white hover:bg-brand-primary-hover disabled:opacity-50;
+    @apply btn bg-brand-primary text-white hover:bg-brand-primary-hover;
   }
   .btn-secondary {
-    @apply btn bg-white border border-border-base text-text-primary hover:bg-bg-app;
+    @apply btn border border-border-base bg-bg-surface text-text-primary hover:border-border-strong hover:bg-bg-muted;
   }
   .btn-danger {
-    @apply btn bg-white border border-danger text-danger hover:bg-danger-bg;
+    @apply btn border border-border-base bg-bg-surface text-status-failed-text hover:border-danger/40 hover:bg-danger-bg;
   }
   .btn-danger-solid {
-    @apply btn bg-danger text-white hover:opacity-90;
+    @apply btn bg-danger text-white hover:bg-[#C21F1F];
   }
+  /* Same 36px height as .btn so controls line up in a row; textareas grow. */
   .input {
-    @apply block w-full rounded-lg border border-border-base bg-white px-3 py-2 text-body text-text-primary placeholder:text-text-muted focus:border-brand-primary focus:outline-none focus:ring-1 focus:ring-brand-primary;
+    @apply block h-9 w-full rounded-lg border border-border-base bg-bg-surface px-3 py-0 text-body text-text-primary placeholder:text-text-muted transition-[border-color,box-shadow] duration-150 ease-out hover:border-border-strong focus:border-brand-primary focus:outline-none focus:ring-2 focus:ring-brand-primary/15;
+  }
+  textarea.input {
+    @apply h-auto py-2;
   }
   .label {
-    @apply block text-label text-text-secondary mb-1;
+    @apply mb-1.5 block text-label text-text-secondary;
   }
   .card {
-    @apply rounded-xl border border-border-base bg-bg-surface p-lg shadow-sm;
+    @apply rounded-xl border border-border-base bg-bg-surface p-lg;
+  }
+  /* kept for existing pages; no colored top border any more */
+  .card-accent {
+    @apply overflow-hidden rounded-xl border border-border-base bg-bg-surface;
   }
   .badge {
-    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium;
-  }
-  .card-accent {
-    @apply rounded-xl border border-border-base bg-bg-surface shadow-sm overflow-hidden border-t-2 border-t-brand-primary;
+    @apply inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-caption font-medium;
   }
   .section-head {
-    @apply flex items-center gap-sm mb-sm text-h3 text-text-primary;
+    @apply mb-3 flex items-center gap-2 text-h3 text-text-primary;
   }
+  /* a quiet step number for real sequences (e.g. the New Order form) */
   .step-badge {
-    @apply inline-flex items-center justify-center w-6 h-6 rounded-full bg-brand-primary text-white text-caption font-semibold;
+    @apply inline-flex h-6 w-6 items-center justify-center rounded-md bg-bg-muted text-caption font-medium text-text-secondary;
+  }
+  /* a page title: brand display face, no bold */
+  .page-title {
+    @apply font-display text-[28px] font-medium leading-[34px] text-text-primary;
+  }
+  .meta {
+    @apply text-caption text-text-muted;
+  }
+  .kbd {
+    @apply inline-flex h-5 min-w-5 items-center justify-center rounded border border-border-base bg-bg-muted px-1 text-[11px] font-medium text-text-secondary;
   }
   .spinner {
     animation: spin 1s linear infinite;
@@ -63,6 +92,15 @@
   }
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
   }
 }
 

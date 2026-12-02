@@ -1,12 +1,30 @@
 import { useQuery } from "@tanstack/react-query";
 import { audit } from "../api/endpoints";
+import type { AuditLog as AuditEntry } from "../api/types";
+import PageHeader from "../components/PageHeader";
+import StatusDot, { type DotTone } from "../components/StatusDot";
+import { formatShortDateTime } from "../lib/format";
 
-const SEVERITY_BADGE: Record<string, string> = {
-  info: "bg-bg-muted text-text-secondary border-border-base",
-  warning: "bg-warning-bg text-status-warning-text border-warning/20",
-  error: "bg-danger-bg text-status-failed-text border-danger/20",
-  critical: "bg-danger-bg text-status-failed-text border-danger font-semibold",
+const SEVERITY_TONE: Record<AuditEntry["severity"], DotTone> = {
+  info: "neutral",
+  warning: "warning",
+  error: "danger",
+  critical: "danger",
 };
+
+const ACTOR_LABEL: Record<AuditEntry["actorType"], string> = {
+  staff: "Staff",
+  system: "System",
+  api: "API",
+};
+
+function humanize(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function AuditLog() {
   const list = useQuery({
@@ -16,47 +34,47 @@ export default function AuditLog() {
   });
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight">
-          Activity Feed
-        </h1>
-        <p className="text-body text-text-secondary mt-1">
-          Recent system and staff actions across the platform.
-        </p>
-      </div>
+    <div>
+      <PageHeader title="Activity" subtitle="Recent system and staff actions across the console" />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Time</th>
-                <th className="px-md py-sm font-medium">Event</th>
-                <th className="px-md py-sm font-medium">Actor</th>
-                <th className="px-md py-sm font-medium">Target</th>
-                <th className="px-md py-sm font-medium">Severity</th>
+                <th className={TH}>Time</th>
+                <th className={TH}>Event</th>
+                <th className={TH}>Actor</th>
+                <th className={TH}>Target</th>
+                <th className={TH}>Severity</th>
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-[13px] text-text-primary">
               {list.data?.items.map((e) => (
-                <tr key={e.id} className="hover:bg-bg-app transition-colors align-top">
-                  <td className="px-md py-sm text-caption text-text-muted whitespace-nowrap">
-                    {new Date(e.createdAt).toLocaleString()}
+                <tr key={e.id} className="align-top transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                  <td className={`${TD} whitespace-nowrap tabular-nums text-text-muted`}>
+                    {formatShortDateTime(e.createdAt)}
                   </td>
-                  <td className="px-md py-sm font-mono text-caption">{e.eventType}</td>
-                  <td className="px-md py-sm text-caption">
-                    {e.actorEmail ?? <span className="text-text-muted">{e.actorType}</span>}
+                  <td className={`${TD} font-mono`}>{e.eventType}</td>
+                  <td className={TD}>
+                    {e.actorEmail ?? <span className="text-text-muted">{ACTOR_LABEL[e.actorType] ?? e.actorType}</span>}
                   </td>
-                  <td className="px-md py-sm text-caption">
-                    {e.targetLabel ?? e.targetType ?? "—"}
+                  <td className={`${TD} text-text-secondary`}>
+                    {e.targetLabel ?? e.targetType ?? <span className="text-text-muted">—</span>}
                   </td>
-                  <td className="px-md py-sm">
-                    <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${SEVERITY_BADGE[e.severity]}`}
+                  <td className={`${TD} whitespace-nowrap`}>
+                    <StatusDot
+                      tone={SEVERITY_TONE[e.severity] ?? "neutral"}
+                      className={`align-top ${
+                        e.severity === "critical"
+                          ? "font-medium text-status-failed-text"
+                          : e.severity === "info"
+                            ? "text-text-secondary"
+                            : "text-text-primary"
+                      }`}
                     >
-                      {e.severity}
-                    </span>
+                      {humanize(e.severity)}
+                    </StatusDot>
                   </td>
                 </tr>
               ))}
@@ -64,10 +82,10 @@ export default function AuditLog() {
           </table>
         </div>
         {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading...</div>
+          <div className="py-12 text-center text-body text-text-muted">Loading activity…</div>
         )}
         {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
-          <div className="py-xl text-center text-text-muted">No activity yet.</div>
+          <div className="py-12 text-center text-body text-text-muted">No activity yet</div>
         )}
       </div>
     </div>

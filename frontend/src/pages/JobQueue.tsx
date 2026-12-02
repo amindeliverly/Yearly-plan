@@ -1,16 +1,28 @@
+import type { ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { provisioning } from "../api/endpoints";
+import PageHeader from "../components/PageHeader";
+import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
+import { formatShortDateTime } from "../lib/format";
 
-const STATUS_BADGE: Record<string, string> = {
-  pending: "bg-bg-muted text-text-secondary border-border-base",
-  scheduled: "bg-warning-bg text-status-warning-text border-warning/20",
-  running: "bg-info-bg text-status-pending-text border-info/20",
-  completed: "bg-success-bg text-status-active-text border-success/20",
-  failed: "bg-danger-bg text-status-failed-text border-danger/20",
-  rolled_back: "bg-warning-bg text-status-warning-text border-warning/20",
-  cancelled: "bg-bg-muted text-text-muted border-border-base",
+const STATUS_TONE: Record<string, DotTone> = {
+  pending: "neutral",
+  scheduled: "warning",
+  running: "brand",
+  completed: "success",
+  failed: "danger",
+  rolled_back: "warning",
+  cancelled: "neutral",
 };
+
+function humanize(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function JobQueue() {
   const list = useQuery({
@@ -20,55 +32,52 @@ export default function JobQueue() {
   });
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight">Job Queue</h1>
-        <p className="text-body text-text-secondary mt-1">
-          Background provisioning and sync jobs across the platform.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Job queue"
+        subtitle="Provisioning and sync jobs running in the background"
+      />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Type</th>
-                <th className="px-md py-sm font-medium">Client / Target</th>
-                <th className="px-md py-sm font-medium">Status</th>
-                <th className="px-md py-sm font-medium">Created</th>
-                <th className="px-md py-sm font-medium">Completed</th>
-                <th className="px-md py-sm font-medium">Error</th>
+                <th className={TH}>Type</th>
+                <th className={TH}>Client or target</th>
+                <th className={TH}>Status</th>
+                <th className={TH}>Created</th>
+                <th className={TH}>Completed</th>
+                <th className={TH}>Error</th>
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
               {list.data?.map((j) => (
-                <tr key={j.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm">
+                <tr key={j.id} className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                  <td className={`${TD} whitespace-nowrap`}>
                     <Link
                       to={`/jobs/${j.id}`}
-                      className="font-medium text-brand-primary hover:text-brand-primary-hover hover:underline"
+                      className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
                     >
-                      {j.jobType}
+                      {humanize(j.jobType)}
                     </Link>
                   </td>
-                  <td className="px-md py-sm text-caption font-mono text-text-secondary">
-                    {j.client?.primaryDomain ?? j.client?.fullName ?? "—"}
+                  <td className={`${TD} whitespace-nowrap font-mono text-[13px] text-text-secondary`}>
+                    {j.client?.primaryDomain ?? j.client?.fullName ?? <span className="text-text-muted">—</span>}
                   </td>
-                  <td className="px-md py-sm">
-                    <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${STATUS_BADGE[j.status] ?? ""}`}
-                    >
-                      {j.status}
-                    </span>
+                  <td className={`${TD} whitespace-nowrap`}>
+                    <StatusDot tone={STATUS_TONE[j.status] ?? "neutral"}>{humanize(j.status)}</StatusDot>
                   </td>
-                  <td className="px-md py-sm text-caption text-text-muted whitespace-nowrap">
-                    {new Date(j.createdAt).toLocaleString()}
+                  <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                    {formatShortDateTime(j.createdAt)}
                   </td>
-                  <td className="px-md py-sm text-caption text-text-muted whitespace-nowrap">
-                    {j.completedAt ? new Date(j.completedAt).toLocaleString() : "—"}
+                  <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                    {j.completedAt ? formatShortDateTime(j.completedAt) : "—"}
                   </td>
-                  <td className="px-md py-sm text-caption text-status-failed-text truncate max-w-xs">
+                  <td
+                    className={`${TD} max-w-xs truncate text-[13px] text-status-failed-text`}
+                    title={j.errorMessage ?? undefined}
+                  >
                     {j.errorMessage ?? ""}
                   </td>
                 </tr>
@@ -77,10 +86,10 @@ export default function JobQueue() {
           </table>
         </div>
         {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading...</div>
+          <div className="py-12 text-center text-body text-text-muted">Loading jobs…</div>
         )}
         {!list.isLoading && (list.data?.length ?? 0) === 0 && (
-          <div className="py-xl text-center text-text-muted">No jobs yet.</div>
+          <div className="py-12 text-center text-body text-text-muted">No jobs yet</div>
         )}
       </div>
     </div>
@@ -98,76 +107,68 @@ export function JobDetail() {
     },
   });
 
-  if (job.isLoading) return <div className="text-text-muted">Loading...</div>;
-  if (!job.data) return <div className="text-text-muted">Job not found</div>;
+  if (job.isLoading) return <div className="text-body text-text-muted">Loading job…</div>;
+  if (!job.data) return <div className="text-body text-text-muted">Job not found</div>;
 
   return (
-    <div className="flex flex-col gap-lg">
-      <Link
-        to="/jobs"
-        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
-      >
-        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
-        Back to job queue
-      </Link>
+    <div>
+      <PageHeader
+        back={{ to: "/jobs", label: "Job queue" }}
+        title={humanize(job.data.jobType)}
+        subtitle={
+          <span className="inline-flex items-center gap-1.5 align-top">
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASS[STATUS_TONE[job.data.status] ?? "neutral"]}`}
+              aria-hidden
+            />
+            {humanize(job.data.status)}
+          </span>
+        }
+      />
 
-      <div className="flex items-center gap-md">
-        <h1 className="text-display font-display text-text-primary tracking-tight">
-          {job.data.jobType}
-        </h1>
-        <span
-          className={`inline-flex items-center px-3 py-1 rounded text-label border ${STATUS_BADGE[job.data.status]}`}
-        >
-          {job.data.status}
-        </span>
-      </div>
-
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
-        <div className="grid grid-cols-2 gap-md">
-          <Field label="Created" value={new Date(job.data.createdAt).toLocaleString()} />
+      <section className="flex flex-col gap-6 rounded-xl border border-border-base bg-bg-surface p-6">
+        <dl className="grid grid-cols-1 gap-x-8 gap-y-4 sm:grid-cols-3">
+          <Field label="Created" value={formatShortDateTime(job.data.createdAt)} />
           {job.data.completedAt && (
-            <Field label="Completed" value={new Date(job.data.completedAt).toLocaleString()} />
+            <Field label="Completed" value={formatShortDateTime(job.data.completedAt)} />
           )}
           {job.data.scheduledFor && (
-            <Field label="Scheduled for" value={new Date(job.data.scheduledFor).toLocaleString()} />
+            <Field label="Scheduled for" value={formatShortDateTime(job.data.scheduledFor)} />
           )}
-        </div>
+        </dl>
 
         {job.data.errorMessage && (
-          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
-            <div className="font-medium mb-1 flex items-center gap-1">
-              <span className="material-symbols-outlined text-[16px]">error</span>
-              Error
-            </div>
+          <div className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text">
+            <div className="mb-1 font-medium">Error</div>
             {job.data.errorMessage}
           </div>
         )}
 
         <div>
-          <div className="text-caption text-text-muted uppercase tracking-wider mb-1">Payload</div>
-          <pre className="bg-bg-app border border-border-base text-caption font-mono p-md rounded-lg overflow-auto max-h-64">
+          <div className="mb-1.5 text-label text-text-secondary">Payload</div>
+          <pre className="max-h-64 overflow-auto rounded-lg border border-border-base bg-bg-muted p-4 font-mono text-caption text-text-primary">
             {JSON.stringify(job.data.payload, null, 2)}
           </pre>
         </div>
 
         {job.data.result !== null && (
           <div>
-            <div className="text-caption text-text-muted uppercase tracking-wider mb-1">Result</div>
-            <pre className="bg-bg-app border border-border-base text-caption font-mono p-md rounded-lg overflow-auto max-h-64">
+            <div className="mb-1.5 text-label text-text-secondary">Result</div>
+            <pre className="max-h-64 overflow-auto rounded-lg border border-border-base bg-bg-muted p-4 font-mono text-caption text-text-primary">
               {JSON.stringify(job.data.result, null, 2)}
             </pre>
           </div>
         )}
-      </div>
+      </section>
     </div>
   );
 }
 
-function Field({ label, value }: { label: string; value: string }) {
+function Field({ label, value }: { label: string; value: ReactNode }) {
   return (
     <div>
-      <div className="text-caption text-text-muted uppercase tracking-wider">{label}</div>
-      <div className="text-body text-text-primary mt-0.5">{value}</div>
+      <dt className="text-caption text-text-muted">{label}</dt>
+      <dd className="mt-1 text-body tabular-nums text-text-primary">{value}</dd>
     </div>
   );
 }

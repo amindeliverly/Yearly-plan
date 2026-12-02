@@ -1,7 +1,9 @@
+import { useEffect, useRef, useState } from "react";
 import { NavLink, Outlet, useNavigate } from "react-router-dom";
 import { clearToken } from "../api/client";
 import { useQuery } from "@tanstack/react-query";
 import { auth, billing } from "../api/endpoints";
+import Wordmark from "./Wordmark";
 
 type StaffRole = "super_admin" | "admin" | "support" | "read_only";
 
@@ -27,49 +29,46 @@ const ROLE_RANK: Record<StaffRole, number> = {
 
 const SECTIONS: NavSection[] = [
   {
-    heading: "Core Services",
+    heading: "Pools and orders",
     items: [
-      { to: "/", label: "License Inventory", icon: "inventory_2" },
-      { to: "/admin-pools", label: "Admin Pools", icon: "groups" },
+      { to: "/", label: "License inventory", icon: "inventory_2" },
+      { to: "/admin-pools", label: "Admin pools", icon: "groups" },
       { to: "/orders", label: "Orders", icon: "receipt_long" },
-      { to: "/orders/new", label: "New Order", icon: "add_circle", minRole: "support" },
+      { to: "/orders/new", label: "New order", icon: "add_circle", minRole: "support" },
     ],
   },
   {
-    heading: "Operations Hub",
+    heading: "Clients",
     items: [
       { to: "/clients", label: "Clients", icon: "person_search" },
       { to: "/projects", label: "Projects", icon: "folder_open" },
-      { to: "/domain-health", label: "Domain Health", icon: "monitor_heart" },
-      { to: "/domain-search", label: "Domain Search", icon: "search" },
+      { to: "/domain-health", label: "Domain health", icon: "monitor_heart" },
+      { to: "/domain-search", label: "Domain search", icon: "search" },
     ],
   },
   {
     heading: "Workflows",
     items: [
-      { to: "/cancel", label: "Cancel by Domain", icon: "block", minRole: "support" },
+      { to: "/cancel", label: "Cancel by domain", icon: "block", minRole: "support" },
       { to: "/transfer", label: "Transfer", icon: "swap_horiz", minRole: "admin" },
       { to: "/migrations", label: "Migrations", icon: "sync_alt", minRole: "support" },
-      { to: "/jobs", label: "Job Queue", icon: "queue" },
+      { to: "/jobs", label: "Job queue", icon: "queue" },
+      { to: "/renewals", label: "Renewals", icon: "autorenew" },
     ],
   },
   {
-    heading: "Subscriptions",
-    items: [{ to: "/renewals", label: "Renewals", icon: "autorenew" }],
-  },
-  {
-    heading: "Financials",
+    heading: "Billing",
     items: [
-      { to: "/billing/pending", label: "Pending Bills", icon: "schedule", badgeKey: "pendingBills" },
-      { to: "/billing/failed", label: "Failed Payments", icon: "credit_card_off", badgeKey: "failedPayments" },
-      { to: "/billing/suspended", label: "Suspended Accounts", icon: "block", badgeKey: "suspendedAccounts" },
+      { to: "/billing/pending", label: "Pending bills", icon: "schedule", badgeKey: "pendingBills" },
+      { to: "/billing/failed", label: "Failed payments", icon: "credit_card_off", badgeKey: "failedPayments" },
+      { to: "/billing/suspended", label: "Suspended accounts", icon: "pause_circle", badgeKey: "suspendedAccounts" },
     ],
   },
   {
-    heading: "System Setup",
+    heading: "Setup",
     items: [
       { to: "/employees", label: "Employees", icon: "groups_2" },
-      { to: "/system-domains", label: "System Domains", icon: "dns", minRole: "admin" },
+      { to: "/system-domains", label: "System domains", icon: "dns", minRole: "admin" },
       { to: "/proxies", label: "Proxies", icon: "vpn_lock", minRole: "admin" },
       { to: "/settings", label: "Settings", icon: "settings", minRole: "admin" },
       { to: "/audit", label: "Activity", icon: "timeline", minRole: "support" },
@@ -78,6 +77,13 @@ const SECTIONS: NavSection[] = [
     ],
   },
 ];
+
+const ROLE_LABEL: Record<string, string> = {
+  super_admin: "Super admin",
+  admin: "Admin",
+  support: "Support",
+  read_only: "Read only",
+};
 
 function userRank(role: string | undefined): number {
   return role && role in ROLE_RANK ? ROLE_RANK[role as StaffRole] : -1;
@@ -110,90 +116,115 @@ export default function Layout() {
     ),
   })).filter((section) => section.items.length > 0);
 
+  // The nav is taller than most laptop screens. While there are items below
+  // the fold, fade its bottom edge so it reads as "scroll for more".
+  const navRef = useRef<HTMLElement>(null);
+  const navListRef = useRef<HTMLDivElement>(null);
+  const [moreBelow, setMoreBelow] = useState(false);
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const update = () => setMoreBelow(nav.scrollTop + nav.clientHeight < nav.scrollHeight - 4);
+    update();
+    nav.addEventListener("scroll", update, { passive: true });
+    const ro = new ResizeObserver(update);
+    ro.observe(nav);
+    if (navListRef.current) ro.observe(navListRef.current);
+    return () => {
+      nav.removeEventListener("scroll", update);
+      ro.disconnect();
+    };
+  }, []);
+
   return (
-    <div className="min-h-screen">
-      <aside className="fixed left-0 top-0 h-full w-sidebar-width bg-[#0F172A] flex flex-col py-lg z-20 border-r border-slate-800">
-        <div className="px-md mb-xl">
-          <div className="flex items-center gap-sm">
-            <div className="w-8 h-8 bg-brand-primary rounded flex items-center justify-center text-white">
-              <span
-                className="material-symbols-outlined text-[20px]"
-                style={{ fontVariationSettings: "'FILL' 1" }}
-              >
-                terminal
-              </span>
-            </div>
-            <div className="flex flex-col">
-              <span className="text-white font-semibold text-[16px] leading-tight">
-                Admin Console
-              </span>
-              <span className="text-slate-400 text-caption">License Management</span>
-            </div>
-          </div>
+    <div className="min-h-screen bg-bg-app">
+      <aside className="fixed inset-y-0 left-0 z-20 flex w-sidebar-width flex-col bg-bg-sidebar">
+        <div className="px-6 pb-3 pt-5">
+          <Wordmark className="h-[19px] w-auto text-white" />
+          <div className="mt-2 text-[13px] text-white/50">Admin console</div>
         </div>
 
-        <nav className="flex-1 overflow-y-auto px-xs space-y-1">
-          {visibleSections.map((section, idx) => (
-            <div key={section.heading ?? `section-${idx}`}>
-              {section.heading && (
-                <div className="pt-md pb-xs px-md text-[10px] uppercase tracking-wider text-slate-500 font-bold">
-                  {section.heading}
+        <nav
+          ref={navRef}
+          className={`flex-1 overflow-y-auto px-3 pb-4 ${
+            moreBelow ? "[mask-image:linear-gradient(to_bottom,#000_calc(100%-48px),transparent)]" : ""
+          }`}
+        >
+          <div ref={navListRef}>
+            {visibleSections.map((section, idx) => (
+              <div key={section.heading ?? `section-${idx}`} className="mt-4 first:mt-1">
+                {section.heading && (
+                  <div className="mb-1 px-3 text-[12px] leading-4 text-white/40">{section.heading}</div>
+                )}
+                <div className="flex flex-col gap-0.5">
+                  {section.items.map((item) => {
+                    const count = item.badgeKey && counts ? counts[item.badgeKey] : 0;
+                    return (
+                      <NavLink
+                        key={item.to}
+                        to={item.to}
+                        end={item.to === "/" || item.to === "/orders"}
+                        className={({ isActive }) =>
+                          `group flex h-8 items-center gap-2.5 rounded-lg px-3 text-[14px] transition-colors duration-150 ease-out ${
+                            isActive
+                              ? "bg-white/[0.08] text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.06)]"
+                              : "text-white/60 hover:bg-white/[0.04] hover:text-white/90"
+                          }`
+                        }
+                      >
+                        {({ isActive }) => (
+                          <>
+                            <span
+                              className={`material-symbols-outlined w-[18px] ${
+                                isActive ? "text-[#6E9BFF]" : "text-white/45 group-hover:text-white/70"
+                              }`}
+                            >
+                              {item.icon}
+                            </span>
+                            <span className="flex-1 truncate">{item.label}</span>
+                            {count > 0 && (
+                              <span
+                                className={`text-[12px] tabular-nums ${
+                                  item.badgeKey === "failedPayments" ? "text-[#FF9C9C]" : "text-white/50"
+                                }`}
+                              >
+                                {count}
+                              </span>
+                            )}
+                          </>
+                        )}
+                      </NavLink>
+                    );
+                  })}
                 </div>
-              )}
-              {section.items.map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.to === "/"}
-                  className={({ isActive }) =>
-                    `flex items-center gap-sm px-md py-sm rounded-lg transition-colors group ${
-                      isActive
-                        ? "text-white bg-slate-800/70 border-l-2 border-brand-primary pl-[14px]"
-                        : "text-slate-400 hover:bg-slate-800 hover:text-white"
-                    }`
-                  }
-                >
-                  <span className="material-symbols-outlined text-[20px]">
-                    {item.icon}
-                  </span>
-                  <span className="text-label flex-1">{item.label}</span>
-                  {item.badgeKey && counts && counts[item.badgeKey] > 0 && (
-                    <span className="inline-flex items-center justify-center min-w-[20px] h-[20px] px-1 rounded-full bg-danger text-white text-[10px] font-bold">
-                      {counts[item.badgeKey]}
-                    </span>
-                  )}
-                </NavLink>
-              ))}
-            </div>
-          ))}
+              </div>
+            ))}
+          </div>
         </nav>
 
-        <div className="mt-auto px-md pt-lg border-t border-slate-800">
-          <div className="flex items-center gap-sm px-xs py-sm">
-            <div className="w-8 h-8 rounded-full bg-brand-primary text-white flex items-center justify-center text-caption font-semibold border border-slate-700">
+        <div className="border-t border-white/[0.08] px-3 py-3">
+          <div className="flex items-center gap-2.5 rounded-lg px-2 py-1.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-white/10 text-[12px] font-medium text-white/85">
               {avatarInitials(user?.email)}
             </div>
-            <div className="flex flex-col min-w-0 flex-1">
-              <span className="text-white text-label truncate">
-                {user?.email ?? ""}
-              </span>
-              <span className="text-slate-500 text-caption uppercase">
-                {user?.role?.replace("_", " ") ?? ""}
-              </span>
+            <div className="flex min-w-0 flex-1 flex-col">
+              <span className="truncate text-[13px] text-white/85">{user?.email ?? ""}</span>
+              <span className="text-[12px] text-white/45">{ROLE_LABEL[user?.role ?? ""] ?? ""}</span>
             </div>
             <button
               onClick={logout}
               title="Sign out"
-              className="text-slate-400 hover:text-white transition-colors"
+              aria-label="Sign out"
+              className="flex h-8 w-8 items-center justify-center rounded-lg text-white/45 transition-colors duration-150 ease-out hover:bg-white/[0.06] hover:text-white"
             >
-              <span className="material-symbols-outlined text-[20px]">logout</span>
+              <span className="material-symbols-outlined">logout</span>
             </button>
           </div>
         </div>
       </aside>
 
-      <main className="ml-sidebar-width min-h-screen flex flex-col bg-gradient-to-b from-brand-primary/[0.06] via-bg-app to-bg-app">
-        <div className="flex-1 p-xl w-full">
+      <main className="ml-sidebar-width min-h-screen">
+        <div className="mx-auto w-full max-w-[1600px] px-8 py-8">
           <Outlet />
         </div>
       </main>

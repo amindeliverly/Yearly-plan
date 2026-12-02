@@ -33,13 +33,15 @@ export default function CopyButton({
     <button
       type="button"
       onClick={copy}
-      title={copied ? "Copied!" : label}
+      title={copied ? "Copied" : label}
       aria-label={label}
-      className={`opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-text-muted hover:text-brand-primary p-0.5 rounded shrink-0 ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-md p-0.5 transition-[opacity,color] duration-150 ease-out ${
+        copied
+          ? "text-text-primary opacity-100"
+          : "text-text-muted opacity-0 hover:text-text-primary focus:opacity-100 group-hover:opacity-100"
+      } ${className}`}
     >
-      <span className="material-symbols-outlined text-[14px] align-middle">
-        {copied ? "check" : "content_copy"}
-      </span>
+      <span className="material-symbols-outlined text-[14px]">{copied ? "check" : "content_copy"}</span>
     </button>
   );
 }

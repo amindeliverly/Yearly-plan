@@ -2,15 +2,21 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { auth, staff } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
-import Chip, { type ChipTone } from "../components/Chip";
+import PageHeader from "../components/PageHeader";
+import RowActionsMenu from "../components/RowActionsMenu";
+import StatusDot from "../components/StatusDot";
+import { formatDateStrict, formatDateTimeStrict } from "../lib/format";
 import type { StaffRole, StaffUser } from "../api/types";
 
-function roleTone(role: StaffRole): ChipTone {
-  if (role === "super_admin") return "pending";
-  if (role === "admin") return "brand";
-  if (role === "support") return "success";
-  return "neutral"; // read_only
-}
+const ROLE_LABEL: Record<StaffRole, string> = {
+  super_admin: "Super admin",
+  admin: "Admin",
+  support: "Support",
+  read_only: "Read only",
+};
+
+const TH = "px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function Staff() {
   const qc = useQueryClient();
@@ -77,168 +83,193 @@ export default function Staff() {
     onError,
   });
 
-  return (
-    <div className="flex flex-col gap-lg">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-display font-display text-text-primary tracking-tight">
-            Staff Management
-          </h1>
-          <p className="text-body text-text-secondary mt-1">
-            Add team members, manage their roles, and disable accounts. Only{" "}
-            <code className="font-mono text-text-primary">super_admin</code> can make changes.
-          </p>
-        </div>
-        {isSuperAdmin && (
-          <button
-            className="btn-primary"
-            onClick={() => {
-              setShowAdd(true);
-              setError(null);
-            }}
-          >
-            <span className="material-symbols-outlined text-[18px]">person_add</span>
-            Add Staff
-          </button>
-        )}
-      </div>
+  const count = list.data?.items.length ?? 0;
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-md">
-        <div className="relative">
-          <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
-            search
-          </span>
-          <input
-            className="w-full pl-10 pr-4 py-2 bg-bg-surface border border-border-base rounded text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary"
-            placeholder="Search by email or name..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
-        </div>
-      </div>
+  return (
+    <div>
+      <PageHeader
+        title="Staff"
+        subtitle="Who can sign in to the console and with which role; only super admins can change this"
+        actions={
+          isSuperAdmin && (
+            <button
+              className="btn-primary"
+              onClick={() => {
+                setShowAdd(true);
+                setError(null);
+              }}
+            >
+              Add staff
+            </button>
+          )
+        }
+      />
 
       {error && !showAdd && !editingId && !confirmDeactivate && (
-        <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
+        <div className="mb-4 rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5 text-body text-status-failed-text">
           {error}
         </div>
       )}
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border-base px-4 py-3">
+          <div className="relative w-full max-w-sm">
+            <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">
+              search
+            </span>
+            <input
+              className="input pl-9"
+              placeholder="Search by email or name"
+              aria-label="Search staff"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          {list.data && (
+            <span className="ml-auto text-caption tabular-nums text-text-muted">
+              {count.toLocaleString()} {count === 1 ? "person" : "people"}
+            </span>
+          )}
+        </div>
+        <div className="relative overflow-x-auto">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Email</th>
-                <th className="px-md py-sm font-medium">Name</th>
-                <th className="px-md py-sm font-medium">Role</th>
-                <th className="px-md py-sm font-medium">Active</th>
-                <th className="px-md py-sm font-medium">Last Login</th>
-                <th className="px-md py-sm font-medium">Created</th>
-                {isSuperAdmin && <th className="px-md py-sm font-medium text-right">Actions</th>}
+                <th className={TH}>Email</th>
+                <th className={TH}>Name</th>
+                <th className={TH}>Role</th>
+                <th className={TH}>Status</th>
+                <th className={TH}>Last sign-in</th>
+                <th className={TH}>Added</th>
+                {isSuperAdmin && (
+                  <th className={`${TH} w-px`}>
+                    <span className="sr-only">Actions</span>
+                  </th>
+                )}
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
               {list.data?.items.map((s) => {
                 const isSelf = s.id === me.data?.sub;
                 const isEditing = editingId === s.id;
                 return (
-                  <tr key={s.id} className="hover:bg-bg-app transition-colors">
-                    <td className="px-md py-sm font-medium">
-                      {s.email}{" "}
-                      {isSelf && <span className="text-caption text-text-muted">(you)</span>}
+                  <tr
+                    key={s.id}
+                    className={`transition-colors duration-150 ease-out ${
+                      isEditing ? "bg-brand-soft/50" : "hover:bg-bg-muted/60"
+                    }`}
+                  >
+                    <td className={TD}>
+                      <span className="font-medium">{s.email}</span>
+                      {isSelf && <span className="ml-1.5 text-caption text-text-muted">(you)</span>}
                     </td>
-                    <td className="px-md py-sm">{s.fullName ?? "—"}</td>
-                    <td className="px-md py-sm">
+                    <td className={TD}>
+                      {s.fullName ?? <span className="text-text-muted">—</span>}
+                    </td>
+                    <td className={TD}>
                       {isEditing ? (
                         <select
-                          className="input text-caption"
+                          className="input h-7 w-40 py-0 text-[13px]"
+                          aria-label="Role"
                           value={editForm.role}
                           onChange={(e) =>
                             setEditForm({ ...editForm, role: e.target.value as StaffRole })
                           }
                         >
-                          <option value="super_admin">super_admin</option>
-                          <option value="admin">admin</option>
-                          <option value="support">support</option>
-                          <option value="read_only">read_only</option>
+                          <option value="super_admin">Super admin</option>
+                          <option value="admin">Admin</option>
+                          <option value="support">Support</option>
+                          <option value="read_only">Read only</option>
                         </select>
                       ) : (
-                        <Chip tone={roleTone(s.role)}>{s.role}</Chip>
+                        ROLE_LABEL[s.role] ?? s.role
                       )}
                     </td>
-                    <td className="px-md py-sm">
+                    <td className={TD}>
                       {isEditing ? (
-                        <input
-                          type="checkbox"
-                          checked={editForm.isActive}
-                          onChange={(e) =>
-                            setEditForm({ ...editForm, isActive: e.target.checked })
-                          }
-                        />
+                        <label className="inline-flex items-center gap-2 text-[13px] text-text-primary">
+                          <input
+                            type="checkbox"
+                            className="accent-brand-primary"
+                            checked={editForm.isActive}
+                            onChange={(e) =>
+                              setEditForm({ ...editForm, isActive: e.target.checked })
+                            }
+                          />
+                          Active
+                        </label>
+                      ) : s.isActive ? (
+                        <StatusDot tone="success">Active</StatusDot>
                       ) : (
-                        <Chip tone={s.isActive ? "success" : "dimmed"}>
-                          {s.isActive ? "active" : "inactive"}
-                        </Chip>
+                        <StatusDot tone="neutral" className="text-text-muted">
+                          Inactive
+                        </StatusDot>
                       )}
                     </td>
-                    <td className="px-md py-sm text-caption text-text-muted">
-                      {s.lastLoginAt ? new Date(s.lastLoginAt).toLocaleString() : "never"}
+                    <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                      {s.lastLoginAt ? formatDateTimeStrict(s.lastLoginAt) : "Never"}
                     </td>
-                    <td className="px-md py-sm text-caption text-text-muted">
-                      {new Date(s.createdAt).toLocaleDateString()}
+                    <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                      {formatDateStrict(s.createdAt)}
                     </td>
                     {isSuperAdmin && (
-                      <td className="px-md py-sm text-caption text-right whitespace-nowrap">
-                        {isEditing ? (
-                          <div className="inline-flex items-center gap-sm">
-                            <button
-                              className="text-brand-primary hover:text-brand-primary-hover hover:underline"
-                              onClick={() =>
-                                updateMut.mutate({
-                                  id: s.id,
-                                  role: editForm.role,
-                                  isActive: editForm.isActive,
-                                })
-                              }
-                              disabled={updateMut.isPending}
-                            >
-                              Save
-                            </button>
-                            <button
-                              className="text-text-muted hover:text-text-primary hover:underline"
-                              onClick={() => {
-                                setEditingId(null);
-                                setError(null);
-                              }}
-                            >
-                              Cancel
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="inline-flex items-center gap-sm">
-                            <button
-                              className="text-brand-primary hover:text-brand-primary-hover hover:underline"
-                              onClick={() => {
-                                setEditingId(s.id);
-                                setEditForm({ role: s.role, isActive: s.isActive });
-                                setError(null);
-                              }}
-                            >
-                              Edit
-                            </button>
-                            {s.isActive && (
+                      <td className={`${TD} !py-0.5 whitespace-nowrap`}>
+                        <div className="flex justify-end">
+                          {isEditing ? (
+                            <div className="inline-flex items-center gap-1">
                               <button
-                                className="text-danger hover:underline"
+                                className="h-7 rounded-lg px-2.5 text-[13px] font-medium text-brand-primary transition-colors duration-150 ease-out hover:bg-brand-soft disabled:opacity-50"
+                                onClick={() =>
+                                  updateMut.mutate({
+                                    id: s.id,
+                                    role: editForm.role,
+                                    isActive: editForm.isActive,
+                                  })
+                                }
+                                disabled={updateMut.isPending}
+                              >
+                                {updateMut.isPending ? "Saving…" : "Save"}
+                              </button>
+                              <button
+                                className="h-7 rounded-lg px-2.5 text-[13px] text-text-secondary transition-colors duration-150 ease-out hover:bg-bg-muted hover:text-text-primary"
                                 onClick={() => {
-                                  setConfirmDeactivate(s);
+                                  setEditingId(null);
                                   setError(null);
                                 }}
                               >
-                                Deactivate
+                                Cancel
                               </button>
-                            )}
-                          </div>
-                        )}
+                            </div>
+                          ) : (
+                            <RowActionsMenu
+                              ariaLabel={`Actions for ${s.email}`}
+                              actions={[
+                                {
+                                  label: "Edit role or status",
+                                  icon: "edit",
+                                  onClick: () => {
+                                    setEditingId(s.id);
+                                    setEditForm({ role: s.role, isActive: s.isActive });
+                                    setError(null);
+                                  },
+                                },
+                                ...(s.isActive
+                                  ? [
+                                      {
+                                        label: "Deactivate",
+                                        icon: "person_off",
+                                        tone: "danger" as const,
+                                        onClick: () => {
+                                          setConfirmDeactivate(s);
+                                          setError(null);
+                                        },
+                                      },
+                                    ]
+                                  : []),
+                              ]}
+                            />
+                          )}
+                        </div>
                       </td>
                     )}
                   </tr>
@@ -247,27 +278,40 @@ export default function Staff() {
             </tbody>
           </table>
         </div>
-        {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading...</div>
+        {list.isLoading && <div className="py-10 text-center text-body text-text-muted">Loading staff…</div>}
+        {list.isSuccess && count === 0 && (
+          <div className="py-10 text-center text-body text-text-muted">
+            {search ? "No staff match this search" : "No staff yet"}
+          </div>
         )}
       </div>
 
       {showAdd && (
-        <div className="fixed inset-0 bg-text-primary/50 flex items-center justify-center z-50 p-md">
-          <div className="bg-bg-surface rounded-xl shadow-xl max-w-md w-full p-lg">
-            <h2 className="text-h3 font-h3 text-text-primary mb-1">Add Staff Member</h2>
-            <p className="text-caption text-text-muted mb-md">
-              The person will be able to sign in with their Google account once added.
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text-primary/40 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="add-staff-title"
+            className="w-full max-w-md rounded-xl border border-border-base bg-bg-surface p-6 shadow-[0_8px_24px_rgba(14,20,28,0.08)]"
+          >
+            <h2 id="add-staff-title" className="text-h3 text-text-primary">
+              Add staff member
+            </h2>
+            <p className="mt-1 text-[13px] text-text-secondary">
+              They can sign in with this Google account once added
             </p>
             {error && (
-              <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-sm rounded-lg mb-md">
+              <div className="mt-4 rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5 text-body text-status-failed-text">
                 {error}
               </div>
             )}
-            <div className="flex flex-col gap-sm">
+            <div className="mt-5 flex flex-col gap-4">
               <div>
-                <label className="label">Google email *</label>
+                <label htmlFor="staff-email" className="label">
+                  Google email
+                </label>
                 <input
+                  id="staff-email"
                   className="input"
                   type="email"
                   required
@@ -277,28 +321,34 @@ export default function Staff() {
                 />
               </div>
               <div>
-                <label className="label">Full name</label>
+                <label htmlFor="staff-name" className="label">
+                  Full name <span className="font-normal text-text-muted">(optional)</span>
+                </label>
                 <input
+                  id="staff-name"
                   className="input"
                   value={addForm.fullName}
                   onChange={(e) => setAddForm({ ...addForm, fullName: e.target.value })}
                 />
               </div>
               <div>
-                <label className="label">Role *</label>
+                <label htmlFor="staff-role" className="label">
+                  Role
+                </label>
                 <select
+                  id="staff-role"
                   className="input"
                   value={addForm.role}
                   onChange={(e) => setAddForm({ ...addForm, role: e.target.value as StaffRole })}
                 >
-                  <option value="read_only">read_only — view dashboards only</option>
-                  <option value="support">support — provision/cancel users</option>
-                  <option value="admin">admin — full ops incl. admin pool mgmt</option>
-                  <option value="super_admin">super_admin — full system access (+ staff)</option>
+                  <option value="read_only">Read only — view dashboards only</option>
+                  <option value="support">Support — provision and cancel users</option>
+                  <option value="admin">Admin — full operations, including admin pools</option>
+                  <option value="super_admin">Super admin — full system access, including staff</option>
                 </select>
               </div>
             </div>
-            <div className="flex justify-end gap-sm mt-lg">
+            <div className="mt-6 flex justify-end gap-2">
               <button
                 className="btn-secondary"
                 onClick={() => {
@@ -313,7 +363,7 @@ export default function Staff() {
                 onClick={() => createMut.mutate()}
                 disabled={!addForm.email || createMut.isPending}
               >
-                {createMut.isPending ? "Adding..." : "Add Staff"}
+                {createMut.isPending ? "Adding…" : "Add staff"}
               </button>
             </div>
           </div>

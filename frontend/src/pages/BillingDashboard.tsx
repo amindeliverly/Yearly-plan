@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { billing } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
-import type { OrderRow } from "../api/types";
+import type { OrderRow, OrderStatus } from "../api/types";
+import PageHeader from "../components/PageHeader";
+import StatusDot, { type DotTone } from "../components/StatusDot";
+import { formatMoney } from "../lib/format";
 
 type Tab = "pending-bills" | "failed-payments" | "suspended";
 
@@ -16,7 +19,7 @@ const TAB_CONFIG: Record<
   {
     title: string;
     subtitle: string;
-    icon: string;
+    empty: string;
     fetch: () => Promise<{ items: OrderRow[] }>;
     showActions: ("reactivate" | "suspend" | "delete" | "markPaid")[];
     countdownColumn: boolean;
@@ -24,28 +27,27 @@ const TAB_CONFIG: Record<
   }
 > = {
   "pending-bills": {
-    title: "Pending Bills",
-    subtitle: "Orders with unpaid invoices (both Stripe-unpaid and manual-unpaid).",
-    icon: "schedule",
+    title: "Pending bills",
+    subtitle: "Orders with an unpaid invoice, from Stripe or paid by hand",
+    empty: "No unpaid invoices",
     fetch: billing.pendingBills,
     showActions: ["markPaid"],
     countdownColumn: false,
     failureColumn: false,
   },
   "failed-payments": {
-    title: "Failed Payments",
-    subtitle: "Stripe renewal failures — past-due or terminal failures.",
-    icon: "credit_card_off",
+    title: "Failed payments",
+    subtitle: "Stripe renewals that are past due or failed for good",
+    empty: "No failed payments",
     fetch: billing.failedPayments,
     showActions: [],
     countdownColumn: true,
     failureColumn: true,
   },
   suspended: {
-    title: "Suspended Accounts",
-    subtitle:
-      "Orders currently suspended. Stripe ones show countdown to auto-delete; manual ones need staff action.",
-    icon: "block",
+    title: "Suspended accounts",
+    subtitle: "Stripe orders delete themselves when the countdown ends; manual ones wait for staff",
+    empty: "No suspended orders",
     fetch: billing.suspended,
     showActions: ["reactivate", "delete"],
     countdownColumn: true,
@@ -53,16 +55,37 @@ const TAB_CONFIG: Record<
   },
 };
 
+const ORDER_TONE: Record<OrderStatus, DotTone> = {
+  pending: "neutral",
+  provisioning: "brand",
+  active: "success",
+  partially_active: "warning",
+  cancelled: "neutral",
+  expired: "danger",
+  suspended: "warning",
+  pending_delete: "danger",
+  deleted: "neutral",
+};
+
+function humanize(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
 function timeUntil(iso: string | null): string {
   if (!iso) return "—";
   const ms = new Date(iso).getTime() - Date.now();
-  if (ms < 0) return "overdue";
+  if (ms < 0) return "Overdue";
   const days = Math.floor(ms / 86_400_000);
   const hours = Math.floor((ms % 86_400_000) / 3_600_000);
   if (days >= 1) return `${days}d ${hours}h`;
   if (hours >= 1) return `${hours}h`;
   return "<1h";
 }
+
+const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
+const ACTION = "text-[13px] font-medium transition-colors duration-150 ease-out disabled:pointer-events-none disabled:opacity-50";
 
 export default function BillingDashboard({ tab }: Props) {
   const cfg = TAB_CONFIG[tab];
@@ -95,114 +118,96 @@ export default function BillingDashboard({ tab }: Props) {
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight flex items-center gap-sm">
-          <span className="material-symbols-outlined text-[28px]">{cfg.icon}</span>
-          {cfg.title}
-        </h1>
-        <p className="text-body text-text-secondary mt-1">{cfg.subtitle}</p>
-      </div>
+    <div>
+      <PageHeader title={cfg.title} subtitle={cfg.subtitle} />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Order #</th>
-                <th className="px-md py-sm font-medium">Client</th>
-                <th className="px-md py-sm font-medium">Method</th>
-                <th className="px-md py-sm font-medium text-right">Amount</th>
-                <th className="px-md py-sm font-medium">Status</th>
+                <th className={TH}>Order</th>
+                <th className={TH}>Client</th>
+                <th className={TH}>Method</th>
+                <th className={`${TH} text-right`}>Amount</th>
+                <th className={TH}>Status</th>
                 {cfg.countdownColumn && (
-                  <th className="px-md py-sm font-medium">Auto-delete in</th>
+                  <th className={TH}>Auto-delete in</th>
                 )}
                 {cfg.failureColumn && (
-                  <th className="px-md py-sm font-medium">Failure</th>
+                  <th className={TH}>Failure</th>
                 )}
                 {(cfg.showActions.length > 0 || perm.isAdmin) && (
-                  <th className="px-md py-sm font-medium text-right">Actions</th>
+                  <th className={`${TH} text-right`}>Actions</th>
                 )}
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
               {items.map((o) => {
                 const total = o.costPerSeat
                   ? Number(o.costPerSeat) * o.totalSeats
                   : null;
                 return (
-                  <tr key={o.id} className="hover:bg-bg-app transition-colors align-top">
-                    <td className="px-md py-sm whitespace-nowrap">
+                  <tr key={o.id} className="align-top transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                    <td className={`${TD} whitespace-nowrap`}>
                       <Link
                         to={`/orders/${o.id}`}
-                        className="font-mono text-brand-primary hover:text-brand-primary-hover hover:underline"
+                        className="font-mono font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
                       >
                         {o.orderNumber}
                       </Link>
                     </td>
-                    <td className="px-md py-sm">
+                    <td className={TD}>
                       <Link
                         to={`/clients/${o.client.id}`}
-                        className="font-medium text-text-primary hover:text-brand-primary hover:underline"
+                        className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
                       >
                         {o.client.fullName}
                       </Link>
-                      <div className="text-caption text-text-muted">{o.client.email}</div>
+                      <div className="font-mono text-caption text-text-muted">{o.client.email}</div>
                     </td>
-                    <td className="px-md py-sm">
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
-                          o.paymentMethod === "stripe"
-                            ? "bg-info-bg text-status-pending-text border-info/20"
-                            : "bg-bg-muted text-text-secondary border-border-base"
-                        }`}
-                      >
-                        {o.paymentMethod}
-                      </span>
+                    <td className={`${TD} whitespace-nowrap text-[13px] text-text-secondary`}>
+                      {humanize(o.paymentMethod)}
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap text-right">
-                      {total !== null
-                        ? `${o.currency} ${total.toFixed(2)}`
-                        : "—"}
+                    <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                      {total !== null ? formatMoney(total, o.currency) : <span className="text-text-muted">—</span>}
                     </td>
-                    <td className="px-md py-sm">
-                      <span className="inline-flex items-center px-2 py-0.5 rounded text-caption border bg-warning-bg text-status-warning-text border-warning/20">
-                        {o.status}
-                      </span>
+                    <td className={`${TD} whitespace-nowrap`}>
+                      <StatusDot tone={ORDER_TONE[o.status] ?? "neutral"}>{humanize(o.status)}</StatusDot>
                     </td>
                     {cfg.countdownColumn && (
-                      <td className="px-md py-sm">
+                      <td className={`${TD} whitespace-nowrap`}>
                         {o.paymentMethod === "stripe" ? (
                           <span
-                            className={`text-caption ${
+                            className={`text-[13px] tabular-nums ${
                               o.scheduledDeleteAt &&
                               new Date(o.scheduledDeleteAt).getTime() - Date.now() <
                                 86_400_000
-                                ? "text-status-failed-text font-medium"
-                                : "text-text-muted"
+                                ? "font-medium text-status-failed-text"
+                                : "text-text-secondary"
                             }`}
                           >
                             {timeUntil(o.scheduledDeleteAt)}
                           </span>
                         ) : (
-                          <span className="text-caption text-text-muted">manual</span>
+                          <span className="text-[13px] text-text-muted">Manual</span>
                         )}
                       </td>
                     )}
                     {cfg.failureColumn && (
-                      <td className="px-md py-sm text-caption text-status-failed-text">
+                      <td className={`${TD} text-[13px] text-text-muted`}>
                         {/* stripePayment info not always on OrderRow — leave for future */}
                         —
                       </td>
                     )}
                     {(cfg.showActions.length > 0 || perm.isAdmin) && (
-                      <td className="px-md py-sm text-right">
-                        <div className="inline-flex items-center gap-sm">
+                      <td className={`${TD} whitespace-nowrap text-right`}>
+                        <div className="inline-flex items-center gap-4">
                           {cfg.showActions.includes("markPaid") &&
                             o.paymentMethod === "manual" &&
                             perm.isSupport && (
                               <button
-                                className="text-caption text-brand-primary hover:text-brand-primary-hover hover:underline"
+                                className={`${ACTION} text-text-primary hover:text-brand-primary`}
                                 onClick={() => markPaid.mutate(o.id)}
                                 disabled={markPaid.isPending}
                               >
@@ -211,7 +216,7 @@ export default function BillingDashboard({ tab }: Props) {
                             )}
                           {cfg.showActions.includes("reactivate") && perm.isAdmin && (
                             <button
-                              className="text-caption text-status-active-text hover:underline"
+                              className={`${ACTION} text-text-primary hover:text-brand-primary`}
                               onClick={() => reactivate.mutate(o.id)}
                               disabled={reactivate.isPending}
                             >
@@ -222,7 +227,7 @@ export default function BillingDashboard({ tab }: Props) {
                             o.paymentMethod === "manual" &&
                             perm.isAdmin && (
                               <button
-                                className="text-caption text-status-warning-text hover:underline"
+                                className={`${ACTION} text-text-primary hover:text-brand-primary`}
                                 onClick={() => suspend.mutate(o.id)}
                                 disabled={suspend.isPending}
                               >
@@ -231,11 +236,11 @@ export default function BillingDashboard({ tab }: Props) {
                             )}
                           {cfg.showActions.includes("delete") && perm.isAdmin && (
                             <button
-                              className="text-caption text-danger hover:underline"
+                              className={`${ACTION} text-status-failed-text hover:text-danger`}
                               onClick={() => {
                                 if (
                                   window.confirm(
-                                    `Permanently delete order ${o.orderNumber}? Users + domains will be removed from Google.`,
+                                    `Delete order ${o.orderNumber} for good? Its users and domains are removed from Google.`,
                                   )
                                 ) {
                                   lifecycleDelete.mutate(o.id);
@@ -256,12 +261,14 @@ export default function BillingDashboard({ tab }: Props) {
           </table>
         </div>
         {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading...</div>
+          <div className="py-12 text-center text-body text-text-muted">Loading orders…</div>
         )}
         {!list.isLoading && items.length === 0 && (
-          <div className="py-xl text-center text-text-muted">
-            <span className="material-symbols-outlined text-[32px] block mb-2">check_circle</span>
-            All clear — nothing in this list.
+          <div className="flex items-center justify-center gap-2 py-12 text-body text-text-muted">
+            <span className="material-symbols-outlined" aria-hidden>
+              check_circle
+            </span>
+            {cfg.empty}
           </div>
         )}
       </div>

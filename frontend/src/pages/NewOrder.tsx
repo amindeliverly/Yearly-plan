@@ -6,6 +6,10 @@ import Papa from "papaparse";
 import { admins, billing, clients, employees, orders } from "../api/endpoints";
 import type { AccessStatus, ManualPaymentGateway, PaymentMethod, PoolCandidate } from "../api/types";
 import Chip from "../components/Chip";
+import PageHeader from "../components/PageHeader";
+import SeatSlots from "../components/SeatSlots";
+import StatusDot from "../components/StatusDot";
+import { formatPrice, plural } from "../lib/format";
 
 interface UserDraft {
   emailPrefix: string;
@@ -72,11 +76,65 @@ function reasonDetail(reason: string | null): string {
 }
 
 function poolLabel(c: PoolCandidate): string {
-  return `${c.displayName} — ${c.domain} (${c.freeLicenses} free)`;
+  return `${c.displayName} · ${c.domain} · ${c.freeLicenses.toLocaleString()} free`;
 }
 
-function plural(n: number, word: string): string {
-  return `${n.toLocaleString()} ${word}${n === 1 ? "" : "s"}`;
+// ─────────────────────────────────────────────────────────────────────────────
+// Presentation helpers
+// ─────────────────────────────────────────────────────────────────────────────
+
+const CARD = "rounded-xl border border-border-base bg-bg-surface p-5";
+
+/** One side of a two-way choice: the chosen side takes the selection tint, never a solid fill. */
+function choiceClass(selected: boolean): string {
+  return selected
+    ? "btn w-full border border-brand-primary bg-brand-soft text-text-primary"
+    : "btn-secondary w-full";
+}
+
+/** A form field: sentence-case label (a quiet asterisk when required), the control, an optional hint. */
+function Field({
+  label,
+  required,
+  hint,
+  className = "",
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  hint?: ReactNode;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className={`min-w-0 ${className}`}>
+      <label className="block">
+        <span className="label">
+          {label}
+          {required && (
+            <span className="text-text-muted" aria-hidden>
+              {" "}
+              *
+            </span>
+          )}
+        </span>
+        {children}
+      </label>
+      {hint && <p className="mt-1 text-caption text-text-muted">{hint}</p>}
+    </div>
+  );
+}
+
+/** A small heading inside a section, with an optional count in muted figures. */
+function SubHead({ children, count }: { children: ReactNode; count?: number }) {
+  return (
+    <h3 className="text-label text-text-primary">
+      {children}
+      {count !== undefined && (
+        <span className="ml-1.5 font-normal tabular-nums text-text-muted">{count.toLocaleString()}</span>
+      )}
+    </h3>
+  );
 }
 
 /** Detect asks Google about every active pool, so it can outlast the request timeout. */
@@ -214,7 +272,7 @@ const PoolSelect = memo(function PoolSelect({
         <optgroup label={`Can take this client (${eligible.length.toLocaleString()})`}>
           {eligible.map((c) => (
             <option key={c.id} value={c.id}>
-              {`${poolLabel(c)}${c.sameClient ? " · this client's pool" : ""}${found.has(c.id) ? " ✓ has this domain" : ""}`}
+              {`${poolLabel(c)}${c.sameClient ? " · this client's pool" : ""}${found.has(c.id) ? " · has this domain" : ""}`}
             </option>
           ))}
         </optgroup>
@@ -249,9 +307,16 @@ function PoolNotice({
   if (entry.kind === "ok") {
     if (!entry.auto || !pool) return null;
     return (
-      <p className="text-caption text-text-muted">
-        Auto-pick will likely use {pool.displayName} — {pool.domain} ({pool.freeLicenses} free)
-        {pool.sameClient ? ", this client's pool" : ""}.
+      <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-muted">
+        <span>Auto-pick will likely use</span>
+        <span className="min-w-0 max-w-full truncate text-text-secondary" title={`${pool.displayName} · ${pool.domain}`}>
+          {pool.displayName} · {pool.domain}
+        </span>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums">
+          <SeatSlots used={pool.totalLicenses - pool.freeLicenses} total={pool.totalLicenses} />
+          {pool.freeLicenses.toLocaleString()} free
+        </span>
+        {pool.sameClient && <span>· this client's pool</span>}
       </p>
     );
   }
@@ -260,7 +325,7 @@ function PoolNotice({
   let title: string;
   let body: ReactNode;
   if (entry.kind === "no_pool") {
-    title = `No pool can take ${plural(seats, "user")} for this domain.`;
+    title = `No pool can take ${plural(seats, "user")} for this domain`;
     body = (
       <>
         One pool holds one client, so{" "}
@@ -268,33 +333,33 @@ function PoolNotice({
         pool. Run an audit on{" "}
         {/* New tab, so the order being typed here isn't lost. */}
         <Link to="/admin-pools" target="_blank" rel="noreferrer" className="font-medium underline">
-          Admin Pools
+          Admin pools
         </Link>
         , add pools, or recycle a cancelled client's pool.
       </>
     );
   } else if (entry.kind === "short") {
-    title = `${name} has ${plural(entry.free, "free seat")} left, but this domain needs ${seats}.`;
+    title = `${name} has ${plural(entry.free, "free seat")} left, but this domain needs ${seats.toLocaleString()}`;
     body = "Pick another pool or use auto-pick.";
   } else if (entry.kind === "ineligible") {
     const poolId = entry.poolId;
     const reason = pool?.reason ?? "not available";
-    title = `${name} can't take this client.`;
+    title = `${name} can't take this client`;
     body = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. ${
       detectMatches?.some((m) => m.adminId === poolId)
-        ? "This domain already lives in that workspace, so the order will be refused. If it belongs to that pool's client, import the client from the Admin Pools audit, then order as an existing client."
+        ? "This domain already lives in that workspace, so the order will be refused. If it belongs to that pool's client, import the client from the Admin pools audit, then order as an existing client."
         : "The order will be refused. Pick another pool or use auto-pick."
     }`;
   } else {
-    title = "The chosen pool is no longer active.";
+    title = "The chosen pool is no longer active";
     body = "Pick another pool or use auto-pick.";
   }
   return (
-    <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-caption p-sm rounded-lg flex gap-2">
-      <span className="material-symbols-outlined text-[16px] shrink-0">warning</span>
+    <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-bg px-3 py-2.5 text-caption text-status-warning-text">
+      <span className="material-symbols-outlined shrink-0 text-[16px]">warning</span>
       <div className="min-w-0">
         <div className="font-medium">{title}</div>
-        <div>{body}</div>
+        <div className="mt-0.5">{body}</div>
       </div>
     </div>
   );
@@ -695,575 +760,575 @@ export default function NewOrder() {
     submit.mutate();
   };
 
-  // ────────────────────────────────────────────────────────────────────
+  const cycleWord = meta.billingCycle === "yearly" ? "year" : "month";
+
   return (
-    <div className="flex flex-col gap-md">
-      <Link
-        to="/orders"
-        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
-      >
-        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
-        Back to orders
-      </Link>
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight">New Order</h1>
-        <p className="text-body text-text-secondary mt-1">
-          Create a new client order with domains, users, and admin pool assignment.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        back={{ to: "/orders", label: "Orders" }}
+        title="New order"
+        subtitle="Create an order with domains and users, placed into admin pools"
+      />
 
-      {/* Step progress bar */}
-      <div className="flex items-center px-2 mb-1">
-        {[1, 2, 3, 4].map((n) => (
-          <div key={n} className="flex items-center flex-1">
-            <div
-              className={`w-8 h-8 rounded-full flex items-center justify-center text-label font-semibold shrink-0 ${
-                n === 1
-                  ? "bg-brand-primary text-white"
-                  : n === 2
-                    ? "border-2 border-brand-primary bg-brand-primary/10 text-brand-primary"
-                    : "border border-border-base bg-bg-surface text-text-muted"
-              }`}
-            >
-              {n}
-            </div>
-            <div className="flex-1 h-px bg-border-base mx-3" />
+      <form onSubmit={onSubmit} className="flex flex-col gap-6">
+        {error && (
+          <div
+            role="alert"
+            className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+          >
+            {error}
           </div>
-        ))}
-        <div className="w-8 h-8 rounded-full border border-border-base bg-bg-surface text-text-muted flex items-center justify-center shrink-0">
-          <span className="material-symbols-outlined text-[18px]">more_horiz</span>
-        </div>
-      </div>
+        )}
 
-      <form onSubmit={onSubmit} className="flex flex-col gap-md">
-        {error && <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">{error}</div>}
+        {/* Three columns from 1400px; below that the third section runs full width under the first two. */}
+        <div className="grid items-start gap-6 min-[1280px]:grid-cols-2 min-[1400px]:grid-cols-3">
+          <div className="flex min-w-0 flex-col gap-6">
+            {/* ─── 1 Client ─── */}
+            <section className={CARD}>
+              <h2 className="section-head mb-4">
+                <span className="step-badge">1</span>Client
+              </h2>
+              <div className="mb-4 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={clientMode === "new"}
+                  onClick={() => setClientMode("new")}
+                  className={choiceClass(clientMode === "new")}
+                >
+                  New client
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={clientMode === "existing"}
+                  onClick={() => setClientMode("existing")}
+                  className={choiceClass(clientMode === "existing")}
+                >
+                  Existing client
+                </button>
+              </div>
 
-        <div className="xl:columns-3 gap-md [&>div]:mb-md [&>div]:break-inside-avoid">
-        {/* ─── Step 1: Client ─── */}
-        <div className="card-accent p-md">
-          <div className="section-head"><span className="step-badge">1</span>Client</div>
-          <div className="flex gap-3 mb-3">
-            <button type="button" onClick={() => setClientMode("new")} className={clientMode === "new" ? "btn-primary" : "btn-secondary"}>New Client</button>
-            <button type="button" onClick={() => setClientMode("existing")} className={clientMode === "existing" ? "btn-primary" : "btn-secondary"}>Existing Client</button>
-          </div>
-
-          {clientMode === "new" ? (
-            <div className="grid grid-cols-2 gap-3">
-              <div><label className="label">Full name *</label><input className="input" required value={newClient.fullName} onChange={(e) => setNewClient({ ...newClient, fullName: e.target.value })} /></div>
-              <div><label className="label">Email *</label><input className="input" type="email" required value={newClient.email} onChange={(e) => setNewClient({ ...newClient, email: e.target.value })} /></div>
-              <div><label className="label">Company</label><input className="input" value={newClient.companyName} onChange={(e) => setNewClient({ ...newClient, companyName: e.target.value })} /></div>
-              <div><label className="label">Phone</label><input className="input" value={newClient.phone} onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })} /></div>
-            </div>
-          ) : (
-            <div>
-              <input className="input mb-2" placeholder="Search existing clients..." value={clientSearch} onChange={(e) => setClientSearch(e.target.value)} />
-              <select className="input" value={clientId} onChange={(e) => setClientId(e.target.value)}>
-                <option value="">— select client —</option>
-                {clientList.data?.items.map((c) => (
-                  <option key={c.id} value={c.id}>{c.fullName} ({c.email}) {c.companyName ? `· ${c.companyName}` : ""}</option>
-                ))}
-              </select>
-            </div>
-          )}
-        </div>
-
-        {/* ─── Step 2: Plan & Billing ─── */}
-        <div className="card-accent p-md">
-          <div className="section-head"><span className="step-badge">2</span>Plan & Billing</div>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="label">Plan *</label>
-              <input className="input" required value={meta.subscriptionType} onChange={(e) => setMeta({ ...meta, subscriptionType: e.target.value })} />
-            </div>
-            <div>
-              <label className="label">Billing</label>
-              <select className="input" value={meta.billingCycle} onChange={(e) => setMeta({ ...meta, billingCycle: e.target.value as "monthly" | "yearly" })}>
-                <option value="yearly">Yearly</option>
-                <option value="monthly">Monthly</option>
-              </select>
-            </div>
-            <div>
-              <label className="label">Cost per seat</label>
-              <input className="input" type="number" step="0.01" min={0} value={meta.costPerSeat} onChange={(e) => setMeta({ ...meta, costPerSeat: Number(e.target.value) })} />
-            </div>
-            <div>
-              <label className="label">Currency</label>
-              <input className="input" maxLength={3} value={meta.currency} onChange={(e) => setMeta({ ...meta, currency: e.target.value.toUpperCase() })} />
-            </div>
-            <div>
-              <label className="label">Number of domains *</label>
-              <input className="input" type="number" min={1} value={meta.numberOfDomains} onChange={(e) => setMeta({ ...meta, numberOfDomains: Math.max(1, Number(e.target.value)) })} disabled={userMode === "csv"} />
-              {userMode === "csv" && <p className="text-caption text-text-muted mt-1">Driven by CSV in CSV mode.</p>}
-            </div>
-            <div>
-              <label className="label">Accounts per domain *</label>
-              <input className="input" type="number" min={1} value={meta.accountsPerDomain} onChange={(e) => setMeta({ ...meta, accountsPerDomain: Math.max(1, Number(e.target.value)) })} disabled={userMode === "csv"} />
-              {userMode === "csv" && <p className="text-caption text-text-muted mt-1">Driven by CSV in CSV mode.</p>}
-            </div>
-          </div>
-
-          {/* Pricing preview */}
-          <div className="bg-info-bg border border-info/20 rounded-lg p-md mt-md text-body">
-            <div className="flex justify-between">
-              <span className="text-text-secondary">
-                {userMode === "csv"
-                  ? `${builtDomains.length} domain${builtDomains.length === 1 ? "" : "s"} · ${totalSeats} seats (from CSV)`
-                  : `${meta.numberOfDomains} × ${meta.accountsPerDomain} = ${meta.numberOfDomains * meta.accountsPerDomain} seats`}
-              </span>
-              <span className="font-semibold text-status-pending-text">
-                {meta.currency} {totalPrice.toFixed(2)} / {meta.billingCycle === "yearly" ? "year" : "month"}
-              </span>
-            </div>
-          </div>
-
-          <div className="mt-3">
-            <label className="label">Notes</label>
-            <textarea className="input" rows={2} value={meta.notes} onChange={(e) => setMeta({ ...meta, notes: e.target.value })} />
-          </div>
-        </div>
-
-        {/* ─── Step 2b: Sales context ─── */}
-        <div className="card-accent p-md">
-          <div className="section-head">
-            <span className="material-symbols-outlined text-brand-primary text-[20px]">groups</span>
-            Sales Context
-          </div>
-          <div className="grid grid-cols-2 gap-sm">
-            <div>
-              <label className="label">Platform</label>
-              <input
-                className="input"
-                placeholder="e.g. Facebook, Instagram, WhatsApp"
-                value={sales.platform}
-                onChange={(e) => setSales({ ...sales, platform: e.target.value })}
-              />
-            </div>
-            <div>
-              <label className="label">Group / Source name</label>
-              <input
-                className="input"
-                placeholder="e.g. Marketing Pros Group"
-                value={sales.groupName}
-                onChange={(e) => setSales({ ...sales, groupName: e.target.value })}
-              />
-            </div>
-            <div className="col-span-2">
-              <label className="label">Group link</label>
-              <input
-                className="input"
-                placeholder="https://..."
-                value={sales.groupLink}
-                onChange={(e) => setSales({ ...sales, groupLink: e.target.value })}
-              />
-            </div>
-            <div className="col-span-2">
-              <label className="label">Deal closed by</label>
-              <select
-                className="input"
-                value={sales.dealClosedById}
-                onChange={(e) => setSales({ ...sales, dealClosedById: e.target.value })}
-              >
-                <option value="">— select employee —</option>
-                {employeeList.data?.items.map((emp) => (
-                  <option key={emp.id} value={emp.id}>
-                    {emp.fullName}
-                    {emp.role ? ` · ${emp.role}` : ""}
-                  </option>
-                ))}
-              </select>
-              {(employeeList.data?.items.length ?? 0) === 0 && (
-                <p className="text-caption text-text-muted mt-1">
-                  No employees yet — add them in the Employees page first.
-                </p>
+              {clientMode === "new" ? (
+                <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                  {/* Name and email get the full row while the three columns are narrow. */}
+                  <Field label="Full name" required className="xl:col-span-2 2xl:col-span-1">
+                    <input
+                      className="input"
+                      required
+                      value={newClient.fullName}
+                      onChange={(e) => setNewClient({ ...newClient, fullName: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="Email" required className="xl:col-span-2 2xl:col-span-1">
+                    <input
+                      className="input"
+                      type="email"
+                      required
+                      value={newClient.email}
+                      onChange={(e) => setNewClient({ ...newClient, email: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="Company">
+                    <input
+                      className="input"
+                      value={newClient.companyName}
+                      onChange={(e) => setNewClient({ ...newClient, companyName: e.target.value })}
+                    />
+                  </Field>
+                  <Field label="Phone">
+                    <input
+                      className="input"
+                      value={newClient.phone}
+                      onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })}
+                    />
+                  </Field>
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  <input
+                    className="input"
+                    aria-label="Search clients"
+                    placeholder="Search clients"
+                    value={clientSearch}
+                    onChange={(e) => setClientSearch(e.target.value)}
+                  />
+                  <select
+                    className="input"
+                    aria-label="Client"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                  >
+                    <option value="">Select a client</option>
+                    {clientList.data?.items.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {`${c.fullName} · ${c.email}${c.companyName ? ` · ${c.companyName}` : ""}`}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
+            </section>
+
+            {/* ─── 2 Plan and billing ─── */}
+            <section className={CARD}>
+              <h2 className="section-head mb-4">
+                <span className="step-badge">2</span>Plan and billing
+              </h2>
+              <div className="grid grid-cols-6 gap-x-3 gap-y-4">
+                <Field label="Plan" required className="col-span-6">
+                  <input
+                    className="input"
+                    required
+                    value={meta.subscriptionType}
+                    onChange={(e) => setMeta({ ...meta, subscriptionType: e.target.value })}
+                  />
+                </Field>
+                <Field label="Billing" className="col-span-2">
+                  <select
+                    className="input"
+                    value={meta.billingCycle}
+                    onChange={(e) => setMeta({ ...meta, billingCycle: e.target.value as "monthly" | "yearly" })}
+                  >
+                    <option value="yearly">Yearly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </Field>
+                <Field label="Cost per seat" className="col-span-2">
+                  <input
+                    className="input tabular-nums"
+                    type="number"
+                    step="0.01"
+                    min={0}
+                    value={meta.costPerSeat}
+                    onChange={(e) => setMeta({ ...meta, costPerSeat: Number(e.target.value) })}
+                  />
+                </Field>
+                <Field label="Currency" className="col-span-2">
+                  <input
+                    className="input"
+                    maxLength={3}
+                    value={meta.currency}
+                    onChange={(e) => setMeta({ ...meta, currency: e.target.value.toUpperCase() })}
+                  />
+                </Field>
+                <Field
+                  label="Number of domains"
+                  required
+                  className="col-span-3"
+                  hint={userMode === "csv" ? "Set by the CSV" : undefined}
+                >
+                  <input
+                    className="input tabular-nums"
+                    type="number"
+                    min={1}
+                    value={meta.numberOfDomains}
+                    onChange={(e) => setMeta({ ...meta, numberOfDomains: Math.max(1, Number(e.target.value)) })}
+                    disabled={userMode === "csv"}
+                  />
+                </Field>
+                <Field
+                  label="Accounts per domain"
+                  required
+                  className="col-span-3"
+                  hint={userMode === "csv" ? "Set by the CSV" : undefined}
+                >
+                  <input
+                    className="input tabular-nums"
+                    type="number"
+                    min={1}
+                    value={meta.accountsPerDomain}
+                    onChange={(e) => setMeta({ ...meta, accountsPerDomain: Math.max(1, Number(e.target.value)) })}
+                    disabled={userMode === "csv"}
+                  />
+                </Field>
+                <Field label="Notes" className="col-span-6">
+                  <textarea
+                    className="input"
+                    rows={2}
+                    value={meta.notes}
+                    onChange={(e) => setMeta({ ...meta, notes: e.target.value })}
+                  />
+                </Field>
+              </div>
+
+              {/* Price preview */}
+              <div className="mt-5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border-base pt-4">
+                <span className="text-caption tabular-nums text-text-secondary">
+                  {userMode === "csv"
+                    ? `${plural(builtDomains.length, "domain")} · ${plural(totalSeats, "seat")} from the CSV`
+                    : `${plural(meta.numberOfDomains, "domain")} × ${plural(meta.accountsPerDomain, "account")} = ${plural(
+                        meta.numberOfDomains * meta.accountsPerDomain,
+                        "seat",
+                      )}`}
+                </span>
+                <span className="text-body font-medium tabular-nums text-text-primary">
+                  {formatPrice(totalPrice, meta.currency)}
+                  <span className="font-normal text-text-secondary"> per {cycleWord}</span>
+                </span>
+              </div>
+            </section>
+          </div>
+
+          <div className="flex min-w-0 flex-col gap-6">
+            {/* ─── Sales context ─── */}
+            <section className={CARD}>
+              <h2 className="section-head mb-4">Sales context</h2>
+              <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                <Field label="Platform">
+                  <input
+                    className="input"
+                    value={sales.platform}
+                    onChange={(e) => setSales({ ...sales, platform: e.target.value })}
+                  />
+                </Field>
+                <Field label="Group or source">
+                  <input
+                    className="input"
+                    value={sales.groupName}
+                    onChange={(e) => setSales({ ...sales, groupName: e.target.value })}
+                  />
+                </Field>
+                <Field label="Group link" className="col-span-2">
+                  <input
+                    className="input"
+                    placeholder="https://"
+                    value={sales.groupLink}
+                    onChange={(e) => setSales({ ...sales, groupLink: e.target.value })}
+                  />
+                </Field>
+                <Field
+                  label="Deal closed by"
+                  className="col-span-2"
+                  hint={
+                    (employeeList.data?.items.length ?? 0) === 0
+                      ? "No employees yet. Add them on the Employees page first."
+                      : undefined
+                  }
+                >
+                  <select
+                    className="input"
+                    value={sales.dealClosedById}
+                    onChange={(e) => setSales({ ...sales, dealClosedById: e.target.value })}
+                  >
+                    <option value="">Select an employee</option>
+                    {employeeList.data?.items.map((emp) => (
+                      <option key={emp.id} value={emp.id}>
+                        {emp.fullName}
+                        {emp.role ? ` · ${emp.role}` : ""}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+            </section>
+
+            {/* ─── Payment method ─── */}
+            <section className={CARD}>
+              <h2 className="section-head mb-4">Payment method</h2>
+              <div className="mb-4 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  aria-pressed={payment.method === "manual"}
+                  onClick={() => setPayment({ ...payment, method: "manual" })}
+                  className={choiceClass(payment.method === "manual")}
+                >
+                  Manual (default)
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={payment.method === "stripe"}
+                  onClick={() => setPayment({ ...payment, method: "stripe" })}
+                  className={choiceClass(payment.method === "stripe")}
+                >
+                  Stripe
+                </button>
+              </div>
+
+              {payment.method === "stripe" &&
+                (stripeConfigured === false ? (
+                  <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-bg px-3 py-3 text-body text-status-warning-text">
+                    <span className="material-symbols-outlined mt-px shrink-0">warning</span>
+                    <div className="flex flex-col items-start gap-3">
+                      <span>
+                        Stripe isn't set up, so this order gets no payment link and no automatic suspend or
+                        delete. Use manual.
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => setPayment({ ...payment, method: "manual" })}
+                      >
+                        Switch to manual
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-3">
+                    <div className="flex gap-2 rounded-lg bg-bg-app px-3 py-2.5 text-caption text-text-secondary">
+                      <span className="material-symbols-outlined shrink-0 text-[16px] text-text-muted">schedule</span>
+                      <span>
+                        Stripe orders are suspended after 7 days and deleted after 9 days unless paid through
+                        the Stripe link.
+                      </span>
+                    </div>
+                    {stripeConfigured && (
+                      <p className="text-caption text-text-secondary">
+                        A Stripe payment link is generated after the order is created. Copy it from the order
+                        page.
+                      </p>
+                    )}
+                  </div>
+                ))}
+
+              {payment.method === "manual" && (
+                <div className="flex flex-col gap-4">
+                  <Field label="Payment gateway" required>
+                    <select
+                      className="input"
+                      value={payment.manualGateway}
+                      onChange={(e) =>
+                        setPayment({
+                          ...payment,
+                          manualGateway: e.target.value as ManualPaymentGateway | "",
+                        })
+                      }
+                    >
+                      <option value="">Select a gateway</option>
+                      <option value="bank">Bank transfer</option>
+                      <option value="wise">Wise</option>
+                      <option value="others">Others</option>
+                    </select>
+                  </Field>
+                  <Field label="Billing details">
+                    <textarea
+                      className="input font-mono"
+                      rows={4}
+                      placeholder="Account name, IBAN, reference"
+                      value={payment.manualInfo}
+                      onChange={(e) => setPayment({ ...payment, manualInfo: e.target.value })}
+                    />
+                  </Field>
+                  <label className="flex items-center gap-2 text-body text-text-primary">
+                    <input
+                      type="checkbox"
+                      checked={payment.manuallyPaid}
+                      onChange={(e) => setPayment({ ...payment, manuallyPaid: e.target.checked })}
+                      className="h-4 w-4 accent-brand-primary"
+                    />
+                    Already paid upfront
+                  </label>
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* ─── 3 Domains, pools and users ─── */}
+          <section className={`${CARD} min-w-0 min-[1280px]:col-span-2 min-[1400px]:col-span-1`}>
+            <div className="mb-4">
+              <h2 className="section-head mb-1">
+                <span className="step-badge">3</span>Domains, pools and users
+              </h2>
+              <p className="meta pl-8 tabular-nums">
+                {plural(totalSeats, "seat")} · {plural(builtDomains.length, "domain")}
+              </p>
             </div>
-          </div>
-        </div>
 
-        {/* ─── Step 2c: Payment method ─── */}
-        <div className="card-accent p-md">
-          <div className="section-head">
-            <span className="material-symbols-outlined text-brand-primary text-[20px]">payments</span>
-            Payment Method
-          </div>
-          <div className="flex gap-sm mb-md">
-            <button
-              type="button"
-              onClick={() => setPayment({ ...payment, method: "manual" })}
-              className={
-                payment.method === "manual"
-                  ? "btn-primary"
-                  : "btn-secondary"
-              }
-            >
-              <span className="material-symbols-outlined text-[18px]">account_balance</span>
-              Manual (default)
-            </button>
-            <button
-              type="button"
-              onClick={() => setPayment({ ...payment, method: "stripe" })}
-              className={
-                payment.method === "stripe"
-                  ? "btn-primary"
-                  : "btn-secondary"
-              }
-            >
-              <span className="material-symbols-outlined text-[18px]">credit_card</span>
-              Stripe
-            </button>
-          </div>
-
-          {payment.method === "stripe" &&
-            (stripeConfigured === false ? (
-              <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg flex gap-sm">
-                <span className="material-symbols-outlined text-[18px] shrink-0">warning</span>
-                <div className="flex flex-col items-start gap-sm">
-                  <span>
-                    Stripe isn't set up, so this order gets no payment link and no automatic suspend or
-                    delete. Use Manual.
-                  </span>
+            <div className="flex flex-col gap-5">
+              {/* How users are entered */}
+              <div>
+                <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    className="btn-secondary"
-                    onClick={() => setPayment({ ...payment, method: "manual" })}
+                    aria-pressed={userMode === "template"}
+                    onClick={() => setUserMode("template")}
+                    className={choiceClass(userMode === "template")}
                   >
-                    <span className="material-symbols-outlined text-[18px]">account_balance</span>
-                    Switch to Manual
+                    Template
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={userMode === "csv"}
+                    onClick={() => setUserMode("csv")}
+                    className={choiceClass(userMode === "csv")}
+                  >
+                    CSV
+                  </button>
+                </div>
+                <p className="mt-2 text-caption text-text-muted">
+                  {userMode === "template"
+                    ? "The same users on every domain"
+                    : "Users per domain, one CSV row each"}
+                </p>
+              </div>
+
+              {/* Pool availability: one pool holds one client */}
+              <div className="flex flex-col gap-3 rounded-lg bg-bg-app p-4">
+                {candidateList.isLoading ? (
+                  <p className="text-body text-text-secondary">Checking which pools can take this client…</p>
+                ) : candidateList.isError ? (
+                  <p className="text-body text-status-failed-text">
+                    Couldn't load pools. Auto-pick still works when you submit.
+                  </p>
+                ) : (
+                  <div>
+                    <p className="text-body text-text-primary">
+                      <span className="font-medium tabular-nums">{pools.eligible.length.toLocaleString()}</span>{" "}
+                      pool{pools.eligible.length === 1 ? "" : "s"} can take this client
+                    </p>
+                    {(pools.ownCount > 0 || pools.eligible.length > 0) && (
+                      <p className="mt-0.5 text-caption tabular-nums text-text-muted">
+                        {[
+                          pools.ownCount > 0 && `${pools.ownCount.toLocaleString()} of its own`,
+                          pools.eligible.length > 0 && `up to ${plural(pools.maxFree, "free seat")} in one pool`,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </p>
+                    )}
+                  </div>
+                )}
+                <p className="text-caption text-text-secondary">
+                  One pool holds one client. A new client only goes into an empty pool the system can act in;
+                  an existing client can also use its own pools.
+                </p>
+                {pools.unavailable.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
+                    <span className="mr-0.5">Unavailable</span>
+                    {pools.unavailable.slice(0, 4).map((g) => (
+                      <Chip key={g.label} tone="neutral">
+                        {g.label}
+                        <span className="tabular-nums text-text-muted">{g.items.length.toLocaleString()}</span>
+                      </Chip>
+                    ))}
+                    {pools.unavailable.length > 4 && <span>+{pools.unavailable.length - 4} more</span>}
+                  </div>
+                )}
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border-base pt-3">
+                  <label className="flex items-center gap-2 text-caption text-text-secondary">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 accent-brand-primary"
+                      checked={showUnavailable}
+                      disabled={pools.unavailableCount === 0}
+                      onChange={(e) => setShowUnavailable(e.target.checked)}
+                    />
+                    Show unavailable pools ({pools.unavailableCount.toLocaleString()})
+                  </label>
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1 text-caption text-text-secondary transition-colors duration-150 ease-out hover:text-text-primary disabled:opacity-50"
+                    disabled={candidateList.isFetching}
+                    onClick={() => void candidateList.refetch()}
+                  >
+                    <span
+                      className={`material-symbols-outlined text-[16px] text-text-muted ${
+                        candidateList.isFetching ? "spinner" : ""
+                      }`}
+                    >
+                      refresh
+                    </span>
+                    Refresh
                   </button>
                 </div>
               </div>
-            ) : (
-              <div className="flex flex-col gap-sm">
-                <div className="bg-info-bg border border-info/20 text-status-pending-text text-body p-md rounded-lg flex gap-sm">
-                  <span className="material-symbols-outlined text-[18px] shrink-0">schedule</span>
-                  <span>
-                    Stripe orders are suspended after 7 days and deleted after 9 days unless paid
-                    through the Stripe link.
-                  </span>
-                </div>
-                {stripeConfigured && (
-                  <p className="text-caption text-text-secondary">
-                    A Stripe payment link will be auto-generated after the order is created. The link
-                    and "Copy link" button appear on the order detail page.
-                  </p>
-                )}
-              </div>
-            ))}
 
-          {payment.method === "manual" && (
-            <div className="flex flex-col gap-sm">
-              <div>
-                <label className="label">Payment gateway *</label>
-                <select
-                  className="input"
-                  value={payment.manualGateway}
-                  onChange={(e) =>
-                    setPayment({
-                      ...payment,
-                      manualGateway: e.target.value as ManualPaymentGateway | "",
-                    })
-                  }
-                >
-                  <option value="">— select gateway —</option>
-                  <option value="bank">Bank transfer</option>
-                  <option value="wise">Wise</option>
-                  <option value="others">Others</option>
-                </select>
-              </div>
-              <div>
-                <label className="label">Billing info / instructions</label>
-                <textarea
-                  className="input font-mono"
-                  rows={4}
-                  placeholder={
-                    "e.g.\nAccount name: ABC Co.\nIBAN: ...\nReference: ORD-2026-0142"
-                  }
-                  value={payment.manualInfo}
-                  onChange={(e) => setPayment({ ...payment, manualInfo: e.target.value })}
-                />
-              </div>
-              <label className="flex items-center gap-2 text-body text-text-primary">
-                <input
-                  type="checkbox"
-                  checked={payment.manuallyPaid}
-                  onChange={(e) =>
-                    setPayment({ ...payment, manuallyPaid: e.target.checked })
-                  }
-                  className="accent-brand-primary"
-                />
-                Already paid (client paid upfront)
-              </label>
-            </div>
-          )}
-        </div>
-
-        {/* ─── Step 3: Domains, Admin Pools & Users ─── */}
-        <div className="card-accent p-md">
-          <div className="flex items-baseline justify-between mb-3">
-            <div className="section-head mb-0"><span className="step-badge">3</span>Domains, Admin Pools & Users</div>
-            <div className="text-body text-text-secondary">Total: <span className="font-semibold text-text-primary">{totalSeats}</span> seat{totalSeats === 1 ? "" : "s"} · {builtDomains.length} domain{builtDomains.length === 1 ? "" : "s"}</div>
-          </div>
-
-          {/* Mode toggle */}
-          <div className="flex gap-sm mb-md border-b border-border-base">
-            <button type="button" onClick={() => setUserMode("template")} className={`px-3 py-2 text-sm font-medium border-b-2 transition ${userMode === "template" ? "border-brand-primary text-brand-primary" : "border-transparent text-text-muted hover:text-text-primary"}`}>
-              Template (same users on all domains)
-            </button>
-            <button type="button" onClick={() => setUserMode("csv")} className={`px-3 py-2 text-sm font-medium border-b-2 transition ${userMode === "csv" ? "border-brand-primary text-brand-primary" : "border-transparent text-text-muted hover:text-text-primary"}`}>
-              CSV (custom users per domain)
-            </button>
-          </div>
-
-          {/* Pool availability: one pool holds one client */}
-          <div className="bg-bg-app rounded-lg p-md mb-md text-body flex flex-col gap-xs">
-            <div className="flex flex-wrap items-center justify-between gap-sm">
-              <div className="flex items-center gap-2 min-w-0">
-                <span className="material-symbols-outlined text-[18px] text-brand-primary">dns</span>
-                {candidateList.isLoading ? (
-                  <span className="text-text-secondary">Checking which pools can take this client…</span>
-                ) : candidateList.isError ? (
-                  <span className="text-status-failed-text">
-                    Couldn't load pools. Auto-pick still works when you submit.
-                  </span>
-                ) : (
-                  <span className="text-text-primary">
-                    <span className="font-semibold">{pools.eligible.length.toLocaleString()}</span>{" "}
-                    pool{pools.eligible.length === 1 ? "" : "s"} can take this client
-                    {pools.ownCount > 0 && ` (${pools.ownCount} of its own)`}
-                    {pools.eligible.length > 0 && (
-                      <span className="text-text-secondary"> · most free seats: {pools.maxFree}</span>
-                    )}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-md">
-                <label className="flex items-center gap-2 text-caption text-text-secondary">
-                  <input
-                    type="checkbox"
-                    className="accent-brand-primary"
-                    checked={showUnavailable}
-                    disabled={pools.unavailableCount === 0}
-                    onChange={(e) => setShowUnavailable(e.target.checked)}
-                  />
-                  Show unavailable pools ({pools.unavailableCount.toLocaleString()})
-                </label>
-                <button
-                  type="button"
-                  className="text-caption text-brand-primary hover:underline inline-flex items-center gap-1 disabled:opacity-50"
-                  disabled={candidateList.isFetching}
-                  onClick={() => void candidateList.refetch()}
-                >
-                  <span className={`material-symbols-outlined text-[14px] ${candidateList.isFetching ? "spinner" : ""}`}>
-                    refresh
-                  </span>
-                  Refresh
-                </button>
-              </div>
-            </div>
-            <p className="text-caption text-text-secondary">
-              One pool holds one client. A new client only goes into an empty pool the system can act in;
-              an existing client can also use its own pools.
-            </p>
-            {pools.unavailable.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1 text-caption text-text-muted">
-                <span>Unavailable:</span>
-                {pools.unavailable.slice(0, 4).map((g) => (
-                  <Chip key={g.label} tone="neutral">
-                    {g.label} · {g.items.length.toLocaleString()}
-                  </Chip>
-                ))}
-                {pools.unavailable.length > 4 && <span>+{pools.unavailable.length - 4} more</span>}
-              </div>
-            )}
-          </div>
-
-          {userMode === "template" ? (
-            <div className="space-y-4">
-              {/* Password mode */}
-              <div className="bg-bg-app rounded-lg p-md text-body">
-                <div className="flex gap-4">
-                  <label className="flex items-center gap-2">
-                    <input type="radio" checked={passwordMode === "auto"} onChange={() => setPasswordMode("auto")} />
-                    Auto-generate temp password (force change at first login)
-                  </label>
-                  <label className="flex items-center gap-2">
-                    <input type="radio" checked={passwordMode === "common"} onChange={() => setPasswordMode("common")} />
-                    Set common permanent password
-                  </label>
-                </div>
-                {passwordMode === "common" && (
-                  <input
-                    className="input mt-2"
-                    type="text"
-                    placeholder="Min 8 characters"
-                    value={commonPassword}
-                    onChange={(e) => setCommonPassword(e.target.value)}
-                  />
-                )}
-              </div>
-
-              {/* Domain inputs */}
-              <div>
-                <h3 className="text-sm font-medium mb-2">Domains ({domainsDraft.length})</h3>
-                <div className="space-y-2">
-                  {domainsDraft.map((d, di) => {
-                    const row = poolRow(di, d.domain);
-                    const detecting = detect.isPending && detect.variables?.di === di;
-                    return (
-                      <div key={di} className="border border-border-base rounded-lg p-md space-y-sm">
-                        <div className="flex items-baseline gap-2">
-                          <input
-                            className="input flex-1"
-                            placeholder={`Domain ${di + 1} (e.g. site${di + 1}.com)`}
-                            value={d.domain}
-                            onChange={(e) =>
-                              // A new name makes the last Detect result stale.
-                              setDomainsDraft((prev) =>
-                                prev.map((x, idx) => (idx === di ? { ...x, domain: e.target.value, detectInfo: undefined } : x)),
-                              )
-                            }
-                          />
-                          <button
-                            type="button"
-                            className="btn-secondary text-xs"
-                            disabled={!d.domain || detect.isPending}
-                            onClick={() => detect.mutate({ domain: d.domain, di })}
-                          >
-                            {detecting ? "Detecting…" : "Detect"}
-                          </button>
-                        </div>
-                        {d.detectInfo &&
-                          (d.detectInfo.matches.length > 0 ? (
-                            <div className="text-caption bg-success-bg text-status-active-text p-sm rounded">
-                              Found in: {d.detectInfo.matches.map((m) => m.displayName).join(", ")}
-                            </div>
-                          ) : (
-                            <div className="text-caption text-text-muted">
-                              Not found in any pool.
-                              {d.detectInfo.errors > 0 &&
-                                ` ${d.detectInfo.errors.toLocaleString()} of ${d.detectInfo.scanned.toLocaleString()} pools couldn't be checked.`}
-                            </div>
-                          ))}
-                        {detect.isError && detect.variables?.di === di && (
-                          <div className="text-caption text-status-failed-text">{detectErrorText(detect.error)}</div>
-                        )}
-                        <PoolSelect
-                          index={di}
-                          value={d.adminAccountId}
-                          onPick={setPool}
-                          className="input text-sm"
-                          eligible={pools.eligible}
-                          candidateById={pools.byId}
-                          unavailableOptions={unavailableOptions}
-                          showUnavailable={showUnavailable}
-                          loading={candidateList.isLoading}
-                          detectMatches={d.detectInfo?.matches}
-                        />
-                        <PoolNotice
-                          entry={row.entry}
-                          seats={row.seats}
-                          candidateById={pools.byId}
-                          detectMatches={d.detectInfo?.matches}
-                          existingClient={existingClient}
-                        />
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Template users */}
-              <div>
-                <h3 className="text-sm font-medium mb-2">
-                  Template users — these {templateUsers.length} user{templateUsers.length === 1 ? "" : "s"} will be created on EACH of {domainsDraft.length} domain{domainsDraft.length === 1 ? "" : "s"}
-                </h3>
-                <div className="space-y-2">
-                  {templateUsers.map((u, ui) => (
-                    <div key={ui} className="flex items-baseline gap-2">
-                      <input
-                        className="input flex-1"
-                        placeholder="email-prefix"
-                        value={u.emailPrefix}
-                        onChange={(e) =>
-                          setTemplateUsers(templateUsers.map((x, idx) => (idx === ui ? { ...x, emailPrefix: e.target.value } : x)))
-                        }
-                      />
-                      <input
-                        className="input flex-1"
-                        placeholder="Full name"
-                        value={u.fullName}
-                        onChange={(e) =>
-                          setTemplateUsers(templateUsers.map((x, idx) => (idx === ui ? { ...x, fullName: e.target.value } : x)))
-                        }
-                      />
-                    </div>
-                  ))}
-                </div>
-                <p className="text-caption text-text-muted mt-2">
-                  Adjust "Accounts per domain" in Step 2 to add or remove user rows.
-                </p>
-              </div>
-            </div>
-          ) : (
-            // CSV mode
-            <div className="space-y-3">
-              <div className="bg-bg-app rounded-lg p-md text-body">
-                <div className="font-medium mb-2">Upload a CSV with these columns:</div>
-                <code className="block bg-white p-2 rounded text-xs">
-                  domain,emailPrefix,fullName,password
-                </code>
-                <p className="text-caption text-text-secondary mt-2">
-                  Each row = one user. Group rows by domain. The <code>password</code> column is optional —
-                  empty means auto-generated temporary password (force change at first login).
-                  If filled, it becomes a permanent password.
-                </p>
-                <button type="button" className="btn-secondary mt-2 text-xs" onClick={downloadExampleCsv}>
-                  ⬇ Download example CSV
-                </button>
-              </div>
-
-              <input
-                type="file"
-                accept=".csv,text/csv"
-                className="block w-full text-body border border-border-base rounded-lg p-2 file:mr-3 file:py-1 file:px-3 file:rounded file:border-0 file:bg-brand-primary file:text-white file:cursor-pointer hover:file:bg-brand-primary-hover"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) handleCsvUpload(f);
-                }}
-              />
-
-              {csvErrors.length > 0 && (
-                <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-caption p-md rounded-lg">
-                  {csvErrors.map((e, i) => <div key={i}>{e}</div>)}
-                </div>
-              )}
-
-              {csvRows.length > 0 && (
+              {userMode === "template" ? (
                 <>
-                  <div className="text-sm">
-                    <strong>{csvRows.length}</strong> users across <strong>{builtDomains.length}</strong> domains parsed.
+                  {/* Password mode */}
+                  <div role="radiogroup" aria-label="Passwords" className="flex flex-col gap-2.5">
+                    <SubHead>Passwords</SubHead>
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="radio"
+                        className="mt-0.5 h-4 w-4 accent-brand-primary"
+                        checked={passwordMode === "auto"}
+                        onChange={() => setPasswordMode("auto")}
+                      />
+                      <span>
+                        <span className="block text-body text-text-primary">Temporary password</span>
+                        <span className="block text-caption text-text-muted">
+                          Generated, the user changes it at first sign-in
+                        </span>
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2">
+                      <input
+                        type="radio"
+                        className="mt-0.5 h-4 w-4 accent-brand-primary"
+                        checked={passwordMode === "common"}
+                        onChange={() => setPasswordMode("common")}
+                      />
+                      <span>
+                        <span className="block text-body text-text-primary">Permanent password</span>
+                        <span className="block text-caption text-text-muted">The same one for every user</span>
+                      </span>
+                    </label>
+                    {passwordMode === "common" && (
+                      <input
+                        className="input"
+                        type="text"
+                        aria-label="Permanent password"
+                        placeholder="At least 8 characters"
+                        value={commonPassword}
+                        onChange={(e) => setCommonPassword(e.target.value)}
+                      />
+                    )}
                   </div>
 
+                  {/* Domain inputs */}
                   <div>
-                    <h3 className="text-sm font-medium mb-2">Assign admin pool per domain</h3>
-                    <div className="space-y-2">
+                    <div className="mb-2">
+                      <SubHead count={domainsDraft.length}>Domains</SubHead>
+                    </div>
+                    <div className="flex flex-col gap-2">
                       {domainsDraft.map((d, di) => {
                         const row = poolRow(di, d.domain);
+                        const detecting = detect.isPending && detect.variables?.di === di;
                         return (
-                          <div key={di} className="border border-border-base rounded-lg p-sm space-y-1">
-                            <div className="flex items-baseline gap-2 text-sm min-w-0">
-                              <span className="font-mono truncate" title={d.domain}>
-                                {d.domain}
-                              </span>
-                              <span className="text-caption text-text-muted whitespace-nowrap">
-                                {plural(row.seats, "user")}
-                              </span>
+                          <div key={di} className="flex flex-col gap-2 rounded-lg border border-border-base p-3">
+                            <div className="flex items-center gap-2">
+                              <input
+                                className="input min-w-0 flex-1"
+                                aria-label={`Domain ${di + 1}`}
+                                placeholder={`Domain ${di + 1}`}
+                                value={d.domain}
+                                onChange={(e) =>
+                                  // A new name makes the last Detect result stale.
+                                  setDomainsDraft((prev) =>
+                                    prev.map((x, idx) =>
+                                      idx === di ? { ...x, domain: e.target.value, detectInfo: undefined } : x,
+                                    ),
+                                  )
+                                }
+                              />
+                              <button
+                                type="button"
+                                className="btn-secondary"
+                                disabled={!d.domain || detect.isPending}
+                                onClick={() => detect.mutate({ domain: d.domain, di })}
+                              >
+                                {detecting ? "Detecting…" : "Detect"}
+                              </button>
                             </div>
+                            {d.detectInfo &&
+                              (d.detectInfo.matches.length > 0 ? (
+                                <StatusDot tone="success" className="!whitespace-normal text-text-secondary">
+                                  Found in {d.detectInfo.matches.map((m) => m.displayName).join(", ")}
+                                </StatusDot>
+                              ) : (
+                                <p className="text-caption text-text-muted">
+                                  Not found in any pool
+                                  {d.detectInfo.errors > 0 &&
+                                    ` · ${d.detectInfo.errors.toLocaleString()} of ${d.detectInfo.scanned.toLocaleString()} pools couldn't be checked`}
+                                </p>
+                              ))}
+                            {detect.isError && detect.variables?.di === di && (
+                              <p className="text-caption text-status-failed-text">{detectErrorText(detect.error)}</p>
+                            )}
                             <PoolSelect
                               index={di}
                               value={d.adminAccountId}
                               onPick={setPool}
-                              className="input text-sm"
+                              className="input"
                               eligible={pools.eligible}
                               candidateById={pools.byId}
                               unavailableOptions={unavailableOptions}
@@ -1284,66 +1349,194 @@ export default function NewOrder() {
                     </div>
                   </div>
 
-                  <div className="overflow-x-auto max-h-64 border border-border-base rounded-lg">
-                    <table className="w-full text-xs">
-                      <thead className="bg-bg-muted text-label text-text-secondary sticky top-0">
-                        <tr>
-                          <th className="p-2">Domain</th>
-                          <th>Email</th>
-                          <th>Name</th>
-                          <th>Password</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {csvRows.slice(0, 100).map((r, i) => (
-                          <tr key={i} className="border-t border-border-base">
-                            <td className="p-2 font-mono">{r.domain}</td>
-                            <td className="font-mono">{r.emailPrefix}@{r.domain}</td>
-                            <td>{r.fullName}</td>
-                            <td>{r.password ? "✓ permanent" : "auto-generated"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                    {csvRows.length > 100 && (
-                      <div className="p-2 text-caption text-text-muted text-center">
-                        Showing first 100 of {csvRows.length} rows...
-                      </div>
-                    )}
+                  {/* Template users */}
+                  <div>
+                    <SubHead count={templateUsers.length}>Users</SubHead>
+                    <p className="mb-2 mt-0.5 text-caption text-text-muted">
+                      {domainsDraft.length === 1
+                        ? "Created on the domain above"
+                        : `Created on each of the ${domainsDraft.length.toLocaleString()} domains`}
+                    </p>
+                    <div className="flex flex-col gap-2">
+                      {templateUsers.map((u, ui) => (
+                        <div key={ui} className="grid grid-cols-2 gap-2">
+                          <input
+                            className="input"
+                            aria-label={`User ${ui + 1} email prefix`}
+                            placeholder="Email prefix"
+                            value={u.emailPrefix}
+                            onChange={(e) =>
+                              setTemplateUsers(
+                                templateUsers.map((x, idx) => (idx === ui ? { ...x, emailPrefix: e.target.value } : x)),
+                              )
+                            }
+                          />
+                          <input
+                            className="input"
+                            aria-label={`User ${ui + 1} full name`}
+                            placeholder="Full name"
+                            value={u.fullName}
+                            onChange={(e) =>
+                              setTemplateUsers(
+                                templateUsers.map((x, idx) => (idx === ui ? { ...x, fullName: e.target.value } : x)),
+                              )
+                            }
+                          />
+                        </div>
+                      ))}
+                    </div>
+                    <p className="mt-2 text-caption text-text-muted">Rows follow accounts per domain in step 2</p>
                   </div>
+                </>
+              ) : (
+                // CSV mode
+                <>
+                  <div className="rounded-lg bg-bg-app p-4">
+                    <SubHead>CSV columns</SubHead>
+                    <code className="mt-2 block rounded-md border border-border-base bg-bg-surface px-3 py-2 font-mono text-caption text-text-primary">
+                      domain,emailPrefix,fullName,password
+                    </code>
+                    <p className="mt-2 text-caption text-text-secondary">
+                      One row per user. The password column is optional: left empty, the user gets a temporary
+                      password to change at first sign-in; filled in, it becomes a permanent password.
+                    </p>
+                    <button type="button" className="btn-secondary mt-3" onClick={downloadExampleCsv}>
+                      Download example
+                    </button>
+                  </div>
+
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    aria-label="CSV file"
+                    className="block w-full rounded-lg border border-border-base bg-bg-surface p-1.5 text-body text-text-secondary file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-bg-muted file:px-3 file:py-1.5 file:text-[13px] file:font-medium file:text-text-primary file:transition-colors file:duration-150 hover:file:bg-border-base"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) handleCsvUpload(f);
+                    }}
+                  />
+
+                  {csvErrors.length > 0 && (
+                    <div className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-caption text-status-failed-text">
+                      {csvErrors.map((e, i) => (
+                        <div key={i}>{e}</div>
+                      ))}
+                    </div>
+                  )}
+
+                  {csvRows.length > 0 && (
+                    <>
+                      <p className="text-body tabular-nums text-text-primary">
+                        Parsed {plural(csvRows.length, "user")} on {plural(builtDomains.length, "domain")}
+                      </p>
+
+                      <div>
+                        <div className="mb-2">
+                          <SubHead>Admin pool per domain</SubHead>
+                        </div>
+                        <div className="flex flex-col gap-2">
+                          {domainsDraft.map((d, di) => {
+                            const row = poolRow(di, d.domain);
+                            return (
+                              <div key={di} className="flex flex-col gap-2 rounded-lg border border-border-base p-3">
+                                <div className="flex min-w-0 items-baseline justify-between gap-2">
+                                  <span className="truncate font-mono text-body text-text-primary" title={d.domain}>
+                                    {d.domain}
+                                  </span>
+                                  <span className="meta whitespace-nowrap tabular-nums">
+                                    {plural(row.seats, "user")}
+                                  </span>
+                                </div>
+                                <PoolSelect
+                                  index={di}
+                                  value={d.adminAccountId}
+                                  onPick={setPool}
+                                  className="input"
+                                  eligible={pools.eligible}
+                                  candidateById={pools.byId}
+                                  unavailableOptions={unavailableOptions}
+                                  showUnavailable={showUnavailable}
+                                  loading={candidateList.isLoading}
+                                  detectMatches={d.detectInfo?.matches}
+                                />
+                                <PoolNotice
+                                  entry={row.entry}
+                                  seats={row.seats}
+                                  candidateById={pools.byId}
+                                  detectMatches={d.detectInfo?.matches}
+                                  existingClient={existingClient}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="max-h-64 overflow-auto rounded-lg border border-border-base">
+                        <table className="w-full border-collapse text-left text-caption">
+                          <thead className="sticky top-0 bg-bg-muted">
+                            <tr>
+                              <th className="px-3 py-2 font-medium text-text-secondary">Domain</th>
+                              <th className="px-3 py-2 font-medium text-text-secondary">Email</th>
+                              <th className="px-3 py-2 font-medium text-text-secondary">Name</th>
+                              <th className="px-3 py-2 font-medium text-text-secondary">Password</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-border-base">
+                            {csvRows.slice(0, 100).map((r, i) => (
+                              <tr key={i}>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono text-text-primary">{r.domain}</td>
+                                <td className="whitespace-nowrap px-3 py-2 font-mono text-text-primary">
+                                  {r.emailPrefix}@{r.domain}
+                                </td>
+                                <td className="whitespace-nowrap px-3 py-2 text-text-secondary">{r.fullName}</td>
+                                <td className="whitespace-nowrap px-3 py-2 text-text-secondary">
+                                  {r.password ? "Permanent" : "Auto-generated"}
+                                </td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                        {csvRows.length > 100 && (
+                          <div className="border-t border-border-base px-3 py-2 text-center text-caption text-text-muted">
+                            Showing the first 100 of {csvRows.length.toLocaleString()} rows
+                          </div>
+                        )}
+                      </div>
+                    </>
+                  )}
                 </>
               )}
             </div>
-          )}
-        </div>
+          </section>
         </div>
 
-        <div className="sticky bottom-3 mt-md flex items-center justify-between gap-md bg-bg-surface/95 backdrop-blur border border-border-base rounded-xl shadow-lg px-md py-sm">
-          <div className="flex items-center gap-2 text-body min-w-0">
-            <span className="material-symbols-outlined text-brand-primary">receipt_long</span>
-            <span className="text-text-secondary hidden sm:inline">Total Order:</span>
-            <span className="font-semibold text-text-primary truncate">
-              {totalSeats} user{totalSeats === 1 ? "" : "s"}, {builtDomains.length} domain
-              {builtDomains.length === 1 ? "" : "s"}
+        {/* Total and actions, always in reach */}
+        <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-border-base bg-bg-surface px-5 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.06)]">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
+            <span className="font-display text-h2 tabular-nums text-text-primary">
+              {formatPrice(totalPrice, meta.currency)}
             </span>
-            <span className="text-text-muted">·</span>
-            <span className="font-semibold text-brand-primary whitespace-nowrap">
-              {meta.currency} {totalPrice.toFixed(2)} / {meta.billingCycle === "yearly" ? "year" : "mo"}
+            <span className="text-body text-text-secondary">per {cycleWord}</span>
+            <span className="text-body text-text-muted" aria-hidden>
+              ·
+            </span>
+            <span className="text-body tabular-nums text-text-secondary">
+              {plural(totalSeats, "user")} on {plural(builtDomains.length, "domain")}
             </span>
             {poolProblems > 0 && (
-              <span className="hidden md:inline-flex items-center gap-1 text-caption font-medium text-status-warning-text whitespace-nowrap">
-                <span className="material-symbols-outlined text-[16px]">warning</span>
+              <StatusDot tone="warning" className="ml-2 self-center text-status-warning-text">
                 Pool issue on {plural(poolProblems, "domain")}
-              </span>
+              </StatusDot>
             )}
           </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <Link to="/orders" className="btn-secondary">Cancel</Link>
+          <div className="flex shrink-0 items-center gap-2">
+            <Link to="/orders" className="btn-secondary">
+              Cancel
+            </Link>
             <button type="submit" className="btn-primary" disabled={submit.isPending}>
-              <span className="material-symbols-outlined text-[18px]">
-                {submit.isPending ? "progress_activity" : "check_circle"}
-              </span>
-              {submit.isPending ? "Creating..." : `Create order (${totalSeats} users)`}
+              {submit.isPending && <span className="material-symbols-outlined spinner">progress_activity</span>}
+              {submit.isPending ? "Creating…" : "Create order"}
             </button>
           </div>
         </div>

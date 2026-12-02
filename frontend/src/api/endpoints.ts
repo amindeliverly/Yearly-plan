@@ -6,6 +6,7 @@ import type {
   PoolCandidate,
   PoolWorkspace,
   AdminAccount,
+  AdminAccountRecord,
   AdminUsage,
   AuditLog,
   Client,
@@ -49,7 +50,7 @@ export const admins = {
       .get<{ items: PoolCandidate[] }>("/api/admins/candidates", { params: clientId ? { clientId } : {} })
       .then((r) => r.data.items),
   get: (id: string) =>
-    api.get<AdminAccount>(`/api/admins/${id}`).then((r) => r.data),
+    api.get<AdminAccountRecord>(`/api/admins/${id}`).then((r) => r.data),
   // Reveal the stored admin password — backend gates this to admin/super_admin.
   revealPassword: (id: string) =>
     api.get<{ password: string | null }>(`/api/admins/${id}/password`).then((r) => r.data),

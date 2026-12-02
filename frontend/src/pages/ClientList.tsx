@@ -3,16 +3,32 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { clients } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
-import Chip, { type ChipTone } from "../components/Chip";
+import type { Client } from "../api/types";
 import CopyButton from "../components/CopyButton";
+import PageHeader from "../components/PageHeader";
+import StatusDot, { type DotTone } from "../components/StatusDot";
+import { formatMoney } from "../lib/format";
 
-function statusTone(status: string): ChipTone {
-  if (status === "active") return "success";
-  if (status === "pending_cancel") return "warning";
-  if (status === "suspended") return "danger";
-  if (status === "transferred") return "pending";
-  return "dimmed";
+const STATUS_TONE: Record<Client["status"], DotTone> = {
+  active: "success",
+  pending_cancel: "warning",
+  // amber like a suspended order or pool: one color per status across the console
+  suspended: "warning",
+  transferred: "ink",
+  cancelled: "neutral",
+};
+
+function statusTone(status: string): DotTone {
+  return STATUS_TONE[status as Client["status"]] ?? "neutral";
 }
+
+function humanize(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function ClientList() {
   const [search, setSearch] = useState("");
@@ -25,37 +41,34 @@ export default function ClientList() {
   });
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div className="flex justify-between items-end">
-        <div>
-          <h1 className="text-display font-display text-text-primary tracking-tight">Clients</h1>
-          <p className="text-body text-text-secondary mt-1">
-            All clients with active or historical Google Workspace orders.
-          </p>
-        </div>
-        {perm.isSupport && (
-          <Link to="/orders/new" className="btn-primary">
-            <span className="material-symbols-outlined text-[18px]">add</span>
-            New Order / Client
-          </Link>
-        )}
-      </div>
+    <div>
+      <PageHeader
+        title="Clients"
+        subtitle="Everyone with a current or past Google Workspace order"
+        actions={
+          perm.isSupport && (
+            <Link to="/orders/new" className="btn-primary">
+              New order
+            </Link>
+          )
+        }
+      />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden flex flex-col">
-        <div className="p-md border-b border-border-base flex justify-between items-center gap-md">
-          <div className="relative flex-1 max-w-md">
-            <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border-base px-4 py-3">
+          <div className="relative w-full max-w-md">
+            <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">
               search
             </span>
             <input
-              className="w-full pl-10 pr-4 py-2 bg-bg-surface border border-border-base rounded text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary"
-              placeholder="Search by name, email, domain, or company..."
+              className="input pl-9"
+              placeholder="Search name, email, domain or company"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
           </div>
           <select
-            className="bg-bg-surface border border-border-base rounded py-1.5 pl-3 pr-8 text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary cursor-pointer"
+            className="input w-44 cursor-pointer"
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
@@ -66,102 +79,97 @@ export default function ClientList() {
             <option value="transferred">Transferred</option>
             <option value="suspended">Suspended</option>
           </select>
+          {list.data && (
+            <span className="ml-auto text-caption tabular-nums text-text-muted">
+              {list.data.total.toLocaleString("en-US")} {list.data.total === 1 ? "client" : "clients"}
+            </span>
+          )}
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Client</th>
-                <th className="px-md py-sm font-medium">Domain</th>
-                <th className="px-md py-sm font-medium text-right">Active Orders</th>
-                <th className="px-md py-sm font-medium text-right">Accounts</th>
-                <th className="px-md py-sm font-medium text-right">MRR</th>
-                <th className="px-md py-sm font-medium">Alerts</th>
-                <th className="px-md py-sm font-medium">Status</th>
+                <th className={TH}>Client</th>
+                <th className={TH}>Domain</th>
+                <th className={`${TH} text-right`}>Active orders</th>
+                <th className={`${TH} text-right`}>Accounts</th>
+                <th className={`${TH} text-right`}>MRR</th>
+                <th className={TH}>Alerts</th>
+                <th className={TH}>Status</th>
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
               {list.data?.items.map((c) => {
                 const s = c.summary;
                 return (
                   <tr
                     key={c.id}
-                    className={`group hover:bg-bg-app transition-colors ${c.status !== "active" && c.status !== "pending_cancel" ? "opacity-60" : ""}`}
+                    className={`group transition-colors duration-150 ease-out hover:bg-bg-muted/60 ${c.status !== "active" && c.status !== "pending_cancel" ? "opacity-60" : ""}`}
                   >
-                    <td className="px-md py-sm">
+                    <td className={TD}>
                       <Link
                         to={`/clients/${c.id}`}
-                        className="font-medium text-brand-primary hover:text-brand-primary-hover hover:underline"
+                        className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
                       >
                         {c.fullName}
                       </Link>
-                      <div className="text-caption text-text-muted font-mono inline-flex items-center gap-1">
-                        {c.email}
+                      <div className="flex items-center gap-1 text-caption text-text-muted">
+                        {c.companyName && <span className="truncate">{c.companyName} ·</span>}
+                        <span className="font-mono">{c.email}</span>
                         <CopyButton value={c.email} label="Copy email" />
                       </div>
-                      {c.companyName && (
-                        <div className="text-caption text-text-muted">{c.companyName}</div>
-                      )}
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap font-mono text-[13px] text-text-secondary">
+                    <td className={`${TD} whitespace-nowrap font-mono text-[13px] text-text-secondary`}>
                       {c.primaryDomain ? (
                         <span className="inline-flex items-center gap-1">
                           {c.primaryDomain}
                           <CopyButton value={c.primaryDomain} label="Copy domain" />
                         </span>
                       ) : (
-                        "—"
+                        <span className="text-text-muted">—</span>
                       )}
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap text-right">
-                      <span className="font-medium">{s?.activeOrders ?? 0}</span>
+                    <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                      {(s?.activeOrders ?? 0).toLocaleString("en-US")}
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap text-right">
-                      <span className="font-medium">{s?.activeAccounts ?? 0}</span>
+                    <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                      {(s?.activeAccounts ?? 0).toLocaleString("en-US")}
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap text-right font-mono text-[13px]">
-                      {s && s.mrr > 0 ? `${s.currency ?? "USD"} ${s.mrr.toFixed(2)}` : "—"}
+                    <td className={`${TD} whitespace-nowrap text-right tabular-nums`}>
+                      {s && s.mrr > 0 ? (
+                        formatMoney(s.mrr, s.currency ?? "USD")
+                      ) : (
+                        <span className="text-text-muted">—</span>
+                      )}
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap">
-                      <div className="flex items-center gap-1">
+                    <td className={`${TD} whitespace-nowrap`}>
+                      <div className="flex items-center gap-3 tabular-nums text-text-secondary">
                         {s && s.pendingPayment > 0 && (
-                          <span
-                            title={`${s.pendingPayment} pending payment`}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] border bg-warning-bg text-status-warning-text border-warning/20"
-                          >
-                            <span className="material-symbols-outlined text-[12px]">schedule</span>
-                            {s.pendingPayment}
-                          </span>
+                          <StatusDot tone="warning" title={`${s.pendingPayment} pending payment`}>
+                            {s.pendingPayment} pending
+                          </StatusDot>
                         )}
                         {s && s.failedPayment > 0 && (
-                          <span
-                            title={`${s.failedPayment} failed payment`}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] border bg-danger-bg text-status-failed-text border-danger/20"
-                          >
-                            <span className="material-symbols-outlined text-[12px]">credit_card_off</span>
-                            {s.failedPayment}
-                          </span>
+                          <StatusDot tone="danger" title={`${s.failedPayment} failed payment`}>
+                            {s.failedPayment} failed
+                          </StatusDot>
                         )}
                         {s && s.suspended > 0 && (
-                          <span
-                            title={`${s.suspended} suspended`}
-                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] border bg-danger-bg text-status-failed-text border-danger/20"
-                          >
-                            <span className="material-symbols-outlined text-[12px]">block</span>
-                            {s.suspended}
-                          </span>
+                          <StatusDot tone="warning" title={`${s.suspended} suspended`}>
+                            {s.suspended} suspended
+                          </StatusDot>
                         )}
                         {(!s ||
                           (s.pendingPayment === 0 &&
                             s.failedPayment === 0 &&
                             s.suspended === 0)) && (
-                          <span className="text-text-muted text-caption">—</span>
+                          <span className="text-text-muted">—</span>
                         )}
                       </div>
                     </td>
-                    <td className="px-md py-sm whitespace-nowrap">
-                      <Chip tone={statusTone(c.status)}>{c.status}</Chip>
+                    <td className={`${TD} whitespace-nowrap`}>
+                      <StatusDot tone={statusTone(c.status)}>{humanize(c.status)}</StatusDot>
                     </td>
                   </tr>
                 );
@@ -170,10 +178,10 @@ export default function ClientList() {
           </table>
         </div>
         {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading...</div>
+          <div className="py-12 text-center text-body text-text-muted">Loading clients…</div>
         )}
         {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
-          <div className="py-xl text-center text-text-muted">No clients found.</div>
+          <div className="py-12 text-center text-body text-text-muted">No clients found</div>
         )}
       </div>
     </div>

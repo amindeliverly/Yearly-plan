@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { setToken } from "../api/client";
+import Wordmark from "../components/Wordmark";
 
 export default function Login() {
   const location = useLocation();
@@ -17,28 +18,24 @@ export default function Login() {
   }, [location.hash, navigate]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-bg-app">
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-xl w-full max-w-md text-center">
-        <div className="w-12 h-12 mx-auto mb-md bg-brand-primary rounded-lg flex items-center justify-center text-white">
-          <span
-            className="material-symbols-outlined text-[28px]"
-            style={{ fontVariationSettings: "'FILL' 1" }}
-          >
-            terminal
-          </span>
-        </div>
-        <h1 className="text-h2 font-display text-text-primary mb-1">
-          Admin & License Manager
+    <div className="flex min-h-screen items-center justify-center bg-bg-app px-4 py-12">
+      <main className="w-full max-w-[400px] rounded-xl border border-border-base bg-bg-surface p-8">
+        <h1>
+          <Wordmark className="h-6 w-auto text-text-primary" />
         </h1>
-        <p className="text-caption text-text-muted mb-1">License Management Console</p>
-        <p className="text-body text-text-secondary mt-lg mb-lg">
-          Sign in with your authorized Google Workspace account.
+        <p className="mt-2 text-[14px] text-text-muted">Admin console</p>
+
+        <p className="mt-8 text-balance text-body text-text-secondary">
+          Admin pools, client orders and billing for the Google Workspace fleet
         </p>
-        <a className="btn-primary w-full" href="/auth/google">
-          <span className="material-symbols-outlined text-[18px]">login</span>
+
+        <a className="btn-primary mt-5 h-10 w-full" href="/auth/google">
           Sign in with Google
         </a>
-      </div>
+        <p className="mt-3 text-caption text-text-muted">
+          Use the Google account a super admin added for you
+        </p>
+      </main>
     </div>
   );
 }

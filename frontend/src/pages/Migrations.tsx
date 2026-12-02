@@ -1,36 +1,46 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { migrations } from "../api/endpoints";
-import Chip, { type ChipTone } from "../components/Chip";
+import PageHeader from "../components/PageHeader";
+import StatusDot, { type DotTone } from "../components/StatusDot";
+import { formatShortDateTime } from "../lib/format";
 import type { MigrationRunStatus } from "../api/types";
 
-const RUN_TONE: Record<MigrationRunStatus, ChipTone> = {
+const RUN_TONE: Record<MigrationRunStatus, DotTone> = {
   running: "brand",
   completed: "success",
   partial: "warning",
   failed: "danger",
 };
 
-function CountPills({ counts }: { counts: Record<string, number> }) {
-  const order: { key: string; tone: ChipTone; label: string }[] = [
+function humanize(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function TaskCounts({ counts }: { counts: Record<string, number> }) {
+  const order: { key: string; tone: DotTone; label: string }[] = [
     { key: "succeeded", tone: "success", label: "done" },
     { key: "running", tone: "brand", label: "running" },
     { key: "waiting", tone: "warning", label: "waiting" },
-    { key: "pending", tone: "pending", label: "pending" },
+    { key: "pending", tone: "neutral", label: "pending" },
     { key: "failed", tone: "danger", label: "failed" },
   ];
   return (
-    <div className="flex flex-wrap gap-1">
+    <div className="flex flex-wrap gap-x-4 gap-y-1 tabular-nums text-text-secondary">
       {order
         .filter((o) => counts[o.key])
         .map((o) => (
-          <Chip key={o.key} tone={o.tone}>
-            {counts[o.key]} {o.label}
-          </Chip>
+          <StatusDot key={o.key} tone={o.tone}>
+            {counts[o.key].toLocaleString("en-US")} {o.label}
+          </StatusDot>
         ))}
     </div>
   );
 }
+
+const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function Migrations() {
   const q = useQuery({
@@ -40,55 +50,59 @@ export default function Migrations() {
   });
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight">Migrations</h1>
-        <p className="text-body text-text-secondary mt-1">
-          Primary-domain recycles — each run groups the pools being migrated; open one to watch
-          every pool's step-by-step progress and see exactly what succeeded or failed.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Migrations"
+        subtitle="Primary-domain recycles; open a run to follow each pool step by step"
+      />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <table className="w-full text-body">
-          <thead>
-            <tr className="text-left text-caption text-text-muted border-b border-border-base">
-              <th className="px-md py-sm font-medium">Run</th>
-              <th className="px-md py-sm font-medium">Project</th>
-              <th className="px-md py-sm font-medium">Status</th>
-              <th className="px-md py-sm font-medium">Tasks</th>
-              <th className="px-md py-sm font-medium">Started</th>
-            </tr>
-          </thead>
-          <tbody>
-            {q.data?.length === 0 && (
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
-                <td colSpan={5} className="px-md py-lg text-center text-text-muted">
-                  No migrations yet.
-                </td>
+                <th className={TH}>Run</th>
+                <th className={TH}>Project</th>
+                <th className={TH}>Status</th>
+                <th className={TH}>Pools</th>
+                <th className={TH}>Started</th>
               </tr>
-            )}
-            {q.data?.map((r) => (
-              <tr key={r.id} className="border-b border-border-base last:border-0 hover:bg-bg-muted/40">
-                <td className="px-md py-sm">
-                  <Link to={`/migrations/${r.id}`} className="text-brand-primary hover:underline font-medium">
-                    {r.label}
-                  </Link>
-                </td>
-                <td className="px-md py-sm text-text-secondary">{r.projectName ?? "—"}</td>
-                <td className="px-md py-sm">
-                  <Chip tone={RUN_TONE[r.status]}>{r.status}</Chip>
-                </td>
-                <td className="px-md py-sm">
-                  <CountPills counts={r.counts} />
-                </td>
-                <td className="px-md py-sm text-caption text-text-muted">
-                  {new Date(r.createdAt).toLocaleString()}
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
+              {q.data?.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="px-4 py-12 text-center text-text-muted">
+                    No migrations yet
+                  </td>
+                </tr>
+              )}
+              {q.data?.map((r) => (
+                <tr key={r.id} className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                  <td className={TD}>
+                    <Link
+                      to={`/migrations/${r.id}`}
+                      className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
+                    >
+                      {r.label}
+                    </Link>
+                  </td>
+                  <td className={`${TD} text-[13px] text-text-secondary`}>
+                    {r.projectName ?? <span className="text-text-muted">—</span>}
+                  </td>
+                  <td className={`${TD} whitespace-nowrap`}>
+                    <StatusDot tone={RUN_TONE[r.status] ?? "neutral"}>{humanize(r.status)}</StatusDot>
+                  </td>
+                  <td className={TD}>
+                    <TaskCounts counts={r.counts} />
+                  </td>
+                  <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                    {formatShortDateTime(r.createdAt)}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

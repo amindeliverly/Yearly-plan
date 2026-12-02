@@ -1,3 +1,6 @@
+import { Fragment } from "react";
+import PageHeader from "../components/PageHeader";
+
 type Role = "super_admin" | "admin" | "support" | "read_only";
 
 interface PermissionRow {
@@ -9,162 +12,175 @@ interface PermissionRow {
   read_only: boolean;
 }
 
+const ROLES: { key: Role; label: string; blurb: string }[] = [
+  {
+    key: "super_admin",
+    label: "Super admin",
+    blurb:
+      "Full system access. Manages admin pools (add, decommission, delete), notification rules and team members. For the owner or system administrator.",
+  },
+  {
+    key: "admin",
+    label: "Admin",
+    blurb:
+      "Day-to-day operations: order and domain cancellation, client transfer, license sync. Cannot add or decommission admin pools or manage staff.",
+  },
+  {
+    key: "support",
+    label: "Support",
+    blurb:
+      "Customer-facing operations: create orders, verify domains, cancel single users, sync one pool's licenses. Cannot cancel whole orders or domains.",
+  },
+  {
+    key: "read_only",
+    label: "Read only",
+    blurb: "View-only across the system, for accountants and reporting staff.",
+  },
+];
+
 const PERMISSIONS: PermissionRow[] = [
   // View
-  { category: "View", action: "License Inventory dashboard", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Admin Pools list & details + history", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Orders list & details", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Clients list & details", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Domain Health (with DNS check)", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "License inventory dashboard", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Admin pools list, details and history", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Orders list and details", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Clients list and details", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Domain health, with DNS check", super_admin: true, admin: true, support: true, read_only: true },
   { category: "View", action: "Multi-domain search", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Job Queue", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Activity / Audit log", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "View", action: "Job queue", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Activity log", super_admin: true, admin: true, support: true, read_only: false },
   { category: "View", action: "Renewals calendar", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Staff list (read-only)", super_admin: true, admin: true, support: true, read_only: true },
-  { category: "View", action: "Permissions matrix (this page)", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Staff list, read only", super_admin: true, admin: true, support: true, read_only: true },
+  { category: "View", action: "Permissions (this page)", super_admin: true, admin: true, support: true, read_only: true },
 
   // Order ops
-  { category: "Orders", action: "Create new order", super_admin: true, admin: true, support: true, read_only: false },
-  { category: "Orders", action: "Cancel single user from order", super_admin: true, admin: true, support: true, read_only: false },
-  { category: "Orders", action: "Verify domain (DNS) + regenerate token", super_admin: true, admin: true, support: true, read_only: false },
-  { category: "Orders", action: "Cancel whole domain (all users + remove)", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Orders", action: "Cancel whole order", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Orders", action: "Retry failed users in order", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Orders", action: "Detect domain across pools", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "Orders", action: "Create a new order", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "Orders", action: "Cancel one user in an order", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "Orders", action: "Verify a domain's DNS and regenerate its token", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "Orders", action: "Cancel a whole domain (all its users, then the domain)", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Orders", action: "Cancel a whole order", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Orders", action: "Retry failed users in an order", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Orders", action: "Detect a domain across pools", super_admin: true, admin: true, support: true, read_only: false },
 
   // Client ops
-  { category: "Clients", action: "Update client info (name/phone/etc.)", super_admin: true, admin: true, support: true, read_only: false },
-  { category: "Clients", action: "Soft-delete client (legacy)", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Clients", action: "Transfer client to own admin pool", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Clients", action: "Update client details (name, phone and so on)", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "Clients", action: "Soft-delete a client (legacy)", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Clients", action: "Transfer a client to their own admin pool", super_admin: true, admin: true, support: false, read_only: false },
 
   // License ops
-  { category: "Licenses", action: "Sync one admin's licenses", super_admin: true, admin: true, support: true, read_only: false },
-  { category: "Licenses", action: "Sync ALL admin pools (bulk)", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Licenses", action: "Sync one pool's licenses", super_admin: true, admin: true, support: true, read_only: false },
+  { category: "Licenses", action: "Sync all admin pools at once", super_admin: true, admin: true, support: false, read_only: false },
 
   // Admin pool mgmt
-  { category: "Admin Pools", action: "Verify DWD on existing pool", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Admin Pools", action: "Verify-and-sync pool", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Admin Pools", action: "Edit pool settings (display name, SKU, license count)", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Admin Pools", action: "Add new admin pool (single)", super_admin: true, admin: false, support: false, read_only: false },
-  { category: "Admin Pools", action: "Bulk import admin pools (CSV)", super_admin: true, admin: false, support: false, read_only: false },
-  { category: "Admin Pools", action: "Decommission admin pool", super_admin: true, admin: false, support: false, read_only: false },
-  { category: "Admin Pools", action: "Hard-delete admin pool (no active references)", super_admin: true, admin: false, support: false, read_only: false },
+  { category: "Admin pools", action: "Verify DWD on an existing pool", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Admin pools", action: "Verify and sync a pool", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Admin pools", action: "Edit pool settings (display name, SKU, license count)", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Admin pools", action: "Add one admin pool", super_admin: true, admin: false, support: false, read_only: false },
+  { category: "Admin pools", action: "Import admin pools from a CSV", super_admin: true, admin: false, support: false, read_only: false },
+  { category: "Admin pools", action: "Decommission an admin pool", super_admin: true, admin: false, support: false, read_only: false },
+  { category: "Admin pools", action: "Hard delete an admin pool (no active references)", super_admin: true, admin: false, support: false, read_only: false },
 
   // Subscriptions
-  { category: "Subscriptions", action: "Create subscription", super_admin: true, admin: true, support: false, read_only: false },
-  { category: "Subscriptions", action: "Renew subscription", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Subscriptions", action: "Create a subscription", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Subscriptions", action: "Renew a subscription", super_admin: true, admin: true, support: false, read_only: false },
 
   // Notifications
-  { category: "Notifications", action: "View notification rules + log", super_admin: true, admin: true, support: false, read_only: false },
+  { category: "Notifications", action: "View notification rules and log", super_admin: true, admin: true, support: false, read_only: false },
   { category: "Notifications", action: "Edit notification rules", super_admin: true, admin: false, support: false, read_only: false },
 
   // Staff mgmt
-  { category: "Staff", action: "Add new staff", super_admin: true, admin: false, support: false, read_only: false },
-  { category: "Staff", action: "Edit staff role / activate / deactivate", super_admin: true, admin: false, support: false, read_only: false },
+  { category: "Staff", action: "Add staff", super_admin: true, admin: false, support: false, read_only: false },
+  { category: "Staff", action: "Change a staff role, activate or deactivate", super_admin: true, admin: false, support: false, read_only: false },
 ];
+
+const CELL = "border-b border-border-base px-4 py-2.5";
 
 export default function Permissions() {
   const grouped = groupBy(PERMISSIONS, (p) => p.category);
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight">
-          Permission Matrix
-        </h1>
-        <p className="text-body text-text-secondary mt-1">
-          What each role can do. Roles are hierarchical:{" "}
-          <code className="font-mono text-text-primary">super_admin</code> &gt;{" "}
-          <code className="font-mono text-text-primary">admin</code> &gt;{" "}
-          <code className="font-mono text-text-primary">support</code> &gt;{" "}
-          <code className="font-mono text-text-primary">read_only</code>.
-        </p>
-      </div>
+    <div>
+      <PageHeader
+        title="Permissions"
+        subtitle="What each role can do; every role includes everything the roles below it can do"
+      />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
-        <h2 className="text-h3 font-h3 text-text-primary mb-md">Roles at a glance</h2>
-        <div className="flex flex-col gap-sm">
-          <RoleSummary
-            role="super_admin"
-            color="bg-info-bg text-status-pending-text border-info/20"
-            blurb="Full system access. Manages admin pools (add/decommission/delete), notification rules, and team members. The owner / system administrator."
-          />
-          <RoleSummary
-            role="admin"
-            color="bg-brand-primary/10 text-brand-primary border-brand-primary/20"
-            blurb="Day-to-day operations: order/domain cancellation, client transfer, license sync. Cannot add/decommission admin pools or manage staff."
-          />
-          <RoleSummary
-            role="support"
-            color="bg-success-bg text-status-active-text border-success/20"
-            blurb="Customer-facing operations: create orders, verify domains, cancel single users, sync individual admin licenses. Cannot cancel whole orders/domains."
-          />
-          <RoleSummary
-            role="read_only"
-            color="bg-bg-muted text-text-secondary border-border-base"
-            blurb="View-only across the system. Useful for accountants, reporting staff."
-          />
-        </div>
-      </div>
+      <section className="card">
+        <h2 className="text-h3 text-text-primary">Roles</h2>
+        <dl className="mt-4 grid grid-cols-[112px_1fr] gap-x-6 gap-y-3 text-body">
+          {ROLES.map((r) => (
+            <Fragment key={r.key}>
+              <dt className="font-medium text-text-primary">{r.label}</dt>
+              <dd className="text-text-secondary">{r.blurb}</dd>
+            </Fragment>
+          ))}
+        </dl>
+      </section>
 
-      <div className="flex flex-col gap-lg">
-        {Object.entries(grouped).map(([category, rows]) => (
-          <div
-            key={category}
-            className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden"
-          >
-            <div className="px-lg py-md border-b border-border-base">
-              <h3 className="text-h3 font-h3 text-text-primary">{category}</h3>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse dense-table">
-                <thead className="bg-bg-muted text-label text-text-secondary">
-                  <tr>
-                    <th className="px-md py-sm font-medium w-2/5">Action</th>
-                    <th className="px-md py-sm font-medium text-center">super_admin</th>
-                    <th className="px-md py-sm font-medium text-center">admin</th>
-                    <th className="px-md py-sm font-medium text-center">support</th>
-                    <th className="px-md py-sm font-medium text-center">read_only</th>
+      <section className="mt-6 rounded-xl border border-border-base bg-bg-surface">
+        <table className="dense-table w-full border-separate border-spacing-0 text-left">
+          <thead className="text-[12px] text-text-secondary">
+            <tr>
+              <th className={`${CELL} sticky top-0 z-10 rounded-tl-xl bg-bg-muted font-medium`}>
+                Action
+              </th>
+              {ROLES.map((r, i) => (
+                <th
+                  key={r.key}
+                  className={`${CELL} sticky top-0 z-10 w-28 bg-bg-muted text-center font-medium ${
+                    i === ROLES.length - 1 ? "rounded-tr-xl" : ""
+                  }`}
+                >
+                  {r.label}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody className="text-body text-text-primary [&>tr:last-child>td]:border-b-0">
+            {Object.entries(grouped).map(([category, rows]) => (
+              <Fragment key={category}>
+                <tr>
+                  <th
+                    colSpan={ROLES.length + 1}
+                    scope="colgroup"
+                    className={`${CELL} !pb-2 !pt-5 text-body font-medium text-text-primary`}
+                  >
+                    {category}
+                  </th>
+                </tr>
+                {rows.map((p) => (
+                  <tr key={p.action} className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                    <td className={CELL}>{p.action}</td>
+                    {ROLES.map((r) => (
+                      <td key={r.key} className={`${CELL} text-center`}>
+                        {check(p[r.key])}
+                      </td>
+                    ))}
                   </tr>
-                </thead>
-                <tbody className="text-body text-text-primary divide-y divide-border-base">
-                  {rows.map((p) => (
-                    <tr key={p.action} className="hover:bg-bg-app transition-colors">
-                      <td className="px-md py-sm">{p.action}</td>
-                      <td className="px-md py-sm text-center">{check(p.super_admin)}</td>
-                      <td className="px-md py-sm text-center">{check(p.admin)}</td>
-                      <td className="px-md py-sm text-center">{check(p.support)}</td>
-                      <td className="px-md py-sm text-center">{check(p.read_only)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        ))}
-      </div>
+                ))}
+              </Fragment>
+            ))}
+          </tbody>
+        </table>
+      </section>
     </div>
   );
 }
 
 function check(allowed: boolean) {
   return allowed ? (
-    <span className="material-symbols-outlined text-status-active-text text-[18px]">check_circle</span>
-  ) : (
-    <span className="text-text-muted">—</span>
-  );
-}
-
-function RoleSummary({ role, color, blurb }: { role: Role; color: string; blurb: string }) {
-  return (
-    <div className="flex items-baseline gap-sm">
-      <span
-        className={`inline-flex items-center px-2 py-0.5 rounded text-caption border font-mono ${color}`}
-      >
-        {role}
+    <>
+      <span aria-hidden className="material-symbols-outlined text-text-secondary">
+        check
       </span>
-      <span className="text-body text-text-secondary">{blurb}</span>
-    </div>
+      <span className="sr-only">Allowed</span>
+    </>
+  ) : (
+    <>
+      <span aria-hidden className="text-text-muted/50">
+        —
+      </span>
+      <span className="sr-only">Not allowed</span>
+    </>
   );
 }
 

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 
 interface Props {
   open: boolean;
@@ -13,6 +13,8 @@ interface Props {
   errorMessage?: string | null;
 }
 
+// A quiet panel over a neutral scrim. The solid red button is only for
+// destructive confirms (the default tone); everything else uses the primary.
 export default function ConfirmModal({
   open,
   title,
@@ -26,26 +28,38 @@ export default function ConfirmModal({
   errorMessage,
 }: Props) {
   const [typed, setTyped] = useState("");
+  const titleId = useId();
+  const inputId = useId();
 
   if (!open) return null;
   const enabled = !busy && (!requireText || typed === requireText);
 
   return (
-    <div className="fixed inset-0 bg-text-primary/50 flex items-center justify-center z-50 p-md">
-      <div className="bg-bg-surface rounded-xl shadow-xl max-w-md w-full p-lg">
-        <h2 className="text-h3 font-h3 text-text-primary mb-sm">{title}</h2>
-        <div className="text-body text-text-secondary mb-md">{message}</div>
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-text-primary/40 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className="w-full max-w-md rounded-xl border border-border-base bg-bg-surface p-6 shadow-[0_8px_24px_rgba(14,20,28,0.08)]"
+      >
+        <h2 id={titleId} className="text-h3 text-text-primary">
+          {title}
+        </h2>
+        <div className="mt-2 text-body text-text-secondary [&_strong]:font-medium [&_strong]:text-text-primary">
+          {message}
+        </div>
 
         {requireText && (
-          <div className="mb-md">
-            <label className="text-caption text-text-secondary block mb-1">
+          <div className="mt-5">
+            <label htmlFor={inputId} className="label">
               Type{" "}
-              <code className="font-mono bg-bg-muted text-text-primary px-1 rounded">
+              <code className="rounded bg-bg-muted px-1 py-0.5 font-mono text-text-primary">
                 {requireText}
               </code>{" "}
-              to confirm:
+              to confirm
             </label>
             <input
+              id={inputId}
               className="input"
               value={typed}
               onChange={(e) => setTyped(e.target.value)}
@@ -55,12 +69,12 @@ export default function ConfirmModal({
         )}
 
         {errorMessage && (
-          <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg mb-md">
+          <div className="mt-4 rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5 text-body text-status-failed-text">
             {errorMessage}
           </div>
         )}
 
-        <div className="flex justify-end gap-sm">
+        <div className="mt-6 flex justify-end gap-2">
           <button onClick={onClose} className="btn-secondary" disabled={busy}>
             Cancel
           </button>
@@ -69,7 +83,7 @@ export default function ConfirmModal({
             className={confirmTone === "danger" ? "btn-danger-solid" : "btn-primary"}
             disabled={!enabled}
           >
-            {busy ? "Working..." : confirmLabel}
+            {busy ? "Working…" : confirmLabel}
           </button>
         </div>
       </div>

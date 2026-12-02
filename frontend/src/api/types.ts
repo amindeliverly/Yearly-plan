@@ -69,10 +69,45 @@ export interface AdminAccount {
  *   suspended     — the account or workspace is suspended
  *   error         — the check failed for another reason; try again
  */
+/**
+ * GET /api/admins/:id: the stored pool record as the database returns it
+ * (camelCase keys), without its secrets. The list rows (AdminAccount) are
+ * snake_case; this one is not.
+ */
+export interface AdminAccountRecord {
+  id: string;
+  displayName: string;
+  primaryEmail: string;
+  customerId: string | null;
+  domain: string;
+  impersonationEmail: string;
+  projectName: string | null;
+  projectSheet: string | null;
+  projectId: string | null;
+  provider: string | null;
+  consoleEmail: string | null;
+  recoveryEmail: string | null;
+  proxyId: string | null;
+  accessStatus: AccessStatus | null;
+  accessCheckedAt: string | null;
+  adminCreatedAt: string | null;
+  status: "active" | "suspended" | "decommissioned";
+  totalLicenses: number;
+  licenseSyncedAt: string | null;
+  notes: string | null;
+  createdAt: string;
+  updatedAt: string;
+  passwordSet: boolean;
+  consolePasswordSet: boolean;
+}
+
 export type AccessStatus = "ok" | "admin_missing" | "dwd_missing" | "not_admin" | "suspended" | "error";
 
-/** Admin Pools list filter: one status, or a group. "empty" = reachable with no users besides our admin. */
-export type AccessFilter = AccessStatus | "problem" | "unchecked" | "empty";
+/**
+ * Admin Pools list filter: one status, or a group. "empty" = reachable with no
+ * users besides our admin; "in_use" = reachable and not empty.
+ */
+export type AccessFilter = AccessStatus | "problem" | "unchecked" | "empty" | "in_use";
 
 /** A pool as offered by the New Order picker for one client. */
 export interface PoolCandidate {

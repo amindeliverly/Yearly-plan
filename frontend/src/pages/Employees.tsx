@@ -2,9 +2,11 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { employees } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
-import Chip from "../components/Chip";
+import PageHeader from "../components/PageHeader";
 import RowActionsMenu from "../components/RowActionsMenu";
+import StatusDot from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
+import { formatDateStrict } from "../lib/format";
 import type { Employee } from "../api/types";
 
 interface FormState {
@@ -27,6 +29,9 @@ const EMPTY_FORM: FormState = {
 
 // Job-role labels (not login permissions — login is managed on the Staff page).
 const ROLE_OPTIONS = ["Sales", "Support", "Manager", "Admin", "Developer"];
+
+const TH = "px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 export default function Employees() {
   const qc = useQueryClient();
@@ -114,91 +119,100 @@ export default function Employees() {
     setShowForm(true);
   };
 
+  const count = list.data?.items.length ?? 0;
+
   return (
-    <div className="flex flex-col gap-lg">
-      <div className="flex items-end justify-between">
-        <div>
-          <h1 className="text-display font-display text-text-primary tracking-tight">
-            Employees
-          </h1>
-          <p className="text-body text-text-secondary mt-1">
-            Company directory. The "Deal Closed By" dropdown on new orders pulls from this list.
-          </p>
-        </div>
-        {perm.isAdmin && (
-          <button className="btn-primary" onClick={openCreate}>
-            <span className="material-symbols-outlined text-[18px]">person_add</span>
-            Add Employee
-          </button>
-        )}
-      </div>
+    <div>
+      <PageHeader
+        title="Employees"
+        subtitle="The company directory; “Deal closed by” on new orders picks from this list"
+        actions={
+          perm.isAdmin && (
+            <button className="btn-primary" onClick={openCreate}>
+              Add employee
+            </button>
+          )
+        }
+      />
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-md">
-        <div className="relative">
-          <span className="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-text-muted text-[18px]">
-            search
-          </span>
-          <input
-            className="w-full pl-10 pr-4 py-2 bg-bg-surface border border-border-base rounded text-body focus:outline-none focus:ring-2 focus:ring-brand-primary/20 focus:border-brand-primary"
-            placeholder="Search by name, email, or role..."
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+        <div className="flex flex-wrap items-center gap-3 border-b border-border-base px-4 py-3">
+          <div className="relative w-full max-w-sm">
+            <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">
+              search
+            </span>
+            <input
+              className="input pl-9"
+              placeholder="Search by name, email or role"
+              aria-label="Search employees"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
+          {list.data && (
+            <span className="ml-auto text-caption tabular-nums text-text-muted">
+              {count.toLocaleString()} {count === 1 ? "employee" : "employees"}
+            </span>
+          )}
         </div>
-      </div>
-
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+        <div className="relative overflow-x-auto">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Name</th>
-                <th className="px-md py-sm font-medium">Email</th>
-                <th className="px-md py-sm font-medium">Role</th>
-                <th className="px-md py-sm font-medium">Phone</th>
-                <th className="px-md py-sm font-medium">Joined</th>
-                <th className="px-md py-sm font-medium">Status</th>
+                <th className={TH}>Name</th>
+                <th className={TH}>Email</th>
+                <th className={TH}>Role</th>
+                <th className={TH}>Phone</th>
+                <th className={TH}>Joined</th>
+                <th className={TH}>Status</th>
                 {perm.isAdmin && (
-                  <th className="px-md py-sm font-medium text-right">Actions</th>
+                  <th className={`${TH} w-px`}>
+                    <span className="sr-only">Actions</span>
+                  </th>
                 )}
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
               {list.data?.items.map((e) => (
-                <tr key={e.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm font-medium">{e.fullName}</td>
-                  <td className="px-md py-sm font-mono text-[13px] text-text-secondary">
-                    {e.email}
+                <tr key={e.id} className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                  <td className={`${TD} font-medium`}>{e.fullName}</td>
+                  <td className={`${TD} font-mono text-[13px] text-text-secondary`}>{e.email}</td>
+                  <td className={TD}>{e.role ?? <span className="text-text-muted">—</span>}</td>
+                  <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-secondary`}>
+                    {e.phone ?? <span className="text-text-muted">—</span>}
                   </td>
-                  <td className="px-md py-sm text-caption">{e.role ?? "—"}</td>
-                  <td className="px-md py-sm text-caption text-text-muted">
-                    {e.phone ?? "—"}
+                  <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                    {e.joinedAt ? formatDateStrict(e.joinedAt) : "—"}
                   </td>
-                  <td className="px-md py-sm text-caption text-text-muted">
-                    {e.joinedAt ? new Date(e.joinedAt).toLocaleDateString() : "—"}
-                  </td>
-                  <td className="px-md py-sm">
-                    <Chip tone={e.isActive ? "success" : "dimmed"}>
-                      {e.isActive ? "active" : "inactive"}
-                    </Chip>
+                  <td className={TD}>
+                    {e.isActive ? (
+                      <StatusDot tone="success">Active</StatusDot>
+                    ) : (
+                      <StatusDot tone="neutral" className="text-text-muted">
+                        Inactive
+                      </StatusDot>
+                    )}
                   </td>
                   {perm.isAdmin && (
-                    <td className="px-md py-sm text-right">
-                      <RowActionsMenu
-                        actions={[
-                          { label: "Edit", icon: "edit", onClick: () => openEdit(e) },
-                          ...(perm.isSuperAdmin
-                            ? [
-                                {
-                                  label: "Delete",
-                                  icon: "delete",
-                                  tone: "danger" as const,
-                                  onClick: () => setConfirmDelete(e),
-                                },
-                              ]
-                            : []),
-                        ]}
-                      />
+                    <td className={`${TD} !py-0.5`}>
+                      <div className="flex justify-end">
+                        <RowActionsMenu
+                          ariaLabel={`Actions for ${e.fullName}`}
+                          actions={[
+                            { label: "Edit", icon: "edit", onClick: () => openEdit(e) },
+                            ...(perm.isSuperAdmin
+                              ? [
+                                  {
+                                    label: "Delete",
+                                    icon: "delete",
+                                    tone: "danger" as const,
+                                    onClick: () => setConfirmDelete(e),
+                                  },
+                                ]
+                              : []),
+                          ]}
+                        />
+                      </div>
                     </td>
                   )}
                 </tr>
@@ -207,30 +221,45 @@ export default function Employees() {
           </table>
         </div>
         {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading...</div>
+          <div className="py-10 text-center text-body text-text-muted">Loading employees…</div>
         )}
         {!list.isLoading && (list.data?.items.length ?? 0) === 0 && (
-          <div className="py-xl text-center text-text-muted">
-            No employees yet. Add your first one to get started.
+          <div className="py-10 text-center">
+            <div className="text-body text-text-primary">
+              {search ? "No employees match this search" : "No employees yet"}
+            </div>
+            {!search && perm.isAdmin && (
+              <div className="mt-1 text-[13px] text-text-muted">
+                Add the people who close deals, so new orders can credit them
+              </div>
+            )}
           </div>
         )}
       </div>
 
       {showForm && (
-        <div className="fixed inset-0 bg-text-primary/50 flex items-center justify-center z-50 p-md">
-          <div className="bg-bg-surface rounded-xl shadow-xl max-w-lg w-full p-lg">
-            <h2 className="text-h3 font-h3 text-text-primary mb-md">
-              {editingId ? "Edit Employee" : "Add Employee"}
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-text-primary/40 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="employee-form-title"
+            className="w-full max-w-lg rounded-xl border border-border-base bg-bg-surface p-6 shadow-[0_8px_24px_rgba(14,20,28,0.08)]"
+          >
+            <h2 id="employee-form-title" className="text-h3 text-text-primary">
+              {editingId ? "Edit employee" : "Add employee"}
             </h2>
             {error && (
-              <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-sm rounded-lg mb-md">
+              <div className="mt-4 rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5 text-body text-status-failed-text">
                 {error}
               </div>
             )}
-            <div className="grid grid-cols-2 gap-sm">
+            <div className="mt-5 grid grid-cols-2 gap-x-3 gap-y-4">
               <div className="col-span-2">
-                <label className="label">Full name *</label>
+                <label htmlFor="emp-name" className="label">
+                  Full name
+                </label>
                 <input
+                  id="emp-name"
                   className="input"
                   required
                   value={form.fullName}
@@ -238,8 +267,11 @@ export default function Employees() {
                 />
               </div>
               <div className="col-span-2">
-                <label className="label">Email *</label>
+                <label htmlFor="emp-email" className="label">
+                  Email
+                </label>
                 <input
+                  id="emp-email"
                   className="input"
                   type="email"
                   required
@@ -248,13 +280,16 @@ export default function Employees() {
                 />
               </div>
               <div>
-                <label className="label">Role</label>
+                <label htmlFor="emp-role" className="label">
+                  Role <span className="font-normal text-text-muted">(optional)</span>
+                </label>
                 <select
+                  id="emp-role"
                   className="input"
                   value={form.role}
                   onChange={(e) => setForm({ ...form, role: e.target.value })}
                 >
-                  <option value="">Select role…</option>
+                  <option value="">Select a role</option>
                   {form.role && !ROLE_OPTIONS.includes(form.role) && (
                     <option value={form.role}>{form.role}</option>
                   )}
@@ -266,18 +301,20 @@ export default function Employees() {
                 </select>
               </div>
               <div>
-                <label className="label">Phone (optional)</label>
+                <label htmlFor="emp-phone" className="label">
+                  Phone <span className="font-normal text-text-muted">(optional)</span>
+                </label>
                 <input
+                  id="emp-phone"
                   className="input"
                   type="tel"
-                  placeholder="Optional"
                   value={form.phone}
                   onChange={(e) => setForm({ ...form, phone: e.target.value })}
                 />
               </div>
               {editingId && (
-                <div className="flex items-end">
-                  <label className="flex items-center gap-2 text-body text-text-primary">
+                <div className="col-span-2">
+                  <label className="inline-flex items-center gap-2 text-body text-text-primary">
                     <input
                       type="checkbox"
                       checked={form.isActive}
@@ -289,8 +326,11 @@ export default function Employees() {
                 </div>
               )}
               <div className="col-span-2">
-                <label className="label">Notes</label>
+                <label htmlFor="emp-notes" className="label">
+                  Notes <span className="font-normal text-text-muted">(optional)</span>
+                </label>
                 <textarea
+                  id="emp-notes"
                   className="input"
                   rows={2}
                   value={form.notes}
@@ -298,7 +338,7 @@ export default function Employees() {
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-sm mt-lg">
+            <div className="mt-6 flex justify-end gap-2">
               <button
                 className="btn-secondary"
                 onClick={() => {
@@ -317,10 +357,10 @@ export default function Employees() {
                 }
               >
                 {createMut.isPending || updateMut.isPending
-                  ? "Saving..."
+                  ? "Saving…"
                   : editingId
-                    ? "Save Changes"
-                    : "Add Employee"}
+                    ? "Save changes"
+                    : "Add employee"}
               </button>
             </div>
           </div>

@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { providerColor } from "../lib/providerColor";
 
 export type ChipTone =
   | "success"
@@ -10,25 +9,35 @@ export type ChipTone =
   | "neutral"
   | "dimmed";
 
-// Full static class strings per tone (Tailwind JIT cannot see interpolated names).
-const TONE: Record<ChipTone, string> = {
-  success: "bg-success-bg text-status-active-text border-success/20",
-  pending: "bg-info-bg text-status-pending-text border-info/20",
-  warning: "bg-warning-bg text-status-warning-text border-warning/20",
-  danger: "bg-danger-bg text-status-failed-text border-danger/20",
-  brand: "bg-brand-primary/10 text-brand-primary border-brand-primary/20",
-  neutral: "bg-bg-muted text-text-secondary border-border-base",
-  dimmed: "bg-bg-muted text-text-muted border-border-base",
+// Status is a small colored dot; the chip itself stays neutral. Neutral and
+// dimmed chips (categories, plans, providers) carry no dot and no color.
+const DOT: Record<ChipTone, string | null> = {
+  success: "bg-success",
+  pending: "bg-brand-primary",
+  warning: "bg-warning",
+  danger: "bg-danger",
+  brand: "bg-brand-primary",
+  neutral: null,
+  dimmed: null,
+};
+const TEXT: Record<ChipTone, string> = {
+  success: "text-text-primary",
+  pending: "text-text-primary",
+  warning: "text-text-primary",
+  danger: "text-status-failed-text",
+  brand: "text-text-primary",
+  neutral: "text-text-secondary",
+  dimmed: "text-text-muted",
 };
 
 /**
- * Status / category chip. Pass a `tone` for semantic colors, or `hashColor`
- * (a free-text value like a provider name) to get a stable per-value color.
+ * Status / category chip. `hashColor` (a free-text value like a provider name)
+ * used to pick a per-value color; it is accepted and ignored, since a color that
+ * means nothing is noise.
  */
 export default function Chip({
   children,
   tone = "neutral",
-  hashColor,
   icon,
   title,
   className = "",
@@ -40,13 +49,14 @@ export default function Chip({
   title?: string;
   className?: string;
 }) {
-  const color = hashColor ? providerColor(hashColor) : TONE[tone];
+  const dot = DOT[tone];
   return (
     <span
       title={title}
-      className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-caption font-medium border ${color} ${className}`}
+      className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border border-border-base bg-bg-surface px-2 py-0.5 text-caption font-medium ${TEXT[tone]} ${className}`}
     >
-      {icon && <span className="material-symbols-outlined text-[14px]">{icon}</span>}
+      {dot && <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} aria-hidden />}
+      {icon && <span className="material-symbols-outlined !text-[14px] text-text-muted">{icon}</span>}
       {children}
     </span>
   );

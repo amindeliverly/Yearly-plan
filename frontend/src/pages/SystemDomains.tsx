@@ -3,14 +3,23 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { systemDomains } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
-import Chip from "../components/Chip";
+import PageHeader from "../components/PageHeader";
+import RowActionsMenu from "../components/RowActionsMenu";
+import StatusDot from "../components/StatusDot";
+import { formatDateStrict } from "../lib/format";
 import type { SystemDomain } from "../api/types";
 
 const settingsLink = (label: string) => (
-  <Link to="/settings" className="text-brand-primary hover:underline">
+  <Link
+    to="/settings"
+    className="text-text-primary underline decoration-border-strong underline-offset-2 transition-colors duration-150 ease-out hover:text-brand-primary hover:decoration-brand-primary"
+  >
     {label}
   </Link>
 );
+
+const TH = "px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
 
 /**
  * The domain's zone state in the Cloudflare account saved in Settings. The recycle
@@ -21,23 +30,17 @@ function CloudflareState({ cf }: { cf: SystemDomain["cloudflare"] }) {
   if (!cf) return <span className="text-text-muted">—</span>;
   switch (cf.state) {
     case "active":
-      return (
-        <Chip tone="success" icon="check_circle" className="whitespace-nowrap">
-          Ready
-        </Chip>
-      );
+      return <StatusDot tone="success">Ready</StatusDot>;
     case "pending":
       return (
         <div>
-          <Chip
+          <StatusDot
             tone="warning"
-            icon="schedule"
-            className="whitespace-nowrap"
             title="Cloudflare has the domain but does not see its nameservers yet. After the nameservers are changed at the registrar, this can take a few hours."
           >
             Waiting for nameservers
-          </Chip>
-          <div className="text-caption text-text-muted mt-0.5">
+          </StatusDot>
+          <div className="mt-0.5 pl-3 text-caption text-text-muted">
             Cloudflare status: {cf.zoneStatus}
           </div>
         </div>
@@ -45,28 +48,26 @@ function CloudflareState({ cf }: { cf: SystemDomain["cloudflare"] }) {
     case "missing":
       return (
         <div>
-          <Chip tone="danger" icon="error" className="whitespace-nowrap">
+          <StatusDot tone="danger" className="text-status-failed-text">
             Not in the Cloudflare account saved in Settings
-          </Chip>
-          <div className="text-caption text-text-muted mt-0.5">
-            Add the domain to that account, or check the login in {settingsLink("Settings")}.
+          </StatusDot>
+          <div className="mt-0.5 pl-3 text-caption text-text-muted">
+            Add the domain to that account, or check the login in {settingsLink("Settings")}
           </div>
         </div>
       );
     case "not_configured":
       return (
         <div>
-          <Chip tone="warning" icon="key_off" className="whitespace-nowrap">
-            Cloudflare login not set in Settings
-          </Chip>
-          <div className="text-caption mt-0.5">{settingsLink("Open Settings")}</div>
+          <StatusDot tone="warning">Cloudflare login not set in Settings</StatusDot>
+          <div className="mt-0.5 pl-3 text-caption text-text-muted">{settingsLink("Open Settings")}</div>
         </div>
       );
     case "error":
       return (
-        <Chip tone="danger" icon="error" className="whitespace-nowrap cursor-help" title={cf.error}>
+        <StatusDot tone="danger" title={cf.error} className="cursor-help text-status-failed-text">
           Check failed
-        </Chip>
+        </StatusDot>
       );
     default:
       return <span className="text-text-muted">—</span>;
@@ -117,52 +118,56 @@ export default function SystemDomains() {
   const rechecking = list.isFetching && !list.isLoading;
 
   return (
-    <div className="flex flex-col gap-lg">
-      <div className="flex items-end justify-between gap-md">
-        <div>
-          <h1 className="text-display font-display text-text-primary tracking-tight">System Domains</h1>
-          <p className="text-body text-text-secondary mt-1 max-w-3xl">
-            A system domain is our own domain. When a client cancels, each of their pools gets a
-            permanent sub-domain of it (<code className="font-mono">avail-xxxx.&lt;domain&gt;</code>)
-            and our admin moves there, so the client's domain can be removed and the pool used again.
+    <div>
+      <PageHeader
+        title="System domains"
+        subtitle="Domains we own, used to recycle a pool after its client cancels"
+        actions={
+          <button
+            type="button"
+            className="btn-secondary"
+            onClick={() => list.refetch()}
+            disabled={list.isFetching}
+          >
+            <span className={`material-symbols-outlined text-text-muted ${rechecking ? "spinner" : ""}`}>
+              refresh
+            </span>
+            {rechecking ? "Checking…" : "Check Cloudflare again"}
+          </button>
+        }
+      />
+
+      <div className="mb-6 flex max-w-4xl gap-3 text-body text-text-secondary">
+        <span className="material-symbols-outlined mt-px shrink-0 text-text-muted">info</span>
+        <div className="flex flex-col gap-1.5">
+          <p>
+            When a client cancels, each of their pools gets a permanent sub-domain of a system domain
+            (<span className="font-mono text-text-primary">avail-xxxx.&lt;domain&gt;</span>) and our
+            admin moves there, so the client's domain can be removed and the pool used again.
+          </p>
+          <p>
+            The domain's DNS must be in the Cloudflare account saved in {settingsLink("Settings")},
+            so the system can add the verification records for each sub-domain. Until a domain shows{" "}
+            <span className="font-medium text-text-primary">Ready</span>, Google cannot verify its
+            sub-domains.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn-secondary whitespace-nowrap"
-          onClick={() => list.refetch()}
-          disabled={list.isFetching}
-        >
-          <span className={`material-symbols-outlined text-[18px] ${rechecking ? "spinner" : ""}`}>
-            refresh
-          </span>
-          {rechecking ? "Checking..." : "Check Cloudflare again"}
-        </button>
       </div>
 
-      <div className="bg-info-bg border border-info/20 text-status-pending-text text-body p-md rounded-lg flex gap-sm">
-        <span className="material-symbols-outlined text-[18px] flex-shrink-0">info</span>
-        <span>
-          The domain's DNS must be in the Cloudflare account saved in{" "}
-          <Link to="/settings" className="font-medium underline">
-            Settings
-          </Link>
-          , so the system can add the verification records for each sub-domain. Until a domain shows{" "}
-          <strong>Ready</strong>, Google cannot verify its sub-domains.
-        </span>
-      </div>
-
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-md">
+      <div className="card mb-6 !p-5">
         <form
-          className="flex flex-wrap items-end gap-sm"
+          className="flex flex-wrap items-end gap-3"
           onSubmit={(e) => {
             e.preventDefault();
             createMut.mutate();
           }}
         >
-          <div className="flex-1 min-w-[220px]">
-            <label className="label">Domain *</label>
+          <div className="min-w-[220px] flex-1">
+            <label htmlFor="sd-domain" className="label">
+              Domain
+            </label>
             <input
+              id="sd-domain"
               className="input"
               placeholder="reachoutly-pool.com"
               value={form.domain}
@@ -170,9 +175,12 @@ export default function SystemDomains() {
               required
             />
           </div>
-          <div className="flex-1 min-w-[180px]">
-            <label className="label">Label (optional)</label>
+          <div className="min-w-[180px] flex-1">
+            <label htmlFor="sd-label" className="label">
+              Label <span className="font-normal text-text-muted">(optional)</span>
+            </label>
             <input
+              id="sd-label"
               className="input"
               placeholder="Placeholder pool domain"
               value={form.label}
@@ -180,62 +188,77 @@ export default function SystemDomains() {
             />
           </div>
           <button className="btn-primary" disabled={!form.domain.trim() || createMut.isPending}>
-            <span className="material-symbols-outlined text-[18px]">add</span>
-            {createMut.isPending ? "Adding..." : "Add domain"}
+            {createMut.isPending ? "Adding…" : "Add domain"}
           </button>
         </form>
         {error && !confirmDelete && (
-          <div className="mt-sm text-caption text-status-failed-text">{error}</div>
+          <div className="mt-3 text-[13px] text-status-failed-text">{error}</div>
         )}
       </div>
 
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
+      <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+        <div className="relative overflow-x-auto">
+          <table className="dense-table w-full border-collapse text-left">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] text-text-secondary">
               <tr>
-                <th className="px-md py-sm font-medium">Domain</th>
-                <th className="px-md py-sm font-medium">Label</th>
-                <th className="px-md py-sm font-medium">Cloudflare</th>
-                <th className="px-md py-sm font-medium">Status</th>
-                <th className="px-md py-sm font-medium">Added</th>
-                <th className="px-md py-sm font-medium text-right">Actions</th>
+                <th className={TH}>Domain</th>
+                <th className={TH}>Label</th>
+                <th className={TH}>Cloudflare</th>
+                <th className={TH}>Status</th>
+                <th className={TH}>Added</th>
+                <th className={`${TH} w-px`}>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
             </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
+            <tbody className="divide-y divide-border-base text-body text-text-primary">
               {list.data?.items.map((d) => (
-                <tr key={d.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm font-mono font-medium">{d.domain}</td>
-                  <td className="px-md py-sm text-text-secondary">{d.label ?? "—"}</td>
-                  <td className="px-md py-sm">
+                <tr key={d.id} className="align-top transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                  <td className={`${TD} font-mono font-medium`}>{d.domain}</td>
+                  <td className={`${TD} text-text-secondary`}>
+                    {d.label ?? <span className="text-text-muted">—</span>}
+                  </td>
+                  <td className={TD}>
                     <CloudflareState cf={d.cloudflare} />
                   </td>
-                  <td className="px-md py-sm">
-                    <Chip tone={d.active ? "success" : "dimmed"}>
-                      {d.active ? "active" : "disabled"}
-                    </Chip>
+                  <td className={TD}>
+                    {d.active ? (
+                      <StatusDot tone="success">Active</StatusDot>
+                    ) : (
+                      <StatusDot tone="neutral" className="text-text-muted">
+                        Disabled
+                      </StatusDot>
+                    )}
                   </td>
-                  <td className="px-md py-sm text-caption text-text-muted">
-                    {new Date(d.createdAt).toLocaleDateString()}
+                  <td className={`${TD} whitespace-nowrap text-[13px] tabular-nums text-text-muted`}>
+                    {formatDateStrict(d.createdAt)}
                   </td>
-                  <td className="px-md py-sm text-right whitespace-nowrap">
-                    <div className="inline-flex items-center gap-sm">
-                      <button
-                        className="text-caption text-brand-primary hover:underline"
-                        onClick={() => toggleMut.mutate({ id: d.id, active: !d.active })}
-                        disabled={toggleMut.isPending}
-                      >
-                        {d.active ? "Disable" : "Enable"}
-                      </button>
-                      <button
-                        className="text-caption text-danger hover:underline"
-                        onClick={() => {
-                          setError(null);
-                          setConfirmDelete(d);
-                        }}
-                      >
-                        Delete
-                      </button>
+                  <td className={`${TD} !py-0.5`}>
+                    <div className="flex justify-end">
+                      <RowActionsMenu
+                        ariaLabel={`Actions for ${d.domain}`}
+                        actions={[
+                          {
+                            label: d.active ? "Disable" : "Enable",
+                            icon: d.active ? "toggle_off" : "toggle_on",
+                            disabled: toggleMut.isPending,
+                            // The menu only greys a disabled item out; a keyboard press still
+                            // reaches onClick, so skip it while a toggle is in flight.
+                            onClick: () => {
+                              if (!toggleMut.isPending) toggleMut.mutate({ id: d.id, active: !d.active });
+                            },
+                          },
+                          {
+                            label: "Delete",
+                            icon: "delete",
+                            tone: "danger",
+                            onClick: () => {
+                              setError(null);
+                              setConfirmDelete(d);
+                            },
+                          },
+                        ]}
+                      />
                     </div>
                   </td>
                 </tr>
@@ -244,16 +267,21 @@ export default function SystemDomains() {
           </table>
         </div>
         {list.isLoading && (
-          <div className="py-xl text-center text-text-muted">Loading and checking Cloudflare...</div>
+          <div className="py-10 text-center text-body text-text-muted">
+            Loading domains and checking Cloudflare…
+          </div>
         )}
         {list.isError && (
-          <div className="py-xl text-center text-status-failed-text">
+          <div className="py-10 text-center text-body text-status-failed-text">
             Could not load system domains. Try again.
           </div>
         )}
         {list.isSuccess && list.data.items.length === 0 && (
-          <div className="py-xl text-center text-text-muted">
-            No system domains yet. Add one above so cancelled pools can be recycled.
+          <div className="py-10 text-center">
+            <div className="text-body text-text-primary">No system domains yet</div>
+            <div className="mt-1 text-[13px] text-text-muted">
+              Add one above so cancelled pools can be recycled
+            </div>
           </div>
         )}
       </div>

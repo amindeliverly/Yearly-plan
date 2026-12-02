@@ -2,19 +2,31 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
-import { providerColor } from "../lib/providerColor";
 import { usePermission } from "../hooks/usePermission";
-import StatCard from "../components/StatCard";
 import ConfirmModal from "../components/ConfirmModal";
-import type { OrderDomainStatus } from "../api/types";
+import PageHeader from "../components/PageHeader";
+import SeatSlots from "../components/SeatSlots";
+import StatusDot, { type DotTone } from "../components/StatusDot";
+import { plural } from "../lib/format";
+import type { AdminUsage, OrderDomainStatus } from "../api/types";
 
-const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
-  pending_provision: "bg-bg-muted text-text-secondary border-border-base",
-  provisioning: "bg-info-bg text-status-pending-text border-info/20",
-  active: "bg-success-bg text-status-active-text border-success/20",
-  failed: "bg-danger-bg text-status-failed-text border-danger/20",
-  cancelled: "bg-bg-muted text-text-muted border-border-base",
+const POOL_STATUS: Record<AdminUsage["admin"]["status"], { tone: DotTone; label: string }> = {
+  active: { tone: "success", label: "Active" },
+  suspended: { tone: "warning", label: "Suspended" },
+  decommissioned: { tone: "neutral", label: "Decommissioned" },
 };
+
+const DOMAIN_STATUS: Record<OrderDomainStatus, { tone: DotTone; label: string }> = {
+  pending_provision: { tone: "neutral", label: "Pending" },
+  provisioning: { tone: "brand", label: "Provisioning" },
+  active: { tone: "success", label: "Active" },
+  failed: { tone: "danger", label: "Failed" },
+  cancelled: { tone: "neutral", label: "Cancelled" },
+};
+
+const TH = "px-4 py-2.5 font-medium";
+const TD = "whitespace-nowrap px-4 py-2.5";
+const LINK = "transition-colors duration-150 ease-out hover:text-brand-primary";
 
 export default function ProjectDetail() {
   const { name: raw } = useParams<{ name: string }>();
@@ -39,8 +51,18 @@ export default function ProjectDetail() {
       setCancelError(err.response?.data?.message ?? err.message),
   });
 
-  if (project.isLoading) return <div className="text-text-muted">Loading...</div>;
-  if (!project.data) return <div className="text-text-muted">Not found</div>;
+  if (project.isLoading) {
+    return <div className="py-12 text-center text-body text-text-muted">Loading project…</div>;
+  }
+  if (!project.data) {
+    return (
+      <PageHeader
+        back={{ to: "/projects", label: "Projects" }}
+        title="Project not found"
+        subtitle={name ? `No project named “${name}”` : undefined}
+      />
+    );
+  }
   const p = project.data;
 
   // Flatten every domain across the project's pools, tagging which pool it sits in.
@@ -48,51 +70,51 @@ export default function ProjectDetail() {
     u.domains.map((d) => ({ ...d, poolDomain: u.admin.domain })),
   );
 
-  return (
-    <div className="flex flex-col gap-lg">
-      <Link
-        to="/projects"
-        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
-      >
-        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
-        Back to projects
-      </Link>
+  const figures = [
+    { label: "Admin pools", value: p.adminCount },
+    { label: "Seats", value: p.totals.totalLicenses },
+    { label: "Active domains", value: p.totals.activeDomains },
+    { label: "Active users", value: p.totals.activeUsers },
+    { label: "Clients", value: p.totals.uniqueClients },
+    { label: "Orders", value: p.totals.uniqueOrders },
+  ];
 
-      <div className="flex items-start justify-between gap-md">
-        <div>
-          <div className="flex items-center gap-2 flex-wrap">
-            <h1 className="text-display font-display text-text-primary tracking-tight flex items-center gap-2">
-              <span className="material-symbols-outlined">folder_open</span>
-              {p.projectName}
-            </h1>
+  return (
+    <div>
+      <PageHeader
+        back={{ to: "/projects", label: "Projects" }}
+        title={
+          <>
+            {p.projectName}
             {p.code && (
               <span
                 title="Project order ID"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-label font-mono font-semibold bg-brand-primary/10 text-brand-primary border border-brand-primary/20"
+                className="ml-3 font-mono text-body font-normal text-text-muted"
               >
-                <span className="material-symbols-outlined text-[14px]">tag</span>
                 {p.code}
               </span>
             )}
-          </div>
-          <p className="text-body text-text-secondary mt-1">
-            {p.adminCount} admin pool{p.adminCount === 1 ? "" : "s"} in this project.
-            {p.notes ? ` ${p.notes}` : ""}
-          </p>
-        </div>
-        {perm.isAdmin && p.totals.activeDomains > 0 && (
-          <button
-            className="btn-danger shrink-0"
-            onClick={() => {
-              setCancelError(null);
-              setConfirmCancel(true);
-            }}
-          >
-            <span className="material-symbols-outlined text-[18px]">cancel</span>
-            Cancel project
-          </button>
-        )}
-      </div>
+          </>
+        }
+        subtitle="Admin pools in this project and the client domains placed in them"
+        actions={
+          perm.isAdmin &&
+          p.totals.activeDomains > 0 && (
+            <button
+              type="button"
+              className="btn-danger"
+              onClick={() => {
+                setCancelError(null);
+                setConfirmCancel(true);
+              }}
+            >
+              Cancel project
+            </button>
+          )
+        }
+      >
+        {p.notes && <p className="mt-2 max-w-3xl text-[13px] text-text-muted">{p.notes}</p>}
+      </PageHeader>
 
       <ConfirmModal
         open={confirmCancel}
@@ -100,14 +122,17 @@ export default function ProjectDetail() {
         message={
           <>
             <p>
-              This will <strong>delete every active client user and domain</strong> across all{" "}
-              {p.adminCount} pool{p.adminCount === 1 ? "" : "s"} in this project (super-admins are
-              demoted first), free their licenses, and return the pools to the available pool. This
-              cannot be undone.
+              This deletes{" "}
+              <strong className="font-medium text-text-primary">
+                every active client user and domain
+              </strong>{" "}
+              in all {plural(p.adminCount, "pool")} of this project (super admins are demoted
+              first), frees their seats and returns the pools to the available stock. It can't be
+              undone.
             </p>
-            <p className="mt-2">
-              {p.totals.activeDomains} active domain{p.totals.activeDomains === 1 ? "" : "s"} ·{" "}
-              {p.totals.activeUsers} active user{p.totals.activeUsers === 1 ? "" : "s"}
+            <p className="mt-2 tabular-nums">
+              {plural(p.totals.activeDomains, "active domain")} ·{" "}
+              {plural(p.totals.activeUsers, "active user")}
             </p>
           </>
         }
@@ -119,129 +144,155 @@ export default function ProjectDetail() {
         onClose={() => setConfirmCancel(false)}
       />
 
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-sm">
-        <StatCard label="Admin Pools" value={p.adminCount} tone="brand" icon="dns" />
-        <StatCard label="Total Seats" value={p.totals.totalLicenses} tone="brand" icon="confirmation_number" />
-        <StatCard label="Active Domains" value={p.totals.activeDomains} tone="success" icon="language" />
-        <StatCard label="Active Users" value={p.totals.activeUsers} tone="success" icon="group" />
-        <StatCard label="Clients" value={p.totals.uniqueClients} tone="info" icon="badge" />
-        <StatCard label="Orders" value={p.totals.uniqueOrders} tone="info" icon="receipt_long" />
-      </div>
+      <div className="flex flex-col gap-8">
+        <dl className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-border-base bg-border-base sm:grid-cols-3 xl:grid-cols-6">
+          {figures.map((f) => (
+            <div key={f.label} className="bg-bg-surface px-5 py-4">
+              <dt className="text-[13px] leading-[18px] text-text-secondary">{f.label}</dt>
+              <dd className="mt-1 font-display text-[20px] font-medium leading-7 tabular-nums text-text-primary">
+                {f.value.toLocaleString()}
+              </dd>
+            </div>
+          ))}
+        </dl>
 
-      {/* Admin pools in this project */}
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <div className="px-md py-sm border-b border-border-base text-label text-text-secondary font-medium">
-          Admin pools
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
-              <tr>
-                <th className="px-md py-sm font-medium">Name</th>
-                <th className="px-md py-sm font-medium">Domain</th>
-                <th className="px-md py-sm font-medium">Provider</th>
-                <th className="px-md py-sm font-medium text-right">Seats</th>
-                <th className="px-md py-sm font-medium text-right">Active Domains</th>
-                <th className="px-md py-sm font-medium text-right">Active Users</th>
-                <th className="px-md py-sm font-medium">Status</th>
-              </tr>
-            </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
-              {p.pools.map((u) => (
-                <tr key={u.admin.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <Link
-                      to={`/admin-pools/${u.admin.id}`}
-                      className="font-medium text-brand-primary hover:text-brand-primary-hover hover:underline"
-                    >
-                      {u.admin.displayName}
-                    </Link>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap font-mono text-text-secondary text-[13px]">
-                    {u.admin.domain}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    {u.admin.provider ? (
-                      <span
-                        className={`inline-flex items-center px-2 py-0.5 rounded-full text-caption border ${providerColor(u.admin.provider)}`}
+        <section>
+          <h2 className="section-head">Admin pools</h2>
+          <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+            <div className="overflow-x-auto">
+              <table className="dense-table w-full border-collapse text-left">
+                <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
+                  <tr>
+                    <th className={TH}>Name</th>
+                    <th className={TH}>Domain</th>
+                    <th className={TH}>Provider</th>
+                    <th className={TH}>Seats</th>
+                    <th className={`${TH} text-right`}>Active domains</th>
+                    <th className={`${TH} text-right`}>Active users</th>
+                    <th className={TH}>Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-base text-body text-text-primary">
+                  {p.pools.map((u) => {
+                    const st = POOL_STATUS[u.admin.status] ?? {
+                      tone: "neutral" as const,
+                      label: u.admin.status,
+                    };
+                    return (
+                      <tr
+                        key={u.admin.id}
+                        className="transition-colors duration-150 ease-out hover:bg-bg-muted/60"
                       >
-                        {u.admin.provider}
-                      </span>
-                    ) : (
-                      <span className="text-text-muted">—</span>
-                    )}
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-right">{u.admin.totalLicenses}</td>
-                  <td className="px-md py-sm whitespace-nowrap text-right">{u.stats.activeDomains}</td>
-                  <td className="px-md py-sm whitespace-nowrap text-right">{u.stats.activeUsers}</td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <span className="inline-flex items-center px-2 py-0.5 rounded text-caption border bg-bg-muted text-text-secondary border-border-base">
-                      {u.admin.status}
-                    </span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
+                        <td className={TD}>
+                          <Link
+                            to={`/admin-pools/${u.admin.id}`}
+                            className={`font-medium text-text-primary ${LINK}`}
+                          >
+                            {u.admin.displayName}
+                          </Link>
+                        </td>
+                        <td className={`${TD} font-mono text-[13px] text-text-secondary`}>
+                          {u.admin.domain}
+                        </td>
+                        <td className={`${TD} text-[13px] text-text-secondary`}>
+                          {u.admin.provider || <span className="text-text-muted">—</span>}
+                        </td>
+                        <td className={TD}>
+                          {/* filled slots = this project's client users placed in the pool */}
+                          <span className="inline-flex items-center gap-3">
+                            <SeatSlots used={u.stats.activeUsers} total={u.admin.totalLicenses} />
+                            <span className="text-[13px] tabular-nums text-text-secondary">
+                              {u.admin.totalLicenses.toLocaleString()}
+                            </span>
+                          </span>
+                        </td>
+                        <td className={`${TD} text-right tabular-nums`}>
+                          {u.stats.activeDomains.toLocaleString()}
+                        </td>
+                        <td className={`${TD} text-right tabular-nums`}>
+                          {u.stats.activeUsers.toLocaleString()}
+                        </td>
+                        <td className={TD}>
+                          <StatusDot tone={st.tone}>
+                            {st.label}
+                          </StatusDot>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </section>
 
-      {/* Domains / clients / orders across the project */}
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <div className="px-md py-sm border-b border-border-base text-label text-text-secondary font-medium">
-          Domains, clients &amp; orders
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse dense-table">
-            <thead className="bg-bg-muted text-label text-text-secondary">
-              <tr>
-                <th className="px-md py-sm font-medium">Domain</th>
-                <th className="px-md py-sm font-medium">Client</th>
-                <th className="px-md py-sm font-medium">Order</th>
-                <th className="px-md py-sm font-medium text-right">Seats</th>
-                <th className="px-md py-sm font-medium">Status</th>
-                <th className="px-md py-sm font-medium">Pool</th>
-              </tr>
-            </thead>
-            <tbody className="text-body text-text-primary divide-y divide-border-base">
-              {allDomains.map((d) => (
-                <tr key={d.id} className="hover:bg-bg-app transition-colors">
-                  <td className="px-md py-sm whitespace-nowrap font-mono text-[13px]">{d.domain}</td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <Link
-                      to={`/clients/${d.order.client.id}`}
-                      className="text-brand-primary hover:underline"
-                    >
-                      {d.order.client.fullName}
-                    </Link>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <Link
-                      to={`/orders/${d.order.id}`}
-                      className="text-brand-primary hover:underline font-mono text-[13px]"
-                    >
-                      {d.order.orderNumber}
-                    </Link>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap text-right">{d.seatsRequested}</td>
-                  <td className="px-md py-sm whitespace-nowrap">
-                    <span
-                      className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${DOMAIN_BADGE[d.status]}`}
-                    >
-                      {d.status}
-                    </span>
-                  </td>
-                  <td className="px-md py-sm whitespace-nowrap font-mono text-text-muted text-[13px]">
-                    {d.poolDomain}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-        {allDomains.length === 0 && (
-          <div className="py-xl text-center text-text-muted">No domains provisioned in this project yet.</div>
-        )}
+        <section>
+          <h2 className="section-head">Domains, clients and orders</h2>
+          <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+            <div className="overflow-x-auto">
+              <table className="dense-table w-full border-collapse text-left">
+                <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
+                  <tr>
+                    <th className={TH}>Domain</th>
+                    <th className={TH}>Client</th>
+                    <th className={TH}>Order</th>
+                    <th className={`${TH} text-right`}>Seats</th>
+                    <th className={TH}>Status</th>
+                    <th className={TH}>Pool</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-base text-body text-text-primary">
+                  {allDomains.map((d) => {
+                    const st = DOMAIN_STATUS[d.status] ?? {
+                      tone: "neutral" as const,
+                      label: d.status,
+                    };
+                    return (
+                      <tr
+                        key={d.id}
+                        className="transition-colors duration-150 ease-out hover:bg-bg-muted/60"
+                      >
+                        <td className={`${TD} font-mono font-medium`}>{d.domain}</td>
+                        <td className={TD}>
+                          <Link
+                            to={`/clients/${d.order.client.id}`}
+                            className={`text-text-primary ${LINK}`}
+                          >
+                            {d.order.client.fullName}
+                          </Link>
+                        </td>
+                        <td className={TD}>
+                          <Link
+                            to={`/orders/${d.order.id}`}
+                            className={`font-mono text-[13px] text-text-primary ${LINK}`}
+                          >
+                            {d.order.orderNumber}
+                          </Link>
+                        </td>
+                        <td className={`${TD} text-right tabular-nums`}>
+                          {d.seatsRequested.toLocaleString()}
+                        </td>
+                        <td className={TD}>
+                          <StatusDot tone={st.tone}>
+                            {st.label}
+                          </StatusDot>
+                        </td>
+                        <td className={`${TD} font-mono text-[13px] text-text-muted`}>
+                          {d.poolDomain}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+            {allDomains.length === 0 && (
+              <div className="px-4 py-12 text-center text-body text-text-muted">
+                No domains in this project yet
+              </div>
+            )}
+          </div>
+        </section>
       </div>
     </div>
   );

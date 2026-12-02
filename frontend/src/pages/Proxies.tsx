@@ -1,11 +1,17 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { proxies } from "../api/endpoints";
-import Chip, { type ChipTone } from "../components/Chip";
+import PageHeader from "../components/PageHeader";
+import RowActionsMenu from "../components/RowActionsMenu";
+import StatusDot, { type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
 import type { Proxy } from "../api/types";
 
-const STATUS_TONE: Record<string, ChipTone> = { ok: "success", failed: "danger", unknown: "neutral" };
+const STATUS: Record<string, { tone: DotTone; label: string }> = {
+  ok: { tone: "success", label: "Working" },
+  failed: { tone: "danger", label: "Failed" },
+  unknown: { tone: "neutral", label: "Not tested" },
+};
 
 type BulkReport = Awaited<ReturnType<typeof proxies.bulkAdd>>;
 
@@ -37,6 +43,10 @@ function parsePasted(v: string): { host: string; port: string; username: string;
   if (parts.length === 4) return { host: parts[0], port: parts[1], username: parts[2], password: parts[3] };
   return null;
 }
+
+const TH = "px-4 py-2.5 font-medium";
+const TD = "px-4 py-2.5";
+const CODE = "font-mono text-text-primary";
 
 export default function Proxies() {
   const qc = useQueryClient();
@@ -117,7 +127,10 @@ export default function Proxies() {
   const test = useMutation({
     mutationFn: (id: string) => proxies.test(id),
     onSuccess: (r, id) => {
-      setTestResult((m) => ({ ...m, [id]: r.ok ? `✓ ${r.egressIp}` : `✗ ${r.error ?? "failed"}` }));
+      setTestResult((m) => ({
+        ...m,
+        [id]: r.ok ? `Test passed, egress ${r.egressIp}` : `Test failed: ${r.error ?? "no answer"}`,
+      }));
       invalidate();
     },
   });
@@ -128,219 +141,337 @@ export default function Proxies() {
   };
 
   return (
-    <div className="flex flex-col gap-lg max-w-5xl">
-      <div>
-        <h1 className="text-display font-display text-text-primary tracking-tight">Proxies</h1>
-        <p className="text-body text-text-secondary mt-1">
-          Egress IPs for the browser automation. Google blocks automated sign-in from datacenter IPs,
-          so each pool routes its Chrome through a <strong>residential/mobile</strong> proxy.
-          Passwords are stored write-only.
-        </p>
-        <p className="text-caption text-text-muted mt-1 flex items-center gap-1">
-          <span className="material-symbols-outlined text-[16px]">info</span>
-          Pools pick a proxy automatically (the least recently used active one) the first time they
-          need one, and keep it.
+    <div>
+      <PageHeader title="Proxies" subtitle="Residential and mobile egress IPs for the browser automation" />
+
+      <div className="mb-6 flex max-w-4xl gap-3 text-body text-text-secondary">
+        <span className="material-symbols-outlined mt-px shrink-0 text-text-muted">info</span>
+        <p>
+          Google blocks automated sign-in from datacenter IPs, so each pool routes its Chrome through
+          a residential or mobile proxy. A pool picks one automatically the first time it needs one
+          (the least recently used active proxy) and keeps it. Passwords are stored write-only.
         </p>
       </div>
 
-      {/* Add proxy */}
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
-        <h2 className="text-h3 font-h3 text-text-primary">Add a proxy</h2>
-        <div className="flex gap-sm items-end">
-          <div className="flex-1">
-            <label className="label">Quick paste (host:port or host:port:user:pass or user:pass@host:port)</label>
-            <input className="input" value={paste} onChange={(e) => setPaste(e.target.value)} placeholder="1.2.3.4:8080:user:pass" />
-          </div>
-          <button type="button" className="btn-secondary" onClick={applyPaste}>Parse</button>
-        </div>
-        <div className="grid grid-cols-6 gap-sm">
-          <div className="col-span-2">
-            <label className="label">Label</label>
-            <input className="input" value={form.label} onChange={(e) => setForm({ ...form, label: e.target.value })} placeholder="optional" />
-          </div>
+      <div className={`grid items-start gap-6 ${perm.isAdmin ? "lg:grid-cols-2" : "max-w-2xl"}`}>
+        {/* Add proxy */}
+        <section className="card flex flex-col gap-4">
+          <h2 className="text-h3 text-text-primary">Add a proxy</h2>
           <div>
-            <label className="label">Protocol</label>
-            <select className="input" value={form.protocol} onChange={(e) => setForm({ ...form, protocol: e.target.value })}>
-              <option value="http">http</option>
-              <option value="socks5">socks5</option>
-            </select>
-          </div>
-          <div className="col-span-2">
-            <label className="label">Host</label>
-            <input className="input" value={form.host} onChange={(e) => setForm({ ...form, host: e.target.value })} />
-          </div>
-          <div>
-            <label className="label">Port</label>
-            <input className="input" type="number" value={form.port} onChange={(e) => setForm({ ...form, port: e.target.value })} />
-          </div>
-          <div className="col-span-3">
-            <label className="label">Username (optional)</label>
-            <input className="input" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
-          </div>
-          <div className="col-span-3">
-            <label className="label">Password (optional)</label>
-            <input className="input" type="password" autoComplete="new-password" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
-          </div>
-        </div>
-        {error && <div className="text-caption text-status-failed-text">{error}</div>}
-        <div>
-          <button className="btn-primary" onClick={() => create.mutate()} disabled={create.isPending || !form.host || !form.port}>
-            {create.isPending ? "Adding…" : "Add proxy"}
-          </button>
-        </div>
-      </div>
-
-      {/* Add many (admin only, like the rest of this page) */}
-      {perm.isAdmin && (
-        <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
-          <div>
-            <h2 className="text-h3 font-h3 text-text-primary">Add many</h2>
-            <p className="text-caption text-text-secondary mt-1">
-              One proxy per line:{" "}
-              <code className="font-mono text-text-primary">host:port</code>,{" "}
-              <code className="font-mono text-text-primary">host:port:user:pass</code> or{" "}
-              <code className="font-mono text-text-primary">protocol://user:pass@host:port</code>{" "}
-              (http, https or socks5). Lines starting with{" "}
-              <code className="font-mono text-text-primary">#</code> are ignored. Proxies already
-              added are skipped.
+            <label htmlFor="px-paste" className="label">
+              Quick paste
+            </label>
+            <div className="flex gap-2">
+              <input
+                id="px-paste"
+                className="input flex-1 font-mono"
+                value={paste}
+                onChange={(e) => setPaste(e.target.value)}
+                placeholder="1.2.3.4:8080:user:pass"
+              />
+              <button type="button" className="btn-secondary" onClick={applyPaste}>
+                Fill fields
+              </button>
+            </div>
+            <p className="mt-1.5 text-caption text-text-muted">
+              host:port, host:port:user:pass or user:pass@host:port
             </p>
           </div>
-          <textarea
-            className="input font-mono text-caption"
-            rows={6}
-            spellCheck={false}
-            placeholder={BULK_PLACEHOLDER}
-            value={bulkText}
-            onChange={(e) => setBulkText(e.target.value)}
-          />
-          {bulkError && <div className="text-caption text-status-failed-text">{bulkError}</div>}
+          <div className="grid grid-cols-4 gap-3">
+            <div className="col-span-4">
+              <label htmlFor="px-label" className="label">
+                Label <span className="font-normal text-text-muted">(optional)</span>
+              </label>
+              <input
+                id="px-label"
+                className="input"
+                value={form.label}
+                onChange={(e) => setForm({ ...form, label: e.target.value })}
+                placeholder="Defaults to host:port"
+              />
+            </div>
+            <div>
+              <label htmlFor="px-protocol" className="label">
+                Protocol
+              </label>
+              <select
+                id="px-protocol"
+                className="input"
+                value={form.protocol}
+                onChange={(e) => setForm({ ...form, protocol: e.target.value })}
+              >
+                <option value="http">HTTP</option>
+                <option value="socks5">SOCKS5</option>
+              </select>
+            </div>
+            <div className="col-span-2">
+              <label htmlFor="px-host" className="label">
+                Host
+              </label>
+              <input
+                id="px-host"
+                className="input font-mono"
+                value={form.host}
+                onChange={(e) => setForm({ ...form, host: e.target.value })}
+              />
+            </div>
+            <div>
+              <label htmlFor="px-port" className="label">
+                Port
+              </label>
+              <input
+                id="px-port"
+                className="input font-mono"
+                type="number"
+                value={form.port}
+                onChange={(e) => setForm({ ...form, port: e.target.value })}
+              />
+            </div>
+            <div className="col-span-2">
+              <label htmlFor="px-user" className="label">
+                Username <span className="font-normal text-text-muted">(optional)</span>
+              </label>
+              <input
+                id="px-user"
+                className="input"
+                value={form.username}
+                onChange={(e) => setForm({ ...form, username: e.target.value })}
+              />
+            </div>
+            <div className="col-span-2">
+              <label htmlFor="px-pass" className="label">
+                Password <span className="font-normal text-text-muted">(optional)</span>
+              </label>
+              <input
+                id="px-pass"
+                className="input"
+                type="password"
+                autoComplete="new-password"
+                value={form.password}
+                onChange={(e) => setForm({ ...form, password: e.target.value })}
+              />
+            </div>
+          </div>
+          {error && <div className="text-[13px] text-status-failed-text">{error}</div>}
           <div>
             <button
-              type="button"
               className="btn-primary"
-              onClick={() => {
-                setBulkResult(null);
-                setBulkError(null);
-                bulkAdd.mutate(bulkText);
-              }}
-              disabled={bulkAdd.isPending || bulkLineCount === 0}
+              onClick={() => create.mutate()}
+              disabled={create.isPending || !form.host || !form.port}
             >
-              <span className={`material-symbols-outlined text-[18px] ${bulkAdd.isPending ? "spinner" : ""}`}>
-                playlist_add
-              </span>
-              {bulkAdd.isPending
-                ? "Adding…"
-                : bulkLineCount > 0
-                  ? `Add ${bulkLineCount} prox${bulkLineCount === 1 ? "y" : "ies"}`
-                  : "Add proxies"}
+              {create.isPending ? "Adding…" : "Add proxy"}
             </button>
           </div>
+        </section>
 
-          {bulkResult && (
-            <div className="flex flex-col gap-sm border-t border-border-base pt-md">
-              <div className="flex flex-wrap items-center gap-xs">
-                <Chip tone="success" icon="check_circle">{bulkResult.report.created} created</Chip>
-                <Chip tone="dimmed" title="Already added: same host, port and user">
-                  {bulkResult.report.skipped} skipped
-                </Chip>
-                <Chip tone={bulkResult.report.failed > 0 ? "danger" : "neutral"}>
-                  {bulkResult.report.failed} failed
-                </Chip>
-              </div>
-              {bulkFailed.length > 0 && (
-                <>
-                  <div className="border border-border-base rounded-lg overflow-hidden">
-                    <table className="w-full text-body">
-                      <thead>
-                        <tr className="text-left text-caption text-text-muted border-b border-border-base">
-                          <th className="px-md py-sm font-medium">Line</th>
-                          <th className="px-md py-sm font-medium">Text</th>
-                          <th className="px-md py-sm font-medium">Problem</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {bulkFailed.map((it) => (
-                          <tr key={it.line} className="border-b border-border-base last:border-0">
-                            <td className="px-md py-sm font-mono text-caption">{it.line}</td>
-                            <td className="px-md py-sm font-mono text-caption break-all">
-                              {bulkResult.lines[it.line - 1] ?? ""}
-                            </td>
-                            <td className="px-md py-sm text-caption text-status-failed-text">
-                              {it.message ?? "failed"}
-                            </td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                  <p className="text-caption text-text-muted">
-                    The failed lines are left in the box above. Fix them and add again.
-                  </p>
-                </>
-              )}
+        {/* Add many (admin only, like the rest of this page) */}
+        {perm.isAdmin && (
+          <section className="card flex flex-col gap-4">
+            <div>
+              <h2 className="text-h3 text-text-primary">Add many</h2>
+              <p className="mt-1 text-[13px] leading-5 text-text-secondary">
+                One proxy per line: <code className={CODE}>host:port</code>,{" "}
+                <code className={CODE}>host:port:user:pass</code> or{" "}
+                <code className={CODE}>protocol://user:pass@host:port</code> (http, https or socks5).
+                Lines starting with <code className={CODE}>#</code> are ignored, and proxies already
+                added are skipped.
+              </p>
             </div>
-          )}
-        </div>
-      )}
+            <textarea
+              className="input font-mono text-[13px] leading-5"
+              rows={7}
+              spellCheck={false}
+              aria-label="Proxies, one per line"
+              placeholder={BULK_PLACEHOLDER}
+              value={bulkText}
+              onChange={(e) => setBulkText(e.target.value)}
+            />
+            {bulkError && <div className="text-[13px] text-status-failed-text">{bulkError}</div>}
+            <div>
+              <button
+                type="button"
+                className="btn-secondary"
+                onClick={() => {
+                  setBulkResult(null);
+                  setBulkError(null);
+                  bulkAdd.mutate(bulkText);
+                }}
+                disabled={bulkAdd.isPending || bulkLineCount === 0}
+              >
+                {bulkAdd.isPending && (
+                  <span className="material-symbols-outlined spinner text-text-muted">progress_activity</span>
+                )}
+                {bulkAdd.isPending
+                  ? "Adding…"
+                  : bulkLineCount > 0
+                    ? `Add ${bulkLineCount.toLocaleString()} prox${bulkLineCount === 1 ? "y" : "ies"}`
+                    : "Add proxies"}
+              </button>
+            </div>
+
+            {bulkResult && (
+              <div className="flex flex-col gap-3 border-t border-border-base pt-4">
+                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 tabular-nums">
+                  <StatusDot tone="success">{bulkResult.report.created.toLocaleString()} created</StatusDot>
+                  <StatusDot tone="neutral" title="Already added: same host, port and user">
+                    {bulkResult.report.skipped.toLocaleString()} skipped
+                  </StatusDot>
+                  <StatusDot
+                    tone={bulkResult.report.failed > 0 ? "danger" : "neutral"}
+                    className={bulkResult.report.failed > 0 ? "text-status-failed-text" : ""}
+                  >
+                    {bulkResult.report.failed.toLocaleString()} failed
+                  </StatusDot>
+                </div>
+                {bulkFailed.length > 0 && (
+                  <>
+                    <div className="overflow-hidden rounded-lg border border-border-base">
+                      <table className="w-full text-left text-[13px]">
+                        <thead className="border-b border-border-base bg-bg-muted text-[12px] text-text-secondary">
+                          <tr>
+                            <th className="w-14 px-3 py-2 text-right font-medium">Line</th>
+                            <th className="px-3 py-2 font-medium">Text</th>
+                            <th className="px-3 py-2 font-medium">Problem</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-border-base">
+                          {bulkFailed.map((it) => (
+                            <tr key={it.line} className="align-top">
+                              <td className="px-3 py-2 text-right tabular-nums text-text-muted">{it.line}</td>
+                              <td className="break-all px-3 py-2 font-mono text-text-primary">
+                                {bulkResult.lines[it.line - 1] ?? ""}
+                              </td>
+                              <td className="px-3 py-2 text-status-failed-text">{it.message ?? "failed"}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-caption text-text-muted">
+                      The failed lines are back in the box above; fix them and add again
+                    </p>
+                  </>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+      </div>
 
       {/* List */}
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm overflow-hidden">
-        <table className="w-full text-body">
-          <thead>
-            <tr className="text-left text-caption text-text-muted border-b border-border-base">
-              <th className="px-md py-sm font-medium">Proxy</th>
-              <th className="px-md py-sm font-medium">Status</th>
-              <th className="px-md py-sm font-medium">Egress IP</th>
-              <th className="px-md py-sm font-medium">Pools</th>
-              <th className="px-md py-sm font-medium">Active</th>
-              <th className="px-md py-sm font-medium"></th>
-            </tr>
-          </thead>
-          <tbody>
-            {q.isLoading && (
-              <tr><td colSpan={6} className="px-md py-lg text-center text-text-muted">Loading...</td></tr>
-            )}
-            {q.isError && (
-              <tr><td colSpan={6} className="px-md py-lg text-center text-status-failed-text">Could not load the proxies. Reload the page to try again.</td></tr>
-            )}
-            {q.data?.items.length === 0 && (
-              <tr><td colSpan={6} className="px-md py-lg text-center text-text-muted">No proxies yet — add one above.</td></tr>
-            )}
-            {q.data?.items.map((p) => (
-              <tr key={p.id} className="border-b border-border-base last:border-0">
-                <td className="px-md py-sm">
-                  <div className="font-medium text-text-primary">{p.label}</div>
-                  <div className="text-caption text-text-muted font-mono">
-                    {p.protocol}://{p.host}:{p.port}{p.username ? ` · ${p.username}${p.hasPassword ? ":•••" : ""}` : ""}
-                  </div>
-                </td>
-                <td className="px-md py-sm">
-                  <Chip tone={STATUS_TONE[p.status] ?? "neutral"}>{p.status}</Chip>
-                  {testResult[p.id] && <div className="text-caption text-text-muted mt-0.5">{testResult[p.id]}</div>}
-                  {p.status === "failed" && p.lastError && <div className="text-caption text-status-failed-text mt-0.5">{p.lastError}</div>}
-                </td>
-                <td className="px-md py-sm font-mono text-caption">{p.egressIp ?? "—"}</td>
-                <td className="px-md py-sm">{p.pools}</td>
-                <td className="px-md py-sm">
-                  <button
-                    className={`text-caption font-medium ${p.active ? "text-status-active-text" : "text-text-muted"}`}
-                    onClick={() => toggle.mutate(p)}
-                  >
-                    {p.active ? "Active" : "Disabled"}
-                  </button>
-                </td>
-                <td className="px-md py-sm text-right whitespace-nowrap">
-                  <button className="btn-secondary text-caption mr-sm" onClick={() => test.mutate(p.id)} disabled={test.isPending}>
-                    {test.isPending && test.variables === p.id ? "Testing…" : "Test"}
-                  </button>
-                  <button className="text-caption text-status-failed-text" onClick={() => { if (confirm(`Delete proxy ${p.label}?`)) remove.mutate(p.id); }}>
-                    Delete
-                  </button>
-                </td>
+      <div className="mt-6 overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+        <div className="relative overflow-x-auto">
+          <table className="w-full text-left text-body">
+            <thead className="border-b border-border-base bg-bg-muted text-[12px] text-text-secondary">
+              <tr>
+                <th className={TH}>Proxy</th>
+                <th className={TH}>Status</th>
+                <th className={TH}>Egress IP</th>
+                <th className={`${TH} text-right`}>Pools</th>
+                <th className={TH}>Active</th>
+                <th className={`${TH} w-px`}>
+                  <span className="sr-only">Actions</span>
+                </th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody className="divide-y divide-border-base">
+              {q.isLoading && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-text-muted">
+                    Loading proxies…
+                  </td>
+                </tr>
+              )}
+              {q.isError && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center text-status-failed-text">
+                    Could not load the proxies. Reload the page to try again.
+                  </td>
+                </tr>
+              )}
+              {q.data?.items.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-10 text-center">
+                    <div className="text-text-primary">No proxies yet</div>
+                    <div className="mt-1 text-[13px] text-text-muted">Add one above</div>
+                  </td>
+                </tr>
+              )}
+              {q.data?.items.map((p) => {
+                const st = STATUS[p.status] ?? { tone: "neutral" as const, label: p.status };
+                return (
+                  <tr key={p.id} className="align-top transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                    <td className={TD}>
+                      <div className="font-medium text-text-primary">{p.label}</div>
+                      <div className="font-mono text-caption text-text-muted">
+                        {p.protocol}://{p.host}:{p.port}
+                        {p.username ? ` · ${p.username}${p.hasPassword ? ":•••" : ""}` : ""}
+                      </div>
+                    </td>
+                    <td className={TD}>
+                      <StatusDot
+                        tone={st.tone}
+                        className={p.status === "failed" ? "text-status-failed-text" : "text-text-primary"}
+                      >
+                        {st.label}
+                      </StatusDot>
+                      {testResult[p.id] && (
+                        <div className="mt-0.5 text-caption text-text-muted">{testResult[p.id]}</div>
+                      )}
+                      {p.status === "failed" && p.lastError && (
+                        <div className="mt-0.5 max-w-xs text-caption text-status-failed-text">{p.lastError}</div>
+                      )}
+                    </td>
+                    <td className={`${TD} font-mono text-[13px] text-text-secondary`}>
+                      {p.egressIp ?? <span className="text-text-muted">—</span>}
+                    </td>
+                    <td className={`${TD} text-right tabular-nums`}>{p.pools.toLocaleString()}</td>
+                    <td className={TD}>
+                      {p.active ? (
+                        <StatusDot tone="success" className="text-text-primary">
+                          Active
+                        </StatusDot>
+                      ) : (
+                        <StatusDot tone="neutral" className="text-text-muted">
+                          Disabled
+                        </StatusDot>
+                      )}
+                    </td>
+                    <td className={`${TD} !py-1.5 whitespace-nowrap`}>
+                      <div className="flex items-center justify-end gap-1">
+                        <button
+                          className="btn-secondary h-7 px-2.5 text-[13px]"
+                          onClick={() => test.mutate(p.id)}
+                          disabled={test.isPending}
+                        >
+                          {test.isPending && test.variables === p.id ? "Testing…" : "Test"}
+                        </button>
+                        <RowActionsMenu
+                          ariaLabel={`Actions for ${p.label}`}
+                          actions={[
+                            {
+                              label: p.active ? "Disable" : "Enable",
+                              icon: p.active ? "toggle_off" : "toggle_on",
+                              onClick: () => toggle.mutate(p),
+                            },
+                            {
+                              label: "Delete",
+                              icon: "delete",
+                              tone: "danger",
+                              onClick: () => {
+                                if (confirm(`Delete proxy ${p.label}?`)) remove.mutate(p.id);
+                              },
+                            },
+                          ]}
+                        />
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );

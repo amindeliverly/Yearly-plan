@@ -1,46 +1,83 @@
 import { useState } from "react";
+import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { billing, orders } from "../api/endpoints";
+import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
+import CopyButton from "../components/CopyButton";
+import PageHeader from "../components/PageHeader";
+import StatusDot, { type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
+import { formatDate, formatDateTime, formatPrice, plural } from "../lib/format";
 import type { DomainVerifyStatus, OrderDomainStatus, OrderStatus, OrderUserStatus } from "../api/types";
 import type { OrderBilling } from "../api/endpoints";
 
-const ORDER_BADGE: Record<OrderStatus, string> = {
-  pending: "bg-bg-muted text-text-secondary border-border-base",
-  provisioning: "bg-info-bg text-status-pending-text border-info/20",
-  active: "bg-success-bg text-status-active-text border-success/20",
-  partially_active: "bg-warning-bg text-status-warning-text border-warning/20",
-  cancelled: "bg-bg-muted text-text-muted border-border-base",
-  expired: "bg-danger-bg text-status-failed-text border-danger/20",
-  suspended: "bg-warning-bg text-status-warning-text border-warning/20",
-  pending_delete: "bg-danger-bg text-status-failed-text border-danger/20",
-  deleted: "bg-bg-muted text-text-muted border-border-base",
+// A status is a small dot and a plain word: [dot tone, label].
+type StatusLook = [DotTone, string];
+
+const ORDER_STATUS: Record<OrderStatus, StatusLook> = {
+  pending: ["neutral", "Pending"],
+  provisioning: ["brand", "Provisioning"],
+  active: ["success", "Active"],
+  partially_active: ["warning", "Partially active"],
+  cancelled: ["neutral", "Cancelled"],
+  expired: ["danger", "Expired"],
+  suspended: ["warning", "Suspended"],
+  pending_delete: ["danger", "Pending delete"],
+  deleted: ["neutral", "Deleted"],
 };
 
-const DOMAIN_BADGE: Record<OrderDomainStatus, string> = {
-  pending_provision: "bg-bg-muted text-text-secondary border-border-base",
-  provisioning: "bg-info-bg text-status-pending-text border-info/20",
-  active: "bg-success-bg text-status-active-text border-success/20",
-  failed: "bg-danger-bg text-status-failed-text border-danger/20",
-  cancelled: "bg-bg-muted text-text-muted border-border-base",
+const DOMAIN_STATUS: Record<OrderDomainStatus, StatusLook> = {
+  pending_provision: ["neutral", "Pending"],
+  provisioning: ["brand", "Provisioning"],
+  active: ["success", "Active"],
+  failed: ["danger", "Failed"],
+  cancelled: ["neutral", "Cancelled"],
 };
 
-const USER_BADGE: Record<OrderUserStatus, string> = {
-  pending: "bg-bg-muted text-text-secondary border-border-base",
-  active: "bg-success-bg text-status-active-text border-success/20",
-  failed: "bg-danger-bg text-status-failed-text border-danger/20",
-  deleted: "bg-bg-muted text-text-muted border-border-base",
+const USER_STATUS: Record<OrderUserStatus, StatusLook> = {
+  pending: ["neutral", "Pending"],
+  active: ["success", "Active"],
+  failed: ["danger", "Failed"],
+  deleted: ["neutral", "Deleted"],
 };
 
-const VERIFY_BADGE: Record<DomainVerifyStatus, string> = {
-  unverified: "bg-bg-muted text-text-secondary border-border-base",
-  pending_dns: "bg-warning-bg text-status-warning-text border-warning/20",
-  verifying: "bg-info-bg text-status-pending-text border-info/20",
-  verified: "bg-success-bg text-status-active-text border-success/20",
-  failed: "bg-danger-bg text-status-failed-text border-danger/20",
+const VERIFY_STATUS: Record<DomainVerifyStatus, StatusLook> = {
+  unverified: ["neutral", "Not verified"],
+  pending_dns: ["warning", "Waiting for DNS"],
+  verifying: ["brand", "Verifying"],
+  verified: ["success", "Verified"],
+  failed: ["danger", "Verification failed"],
 };
+
+type StripeStatus = NonNullable<OrderBilling["stripe"]>["status"];
+const STRIPE_STATUS: Record<StripeStatus, StatusLook> = {
+  pending: ["neutral", "Pending"],
+  paid: ["success", "Paid"],
+  past_due: ["danger", "Past due"],
+  failed: ["danger", "Failed"],
+  cancelled: ["neutral", "Cancelled"],
+  refunded: ["neutral", "Refunded"],
+};
+
+const GATEWAY_LABEL: Record<NonNullable<OrderBilling["manualPaymentGateway"]>, string> = {
+  bank: "Bank transfer",
+  wise: "Wise",
+  others: "Others",
+};
+
+function Status<K extends string>({ map, value }: { map: Record<K, StatusLook>; value: K }) {
+  const [tone, label] = map[value] ?? (["neutral", String(value).replace(/_/g, " ")] as StatusLook);
+  return <StatusDot tone={tone}>{label}</StatusDot>;
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+// Table cells: hairline header on the muted surface, edges aligned with the card padding.
+const TH = "px-4 text-[12px] font-medium text-text-secondary first:pl-6 last:pr-6 whitespace-nowrap";
+const TD = "px-4 first:pl-6 last:pr-6";
+const PANEL = "overflow-hidden rounded-xl border border-border-base bg-bg-surface";
 
 export default function OrderDetail() {
   const { id } = useParams<{ id: string }>();
@@ -130,286 +167,322 @@ export default function OrderDetail() {
       setCancelError(err.response?.data?.message ?? err.message),
   });
 
-  if (order.isLoading) return <div className="text-text-muted">Loading...</div>;
-  if (!order.data) return <div className="text-text-muted">Not found</div>;
+  if (order.isLoading) return <div className="text-body text-text-muted">Loading order…</div>;
+  if (!order.data) return <div className="text-body text-text-muted">Order not found</div>;
   const o = order.data;
 
   return (
-    <div className="flex flex-col gap-lg">
-      <Link
-        to="/orders"
-        className="text-caption text-text-secondary hover:text-brand-primary inline-flex items-center gap-1 w-fit"
-      >
-        <span className="material-symbols-outlined text-[16px]">arrow_back</span>
-        Back to orders
-      </Link>
-
-      <div className="flex items-end justify-between">
-        <div className="flex items-center gap-md">
-          <h1 className="text-display font-display font-mono text-text-primary tracking-tight">
-            {o.orderNumber}
-          </h1>
-          <span className={`inline-flex items-center px-3 py-1 rounded text-label border ${ORDER_BADGE[o.status]}`}>
-            {o.status}
-          </span>
-        </div>
-        <div className="flex gap-sm">
-          {perm.isAdmin && o.status === "partially_active" && (
-            <button
-              className="btn-secondary"
-              onClick={() => retry.mutate()}
-              disabled={retry.isPending}
-            >
-              <span className={`material-symbols-outlined text-[18px] ${retry.isPending ? "spinner" : ""}`}>
-                refresh
-              </span>
-              {retry.isPending ? "Retrying..." : "Retry failed users"}
-            </button>
-          )}
-          {perm.isAdmin && o.status !== "cancelled" && (
-            <button
-              className="btn-danger"
-              onClick={() => {
-                setCancelError(null);
-                setCancelKind({ kind: "order" });
-              }}
-            >
-              <span className="material-symbols-outlined text-[18px]">cancel</span>
-              Cancel Order
-            </button>
-          )}
-        </div>
-      </div>
-
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
-        <h2 className="text-h3 font-h3 text-text-primary mb-md">Order Info</h2>
-        <dl className="grid grid-cols-2 gap-y-sm gap-x-lg">
-          <Row k="Client">
+    <div>
+      <PageHeader
+        back={{ to: "/orders", label: "Orders" }}
+        title={<span className="tabular-nums">{o.orderNumber}</span>}
+        subtitle={
+          <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
             <Link
               to={`/clients/${o.client.id}`}
-              className="text-brand-primary hover:text-brand-primary-hover hover:underline"
+              className="text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
             >
               {o.client.fullName}
             </Link>
-            <span className="text-text-muted"> ({o.client.email})</span>
-          </Row>
-          <Row k="Plan">{o.subscriptionType}</Row>
-          <Row k="Total seats">{o.totalSeats}</Row>
-          <Row k="Billing">{o.billingCycle}</Row>
-          <Row k="Cost / seat">{o.costPerSeat ? `${o.currency} ${o.costPerSeat}` : "—"}</Row>
-          <Row k="Created">{new Date(o.createdAt).toLocaleString()}</Row>
-          <Row k="Start">{new Date(o.startDate).toLocaleDateString()}</Row>
-          <Row k="Renewal">{new Date(o.renewalDate).toLocaleDateString()}</Row>
-        </dl>
-      </div>
-
-      <BillingCard orderId={o.id} />
-
-      <DnsRecordsBlock domains={o.domains} orderNumber={o.orderNumber} />
-
-      <div className="flex items-center justify-between">
-        <h2 className="text-h3 font-h3 text-text-primary">Domains & Users</h2>
-        <button
-          type="button"
-          className="btn-secondary"
-          onClick={() => downloadOrderUsersCsv(o)}
-          disabled={
-            !o.domains.some((d) =>
-              d.users.some((u) => u.status !== "deleted"),
-            )
-          }
-        >
-          <span className="material-symbols-outlined text-[18px]">download</span>
-          Download users CSV
-        </button>
-      </div>
-      {perm.isAdmin && selectedDomainIds.size > 0 && (
-        <div className="sticky top-2 z-10 flex items-center justify-between gap-md bg-brand-primary/10 border border-brand-primary/30 rounded-lg px-md py-sm shadow-sm">
-          <span className="text-body text-text-primary font-medium">
-            {selectedDomainIds.size} domain{selectedDomainIds.size === 1 ? "" : "s"} selected
+            <span className="text-text-muted" aria-hidden>
+              ·
+            </span>
+            <Status map={ORDER_STATUS} value={o.status} />
           </span>
-          <div className="flex items-center gap-sm">
-            <button className="btn-secondary text-caption" onClick={() => setSelectedDomainIds(new Set())}>
-              Clear
-            </button>
+        }
+        actions={
+          <>
+            {perm.isAdmin && o.status === "partially_active" && (
+              <button className="btn-secondary" onClick={() => retry.mutate()} disabled={retry.isPending}>
+                {retry.isPending && (
+                  <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
+                )}
+                {retry.isPending ? "Retrying…" : "Retry failed users"}
+              </button>
+            )}
+            {perm.isAdmin && o.status !== "cancelled" && (
+              <button
+                className="btn-danger"
+                onClick={() => {
+                  setCancelError(null);
+                  setCancelKind({ kind: "order" });
+                }}
+              >
+                Cancel order
+              </button>
+            )}
+          </>
+        }
+      />
+
+      <div className="flex flex-col gap-6">
+        <section className="card">
+          <h2 className="text-h3 text-text-primary">Order info</h2>
+          <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4">
+            <Row k="Client">
+              <Link
+                to={`/clients/${o.client.id}`}
+                className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
+              >
+                {o.client.fullName}
+              </Link>
+              <div className="truncate font-mono text-caption text-text-muted" title={o.client.email}>
+                {o.client.email}
+              </div>
+            </Row>
+            <Row k="Plan">{o.subscriptionType}</Row>
+            <Row k="Total seats">
+              <span className="tabular-nums">{o.totalSeats.toLocaleString()}</span>
+            </Row>
+            <Row k="Billing">{cap(o.billingCycle)}</Row>
+            <Row k="Cost per seat">
+              <span className="tabular-nums">
+                {o.costPerSeat ? formatPrice(o.costPerSeat, o.currency, 4) : "—"}
+              </span>
+            </Row>
+            <Row k="Created">{formatDateTime(o.createdAt)}</Row>
+            <Row k="Start">{formatDate(o.startDate)}</Row>
+            <Row k="Renewal">{formatDate(o.renewalDate)}</Row>
+          </dl>
+        </section>
+
+        <BillingCard orderId={o.id} />
+
+        <DnsRecordsBlock domains={o.domains} orderNumber={o.orderNumber} />
+
+        <section className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h2 className="text-h3 text-text-primary">
+              Domains and users
+              <span className="ml-2 font-normal tabular-nums text-text-muted">{o.domains.length.toLocaleString()}</span>
+            </h2>
             <button
-              className="btn-danger text-caption"
-              onClick={() => {
-                setCancelError(null);
-                setCancelKind({
-                  kind: "domains-bulk",
-                  ids: [...selectedDomainIds],
-                  count: selectedDomainIds.size,
-                });
-              }}
+              type="button"
+              className="btn-secondary"
+              onClick={() => downloadOrderUsersCsv(o)}
+              disabled={
+                !o.domains.some((d) =>
+                  d.users.some((u) => u.status !== "deleted"),
+                )
+              }
             >
-              <span className="material-symbols-outlined text-[16px]">cancel</span>
-              Cancel selected domains
+              Download users CSV
             </button>
           </div>
-        </div>
-      )}
-      <div className="flex flex-col gap-md">
-        {o.domains.map((d) => (
-          <div key={d.id} className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
-            <div className="flex items-center gap-sm flex-wrap">
-              {perm.isAdmin && d.status !== "cancelled" && (
-                <input
-                  type="checkbox"
-                  className="w-4 h-4 accent-brand-primary cursor-pointer"
-                  checked={selectedDomainIds.has(d.id)}
-                  onChange={() => toggleDomain(d.id)}
-                  title="Select for bulk cancel"
-                />
-              )}
-              <h3 className="font-mono font-semibold text-text-primary">{d.domain}</h3>
-              <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${DOMAIN_BADGE[d.status]}`}>
-                {d.status}
+
+          {perm.isAdmin && selectedDomainIds.size > 0 && (
+            <div className="sticky top-4 z-10 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-brand-primary/30 bg-brand-soft px-4 py-2.5">
+              <span className="text-body font-medium tabular-nums text-text-primary">
+                {plural(selectedDomainIds.size, "domain")} selected
               </span>
-              <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${VERIFY_BADGE[d.verificationStatus]}`}>
-                {d.verificationStatus.replace("_", " ")}
-              </span>
-              <span className="text-caption text-text-muted ml-auto">
-                {d.adminAccount?.displayName ?? "(no admin)"} · {d.users.length} user{d.users.length === 1 ? "" : "s"}
-              </span>
-              {perm.isAdmin && d.status !== "cancelled" && (
+              <div className="flex items-center gap-2">
+                <button className="btn-secondary" onClick={() => setSelectedDomainIds(new Set())}>
+                  Clear
+                </button>
                 <button
-                  className="text-caption text-danger hover:underline inline-flex items-center gap-1"
+                  className="btn-danger"
                   onClick={() => {
                     setCancelError(null);
                     setCancelKind({
-                      kind: "domain",
-                      id: d.id,
-                      domain: d.domain,
-                      userCount: d.users.filter((u) => u.status !== "deleted").length,
+                      kind: "domains-bulk",
+                      ids: [...selectedDomainIds],
+                      count: selectedDomainIds.size,
                     });
                   }}
                 >
-                  <span className="material-symbols-outlined text-[14px]">cancel</span>
-                  Cancel domain
+                  Cancel selected domains
                 </button>
-              )}
+              </div>
             </div>
+          )}
 
-            {d.verificationStatus !== "verified" && d.verificationToken && (
-              <div className="bg-warning-bg border border-warning/20 rounded-lg p-md mt-md text-body">
-                <div className="text-label font-medium text-status-warning-text mb-1 flex items-center gap-1">
-                  <span className="material-symbols-outlined text-[16px]">warning</span>
-                  DNS verification required
+          <div className="flex flex-col gap-4">
+            {o.domains.map((d) => (
+              <article key={d.id} className={PANEL}>
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-6 py-4">
+                  {perm.isAdmin && d.status !== "cancelled" && (
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 cursor-pointer accent-brand-primary"
+                      checked={selectedDomainIds.has(d.id)}
+                      onChange={() => toggleDomain(d.id)}
+                      title="Select for bulk cancel"
+                      aria-label={`Select ${d.domain}`}
+                    />
+                  )}
+                  <h3 className="font-mono text-h3 text-text-primary">{d.domain}</h3>
+                  <Status map={DOMAIN_STATUS} value={d.status} />
+                  <Status map={VERIFY_STATUS} value={d.verificationStatus} />
+                  <span className="ml-auto text-caption tabular-nums text-text-muted">
+                    {d.adminAccount?.displayName ?? "No admin pool"} · {plural(d.users.length, "user")}
+                  </span>
+                  {perm.isAdmin && d.status !== "cancelled" && (
+                    <button
+                      className="btn-danger"
+                      onClick={() => {
+                        setCancelError(null);
+                        setCancelKind({
+                          kind: "domain",
+                          id: d.id,
+                          domain: d.domain,
+                          userCount: d.users.filter((u) => u.status !== "deleted").length,
+                        });
+                      }}
+                    >
+                      Cancel domain
+                    </button>
+                  )}
                 </div>
-                <p className="text-status-warning-text mb-sm text-caption">
-                  Send this TXT record to the client. They must add it at their DNS provider for <code className="font-mono">{d.domain}</code>:
-                </p>
-                <div className="bg-bg-surface border border-warning/30 rounded p-sm font-mono text-caption space-y-1">
-                  <div><span className="text-text-muted">Host:</span> @ &nbsp; <span className="text-text-muted">Type:</span> TXT</div>
-                  <div><span className="text-text-muted">Value:</span> <span className="select-all break-all">{d.verificationToken}</span></div>
-                </div>
-                {d.verifyLastError && (
-                  <div className="text-status-failed-text text-caption mt-sm">
-                    Last attempt: {d.verifyLastError}
+
+                {d.verificationStatus !== "verified" && d.verificationToken && (
+                  <div className="mx-6 mb-4 rounded-lg border border-border-base bg-bg-app p-4">
+                    <div className="text-label text-text-primary">DNS verification required</div>
+                    <p className="mt-1 text-caption text-text-secondary">
+                      Send this TXT record to the client. They must add it at their DNS provider for{" "}
+                      <span className="font-mono text-text-primary">{d.domain}</span>.
+                    </p>
+                    <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-md border border-border-base bg-bg-surface px-3 py-2.5 text-caption">
+                      <dt className="text-text-muted">Host</dt>
+                      <dd className="font-mono text-text-primary">@</dd>
+                      <dt className="text-text-muted">Type</dt>
+                      <dd className="font-mono text-text-primary">TXT</dd>
+                      <dt className="text-text-muted">Value</dt>
+                      <dd className="select-all break-all font-mono text-text-primary">{d.verificationToken}</dd>
+                    </dl>
+                    {d.verifyLastError && (
+                      <p className="mt-2 text-caption text-status-failed-text">Last attempt: {d.verifyLastError}</p>
+                    )}
+                    <div className="mt-3 flex flex-wrap gap-2">
+                      {perm.isSupport && (
+                        <button
+                          className="btn-secondary"
+                          onClick={() => verify.mutate(d.id)}
+                          disabled={verify.isPending}
+                        >
+                          {verify.isPending && (
+                            <span className="material-symbols-outlined spinner text-text-secondary">
+                              progress_activity
+                            </span>
+                          )}
+                          {verify.isPending ? "Verifying…" : "Verify now"}
+                        </button>
+                      )}
+                      {perm.isSupport && (
+                        <button
+                          className="btn-secondary"
+                          onClick={() => regenerate.mutate(d.id)}
+                          disabled={regenerate.isPending}
+                        >
+                          Regenerate token
+                        </button>
+                      )}
+                      <button
+                        className="btn-secondary"
+                        onClick={() => navigator.clipboard.writeText(d.verificationToken!)}
+                      >
+                        Copy token
+                      </button>
+                    </div>
                   </div>
                 )}
-                <div className="flex gap-sm mt-sm">
-                  {perm.isSupport && (
-                    <button
-                      className="btn-primary"
-                      onClick={() => verify.mutate(d.id)}
-                      disabled={verify.isPending}
-                    >
-                      <span className={`material-symbols-outlined text-[16px] ${verify.isPending ? "spinner" : ""}`}>
-                        {verify.isPending ? "sync" : "verified"}
-                      </span>
-                      {verify.isPending ? "Verifying..." : "Verify Now"}
-                    </button>
-                  )}
-                  {perm.isSupport && (
-                    <button
-                      className="btn-secondary"
-                      onClick={() => regenerate.mutate(d.id)}
-                      disabled={regenerate.isPending}
-                    >
-                      <span className="material-symbols-outlined text-[16px]">refresh</span>
-                      Regenerate token
-                    </button>
-                  )}
-                  <button
-                    className="btn-secondary"
-                    onClick={() => navigator.clipboard.writeText(d.verificationToken!)}
-                  >
-                    <span className="material-symbols-outlined text-[16px]">content_copy</span>
-                    Copy token
-                  </button>
-                </div>
-              </div>
-            )}
 
-            <div className="mt-md overflow-x-auto">
-              <table className="w-full text-left border-collapse dense-table">
-                <thead className="bg-bg-muted text-label text-text-secondary">
-                  <tr>
-                    <th className="px-sm py-sm font-medium">Email</th>
-                    <th className="px-sm py-sm font-medium">Name</th>
-                    <th className="px-sm py-sm font-medium">Status</th>
-                    <th className="px-sm py-sm font-medium">Provisioned</th>
-                    <th className="px-sm py-sm font-medium">Temp Password</th>
-                    <th className="px-sm py-sm font-medium">Error</th>
-                    <th className="px-sm py-sm font-medium text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="text-body text-text-primary divide-y divide-border-base">
-                  {d.users.map((u) => (
-                    <tr key={u.id} className="hover:bg-bg-app transition-colors">
-                      <td className="px-sm py-sm font-mono text-caption">
-                        {u.email}
-                        {u.isWorkspaceAdmin && (
-                          <span
-                            title="Google super-admin — this user manages the domain in admin.google.com"
-                            className="ml-2 inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-semibold border bg-brand-primary/10 text-brand-primary border-brand-primary/20 align-middle"
+                <div className="relative overflow-x-auto">
+                  {/* Fixed columns, so the tables of every domain line up under each other.
+                      A password wider than its column wraps instead of being cut off, so the
+                      whole password is always on screen. */}
+                  <table className="dense-table w-full min-w-[1040px] table-fixed border-collapse text-left">
+                    <colgroup>
+                      <col className="w-[25%]" />
+                      <col className="w-[12%]" />
+                      <col className="w-[9%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[17%]" />
+                      <col />
+                      <col className="w-28" />
+                    </colgroup>
+                    <thead className="border-y border-border-base bg-bg-muted">
+                      <tr>
+                        <th className={TH}>Email</th>
+                        <th className={TH}>Name</th>
+                        <th className={TH}>Status</th>
+                        <th className={TH}>Provisioned</th>
+                        <th className={TH}>Temp password</th>
+                        <th className={TH}>Error</th>
+                        <th className={`${TH} text-right`}>
+                          <span className="sr-only">Actions</span>
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-border-base text-[13px]">
+                      {d.users.map((u) => (
+                        <tr
+                          key={u.id}
+                          className="group h-10 transition-colors duration-150 ease-out hover:bg-bg-muted/60"
+                        >
+                          <td className={TD}>
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="truncate font-mono text-text-primary" title={u.email}>
+                                {u.email}
+                              </span>
+                              {u.isWorkspaceAdmin && (
+                                <Chip
+                                  tone="neutral"
+                                  className="shrink-0"
+                                  title="Google super-admin: this user manages the domain in admin.google.com"
+                                >
+                                  Admin
+                                </Chip>
+                              )}
+                              <CopyButton value={u.email} label="Copy email" />
+                            </div>
+                          </td>
+                          <td className={`${TD} truncate text-text-secondary`} title={u.fullName}>
+                            {u.fullName}
+                          </td>
+                          <td className={TD}>
+                            <Status map={USER_STATUS} value={u.status} />
+                          </td>
+                          <td className={`${TD} whitespace-nowrap tabular-nums text-text-secondary`}>
+                            {u.provisionedAt ? formatDate(u.provisionedAt) : <span className="text-text-muted">—</span>}
+                          </td>
+                          <td className={TD}>
+                            {u.tempPassword ? (
+                              <div className="flex min-w-0 items-center gap-1">
+                                <span className="select-all break-all font-mono text-text-primary">{u.tempPassword}</span>
+                                <CopyButton value={u.tempPassword} label="Copy password" />
+                              </div>
+                            ) : (
+                              <span className="text-text-muted">—</span>
+                            )}
+                          </td>
+                          <td
+                            className={`${TD} truncate text-caption text-status-failed-text`}
+                            title={u.errorMessage ?? undefined}
                           >
-                            <span className="material-symbols-outlined text-[12px]">shield_person</span>
-                            Admin
-                          </span>
-                        )}
-                      </td>
-                      <td className="px-sm py-sm text-caption">{u.fullName}</td>
-                      <td className="px-sm py-sm">
-                        <span className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${USER_BADGE[u.status]}`}>
-                          {u.status}
-                        </span>
-                      </td>
-                      <td className="px-sm py-sm text-caption text-text-muted">
-                        {u.provisionedAt ? new Date(u.provisionedAt).toLocaleDateString() : "—"}
-                      </td>
-                      <td className="px-sm py-sm text-caption">
-                        {u.tempPassword ? (
-                          <span className="select-all font-mono">{u.tempPassword}</span>
-                        ) : (
-                          <span className="text-text-muted">—</span>
-                        )}
-                      </td>
-                      <td className="px-sm py-sm text-caption text-status-failed-text truncate max-w-xs">
-                        {u.errorMessage ?? ""}
-                      </td>
-                      <td className="px-sm py-sm text-right">
-                        {perm.isSupport && (u.status === "active" || u.status === "failed") ? (
-                          <button
-                            className="text-caption text-danger hover:underline inline-flex items-center gap-1"
-                            onClick={() => {
-                              setCancelError(null);
-                              setCancelKind({ kind: "user", id: u.id, email: u.email });
-                            }}
-                          >
-                            Cancel
-                          </button>
-                        ) : null}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                            {u.errorMessage ?? ""}
+                          </td>
+                          <td className={`${TD} text-right`}>
+                            {perm.isSupport && (u.status === "active" || u.status === "failed") ? (
+                              <button
+                                className="btn-danger h-7 px-2.5 text-[13px]"
+                                onClick={() => {
+                                  setCancelError(null);
+                                  setCancelKind({ kind: "user", id: u.id, email: u.email });
+                                }}
+                              >
+                                Cancel
+                              </button>
+                            ) : null}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </article>
+            ))}
           </div>
-        ))}
+        </section>
       </div>
 
       <ConfirmModal
@@ -417,10 +490,12 @@ export default function OrderDetail() {
         title={`Cancel order ${o.orderNumber}?`}
         message={
           <>
-            <p>This will <strong>delete every user</strong> across all domains, free their licenses, and remove every domain from each admin pool. This cannot be undone.</p>
-            <p className="mt-2">
-              {o.domains.length} domain{o.domains.length === 1 ? "" : "s"} ·{" "}
-              {o.totalSeats} seat{o.totalSeats === 1 ? "" : "s"}
+            <p>
+              This will <span className="font-medium text-text-primary">delete every user</span> across all
+              domains, free their licenses and remove every domain from its admin pool. This cannot be undone.
+            </p>
+            <p className="mt-2 tabular-nums">
+              {plural(o.domains.length, "domain")} · {plural(o.totalSeats, "seat")}
             </p>
           </>
         }
@@ -438,9 +513,10 @@ export default function OrderDetail() {
         message={
           cancelKind?.kind === "domain" && (
             <p>
-              All <strong>{cancelKind.userCount} active user{cancelKind.userCount === 1 ? "" : "s"}</strong> on this
-              domain will be deleted from Google, their licenses freed, and the domain itself
-              removed from the admin pool. Cannot be undone.
+              All{" "}
+              <span className="font-medium text-text-primary">{plural(cancelKind.userCount, "active user")}</span>{" "}
+              on this domain will be deleted from Google, their licenses freed, and the domain itself removed from
+              the admin pool. This cannot be undone.
             </p>
           )
         }
@@ -456,20 +532,16 @@ export default function OrderDetail() {
 
       <ConfirmModal
         open={cancelKind?.kind === "domains-bulk"}
-        title={
-          cancelKind?.kind === "domains-bulk"
-            ? `Cancel ${cancelKind.count} domain${cancelKind.count === 1 ? "" : "s"}?`
-            : ""
-        }
+        title={cancelKind?.kind === "domains-bulk" ? `Cancel ${plural(cancelKind.count, "domain")}?` : ""}
         message={
           cancelKind?.kind === "domains-bulk" && (
             <p>
               All active users on the{" "}
-              <strong>
-                {cancelKind.count} selected domain{cancelKind.count === 1 ? "" : "s"}
-              </strong>{" "}
-              will be deleted from Google, their licenses freed, and each domain removed from its
-              admin pool. Cannot be undone.
+              <span className="font-medium text-text-primary">
+                {cancelKind.count.toLocaleString()} selected domain{cancelKind.count === 1 ? "" : "s"}
+              </span>{" "}
+              will be deleted from Google, their licenses freed, and each domain removed from its admin pool. This
+              cannot be undone.
             </p>
           )
         }
@@ -488,8 +560,8 @@ export default function OrderDetail() {
         message={
           cancelKind?.kind === "user" && (
             <p>
-              <strong>{cancelKind.email}</strong> will be deleted from Google and their license freed.
-              Cannot be undone.
+              <span className="font-medium text-text-primary">{cancelKind.email}</span> will be deleted from Google
+              and their license freed. This cannot be undone.
             </p>
           )
         }
@@ -556,12 +628,13 @@ function downloadOrderUsersCsv(o: DownloadableOrder) {
   URL.revokeObjectURL(url);
 }
 
-function Row({ k, children }: { k: string; children: React.ReactNode }) {
+/** One fact: a quiet label over its value. Used inside a <dl>. */
+function Row({ k, children }: { k: string; children: ReactNode }) {
   return (
-    <>
-      <dt className="text-caption text-text-muted uppercase tracking-wider">{k}</dt>
-      <dd className="text-body text-text-primary">{children}</dd>
-    </>
+    <div className="min-w-0">
+      <dt className="text-caption text-text-secondary">{k}</dt>
+      <dd className="mt-1 text-body text-text-primary">{children}</dd>
+    </div>
   );
 }
 
@@ -598,7 +671,7 @@ function DnsRecordsBlock({
 
   const copy = async () => {
     await navigator.clipboard.writeText(text);
-    alert(`Copied ${records.length} TXT record${records.length === 1 ? "" : "s"} to clipboard.`);
+    alert(`Copied ${records.length} TXT record${records.length === 1 ? "" : "s"} to the clipboard`);
   };
 
   const download = () => {
@@ -612,50 +685,50 @@ function DnsRecordsBlock({
   };
 
   return (
-    <div className="bg-warning-bg border border-warning/20 rounded-xl shadow-sm p-lg">
-      <div className="flex items-baseline justify-between mb-md">
-        <h2 className="text-h3 font-h3 text-status-warning-text flex items-center gap-1">
-          <span className="material-symbols-outlined text-[20px]">warning</span>
-          DNS verification records ({records.length})
-        </h2>
-        <div className="flex gap-sm">
+    <section className={PANEL}>
+      <div className="flex flex-wrap items-start justify-between gap-4 px-6 pb-4 pt-5">
+        <div className="min-w-0">
+          <h2 className="text-h3 text-text-primary">
+            DNS verification records
+            <span className="ml-2 font-normal tabular-nums text-text-muted">{records.length.toLocaleString()}</span>
+          </h2>
+          <p className="mt-1 max-w-3xl text-caption text-text-secondary">
+            Send these TXT records to the client. They must add each one at the DNS provider for that domain. Once
+            the record has propagated, click Verify now beside that domain below.
+          </p>
+        </div>
+        <div className="flex gap-2">
           <button type="button" className="btn-secondary" onClick={copy}>
-            <span className="material-symbols-outlined text-[16px]">content_copy</span>
             Copy all
           </button>
           <button type="button" className="btn-secondary" onClick={download}>
-            <span className="material-symbols-outlined text-[16px]">download</span>
             Download CSV
           </button>
         </div>
       </div>
-      <p className="text-caption text-status-warning-text mb-md">
-        Send these TXT records to the client. They must add each one at the DNS provider for that
-        domain. Once propagated, click "Verify Now" beside each domain below.
-      </p>
-      <div className="overflow-x-auto">
-        <table className="w-full text-left border-collapse dense-table">
-          <thead className="bg-warning-bg/50 text-label text-status-warning-text">
+      <div className="relative overflow-x-auto">
+        <table className="dense-table w-full border-collapse text-left">
+          <thead className="border-y border-border-base bg-bg-muted">
             <tr>
-              <th className="px-sm py-sm font-medium">Domain</th>
-              <th className="px-sm py-sm font-medium">Host</th>
-              <th className="px-sm py-sm font-medium">Type</th>
-              <th className="px-sm py-sm font-medium">Value</th>
+              <th className={TH}>Domain</th>
+              <th className={TH}>Host</th>
+              <th className={TH}>Type</th>
+              <th className={TH}>Value</th>
             </tr>
           </thead>
-          <tbody className="text-caption divide-y divide-warning/20">
+          <tbody className="divide-y divide-border-base text-[13px]">
             {records.map((d) => (
-              <tr key={d.domain}>
-                <td className="px-sm py-sm font-mono">{d.domain}</td>
-                <td className="px-sm py-sm font-mono">@</td>
-                <td className="px-sm py-sm font-mono">TXT</td>
-                <td className="px-sm py-sm font-mono select-all break-all">{d.verificationToken}</td>
+              <tr key={d.domain} className="h-10 transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                <td className={`${TD} whitespace-nowrap font-mono text-text-primary`}>{d.domain}</td>
+                <td className={`${TD} font-mono text-text-secondary`}>@</td>
+                <td className={`${TD} font-mono text-text-secondary`}>TXT</td>
+                <td className={`${TD} select-all break-all font-mono text-text-secondary`}>{d.verificationToken}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -692,47 +765,45 @@ function BillingCard({ orderId }: { orderId: string }) {
 
   if (q.isLoading) {
     return (
-      <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg">
-        <div className="text-text-muted">Loading billing...</div>
-      </div>
+      <section className="card">
+        <div className="text-body text-text-muted">Loading billing…</div>
+      </section>
     );
   }
   if (!q.data) return null;
   const b: OrderBilling = q.data;
 
   return (
-    <div className="bg-bg-surface border border-border-base rounded-xl shadow-sm p-lg flex flex-col gap-md">
-      <div className="flex items-center justify-between">
-        <h2 className="text-h3 font-h3 text-text-primary">Billing</h2>
-        <span
-          className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
-            b.paymentMethod === "stripe"
-              ? "bg-info-bg text-status-pending-text border-info/20"
-              : "bg-bg-muted text-text-secondary border-border-base"
-          }`}
-        >
-          <span className="material-symbols-outlined text-[14px] mr-1">
-            {b.paymentMethod === "stripe" ? "credit_card" : "account_balance"}
-          </span>
-          {b.paymentMethod}
-        </span>
+    <section className="card flex flex-col gap-5">
+      <div className="flex items-center justify-between gap-3">
+        <h2 className="text-h3 text-text-primary">Billing</h2>
+        <Chip tone="neutral">{b.paymentMethod === "stripe" ? "Stripe" : "Manual"}</Chip>
       </div>
 
-      <div className="grid grid-cols-3 gap-md">
-        <Stat
-          label="Total"
-          value={
-            b.totalAmount !== null
-              ? `${b.currency} ${b.totalAmount.toFixed(2)}`
-              : "—"
-          }
-        />
-        <Stat label="Seats × cost" value={`${b.totalSeats} × ${b.costPerSeat ?? "—"}`} />
-        <Stat label="Cycle" value={b.billingCycle} />
-      </div>
+      <dl className="grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-5">
+        <Row k="Total">
+          <span className="font-display text-h2 tabular-nums">
+            {b.totalAmount !== null ? formatPrice(b.totalAmount, b.currency) : "—"}
+          </span>
+        </Row>
+        <Row k="Seats × cost">
+          <span className="tabular-nums">
+            {b.totalSeats.toLocaleString()} × {b.costPerSeat ? formatPrice(b.costPerSeat, b.currency, 4) : "—"}
+          </span>
+        </Row>
+        <Row k="Cycle">{cap(b.billingCycle)}</Row>
+        {b.paymentMethod === "manual" && (
+          <>
+            <Row k="Gateway">{b.manualPaymentGateway ? GATEWAY_LABEL[b.manualPaymentGateway] : "—"}</Row>
+            <Row k="Status">
+              <StatusDot tone={b.manuallyPaid ? "success" : "warning"}>{b.manuallyPaid ? "Paid" : "Unpaid"}</StatusDot>
+            </Row>
+          </>
+        )}
+      </dl>
 
       {error && (
-        <div className="bg-danger-bg border border-danger/20 text-status-failed-text text-body p-md rounded-lg">
+        <div className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text">
           {error}
         </div>
       )}
@@ -740,25 +811,24 @@ function BillingCard({ orderId }: { orderId: string }) {
       {b.paymentMethod === "stripe" && (
         <>
           {!b.stripeConfigured && (
-            <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg flex gap-sm">
-              <span className="material-symbols-outlined text-[18px]">warning</span>
+            <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-bg px-4 py-3 text-body text-status-warning-text">
+              <span className="material-symbols-outlined mt-px shrink-0">warning</span>
               <span>
-                Stripe is not configured. Add <code className="font-mono">STRIPE_SECRET_KEY</code>{" "}
-                and <code className="font-mono">STRIPE_WEBHOOK_SECRET</code> to backend{" "}
-                <code className="font-mono">.env</code> to enable payment-link generation.
+                Stripe is not configured. Add <code className="font-mono">STRIPE_SECRET_KEY</code> and{" "}
+                <code className="font-mono">STRIPE_WEBHOOK_SECRET</code> to the backend{" "}
+                <code className="font-mono">.env</code> to generate payment links.
               </span>
             </div>
           )}
 
           {b.stripe?.stripePaymentLinkUrl ? (
-            <div className="flex flex-col gap-sm">
-              <div className="text-caption text-text-muted uppercase tracking-wider">
-                Stripe payment link
-              </div>
-              <div className="flex gap-sm">
+            <div className="flex flex-col gap-2">
+              <div className="text-caption text-text-secondary">Stripe payment link</div>
+              <div className="flex flex-wrap gap-2">
                 <input
-                  className="input font-mono text-caption flex-1"
+                  className="input min-w-0 flex-1 font-mono"
                   readOnly
+                  aria-label="Stripe payment link"
                   value={b.stripe.stripePaymentLinkUrl}
                   onClick={(e) => (e.target as HTMLInputElement).select()}
                 />
@@ -768,7 +838,6 @@ function BillingCard({ orderId }: { orderId: string }) {
                     navigator.clipboard.writeText(b.stripe!.stripePaymentLinkUrl!)
                   }
                 >
-                  <span className="material-symbols-outlined text-[18px]">content_copy</span>
                   Copy link
                 </button>
                 <a
@@ -777,33 +846,21 @@ function BillingCard({ orderId }: { orderId: string }) {
                   rel="noreferrer"
                   className="btn-secondary"
                 >
-                  <span className="material-symbols-outlined text-[18px]">open_in_new</span>
                   Open
+                  <span className="material-symbols-outlined text-[16px] text-text-secondary">open_in_new</span>
                 </a>
               </div>
-              <div className="flex items-center gap-sm text-caption text-text-muted">
-                <span>Status:</span>
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded border ${
-                    b.stripe.status === "paid"
-                      ? "bg-success-bg text-status-active-text border-success/20"
-                      : b.stripe.status === "past_due" || b.stripe.status === "failed"
-                        ? "bg-danger-bg text-status-failed-text border-danger/20"
-                        : "bg-bg-muted text-text-secondary border-border-base"
-                  }`}
-                >
-                  {b.stripe.status}
-                </span>
-                {b.stripe.lastPaidAt && (
-                  <span>· last paid {new Date(b.stripe.lastPaidAt).toLocaleDateString()}</span>
-                )}
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-text-muted">
+                <span>Status</span>
+                <Status map={STRIPE_STATUS} value={b.stripe.status} />
+                {b.stripe.lastPaidAt && <span>· last paid {formatDate(b.stripe.lastPaidAt)}</span>}
                 {b.stripe.failureReason && (
                   <span className="text-status-failed-text">· {b.stripe.failureReason}</span>
                 )}
               </div>
             </div>
           ) : (
-            <div className="text-body text-text-secondary">No payment link yet.</div>
+            <p className="text-body text-text-secondary">No payment link yet</p>
           )}
 
           {perm.isSupport && b.stripeConfigured && (
@@ -813,13 +870,9 @@ function BillingCard({ orderId }: { orderId: string }) {
                 onClick={() => createLink.mutate()}
                 disabled={createLink.isPending}
               >
-                <span
-                  className={`material-symbols-outlined text-[18px] ${createLink.isPending ? "spinner" : ""}`}
-                >
-                  link
-                </span>
+                {createLink.isPending && <span className="material-symbols-outlined spinner">progress_activity</span>}
                 {createLink.isPending
-                  ? "Generating..."
+                  ? "Generating…"
                   : b.stripe?.stripePaymentLinkUrl
                     ? "Refresh payment link"
                     : "Generate payment link"}
@@ -831,42 +884,22 @@ function BillingCard({ orderId }: { orderId: string }) {
 
       {b.paymentMethod === "manual" && (
         <>
-          <div className="grid grid-cols-2 gap-md">
-            <Stat label="Gateway" value={b.manualPaymentGateway ?? "—"} />
-            <Stat
-              label="Status"
-              value={
-                <span
-                  className={`inline-flex items-center px-2 py-0.5 rounded text-caption border ${
-                    b.manuallyPaid
-                      ? "bg-success-bg text-status-active-text border-success/20"
-                      : "bg-warning-bg text-status-warning-text border-warning/20"
-                  }`}
-                >
-                  {b.manuallyPaid ? "Paid" : "Unpaid"}
-                </span>
-              }
-            />
-          </div>
           {b.manualBillingInfo && (
             <div>
-              <div className="text-caption text-text-muted uppercase tracking-wider mb-1">
-                Billing info
-              </div>
-              <pre className="bg-bg-app border border-border-base text-caption font-mono p-md rounded-lg whitespace-pre-wrap">
+              <div className="mb-1.5 text-caption text-text-secondary">Billing info</div>
+              <pre className="whitespace-pre-wrap rounded-lg border border-border-base bg-bg-app px-4 py-3 font-mono text-caption text-text-primary">
                 {b.manualBillingInfo}
               </pre>
             </div>
           )}
           {perm.isSupport && (
-            <div className="flex gap-sm">
+            <div className="flex gap-2">
               {!b.manuallyPaid ? (
                 <button
                   className="btn-primary"
                   onClick={() => markPaid.mutate(true)}
                   disabled={markPaid.isPending}
                 >
-                  <span className="material-symbols-outlined text-[18px]">paid</span>
                   Mark as paid
                 </button>
               ) : (
@@ -875,7 +908,6 @@ function BillingCard({ orderId }: { orderId: string }) {
                   onClick={() => markPaid.mutate(false)}
                   disabled={markPaid.isPending}
                 >
-                  <span className="material-symbols-outlined text-[18px]">undo</span>
                   Unmark paid
                 </button>
               )}
@@ -885,32 +917,19 @@ function BillingCard({ orderId }: { orderId: string }) {
       )}
 
       {(b.scheduledSuspendAt || b.scheduledDeleteAt) && (
-        <div className="bg-warning-bg border border-warning/20 text-status-warning-text text-body p-md rounded-lg">
-          <div className="flex items-center gap-1 font-medium mb-1">
+        <div className="rounded-lg border border-warning/30 bg-warning-bg px-4 py-3 text-body text-status-warning-text">
+          <div className="flex items-center gap-1.5 font-medium">
             <span className="material-symbols-outlined text-[16px]">schedule</span>
             Lifecycle timers
           </div>
           {b.scheduledSuspendAt && (
-            <div className="text-caption">
-              Auto-suspend at {new Date(b.scheduledSuspendAt).toLocaleString()}
-            </div>
+            <div className="mt-1 text-caption">Auto-suspend at {formatDateTime(b.scheduledSuspendAt)}</div>
           )}
           {b.scheduledDeleteAt && (
-            <div className="text-caption">
-              Auto-delete at {new Date(b.scheduledDeleteAt).toLocaleString()}
-            </div>
+            <div className="mt-0.5 text-caption">Auto-delete at {formatDateTime(b.scheduledDeleteAt)}</div>
           )}
         </div>
       )}
-    </div>
-  );
-}
-
-function Stat({ label, value }: { label: string; value: React.ReactNode }) {
-  return (
-    <div>
-      <div className="text-caption uppercase tracking-wider text-text-muted">{label}</div>
-      <div className="text-body text-text-primary mt-0.5">{value}</div>
-    </div>
+    </section>
   );
 }
