@@ -157,6 +157,12 @@ async function noteAccessChange(
 
 export type AuditScope = "all" | "problems" | "unchecked";
 
+/** Data of a pool-audit job. importAfter: record the users found as the pool's client order. */
+export interface PoolAuditJobData {
+  adminAccountId: string;
+  importAfter?: boolean;
+}
+
 /**
  * Queue audits. Pools already waiting in the queue are not queued twice.
  * Decommissioned pools are never audited.
@@ -164,6 +170,7 @@ export type AuditScope = "all" | "problems" | "unchecked";
 export async function enqueuePoolAudits(input: {
   adminIds?: string[];
   scope?: AuditScope;
+  importAfter?: boolean;
 }): Promise<{ queued: number; alreadyQueued: number }> {
   const where: Prisma.AdminAccountWhereInput = { status: { not: "decommissioned" } };
   if (input.adminIds?.length) {
@@ -175,21 +182,47 @@ export async function enqueuePoolAudits(input: {
   }
   const pools = await prisma.adminAccount.findMany({ where, select: { id: true } });
 
+  // A queued plain audit does not import, so an import job only skips pools that
+  // already have an import job waiting.
+  const importAfter = input.importAfter === true;
   const pending = await poolAuditQueue.getJobs(["waiting", "active", "delayed", "prioritized"]);
-  const inQueue = new Set(pending.map((j) => (j?.data as { adminAccountId?: string })?.adminAccountId));
+  const inQueue = new Set(
+    pending
+      .map((j) => j?.data as PoolAuditJobData | undefined)
+      .filter((d) => !importAfter || d?.importAfter === true)
+      .map((d) => d?.adminAccountId),
+  );
   const toQueue = pools.filter((p) => !inQueue.has(p.id));
 
   const stamp = Date.now();
   if (toQueue.length > 0) {
     await poolAuditQueue.addBulk(
-      toQueue.map((p) => ({
-        name: "audit-one",
-        data: { adminAccountId: p.id },
-        opts: { jobId: `audit-${p.id}-${stamp}`, attempts: 2, backoff: { type: "exponential" as const, delay: 5000 } },
-      })),
+      toQueue.map((p) => {
+        const data: PoolAuditJobData = importAfter ? { adminAccountId: p.id, importAfter } : { adminAccountId: p.id };
+        return {
+          name: importAfter ? "audit-import" : "audit-one",
+          data,
+          // An import job retries a passing failure (network, quota) a few more times.
+          opts: {
+            jobId: `${importAfter ? "audit-import" : "audit"}-${p.id}-${stamp}`,
+            attempts: importAfter ? 4 : 2,
+            backoff: { type: "exponential" as const, delay: importAfter ? 30_000 : 5000 },
+          },
+        };
+      }),
     );
   }
   return { queued: toQueue.length, alreadyQueued: pools.length - toQueue.length };
+}
+
+/**
+ * Right after pools are added: audit them and record the users already in each
+ * workspace as that pool's client order (see the audit worker). Purchased seats
+ * minus those users is what stays free.
+ */
+export async function enqueueAuditAndImport(adminIds: string[]): Promise<{ queued: number; alreadyQueued: number }> {
+  if (adminIds.length === 0) return { queued: 0, alreadyQueued: 0 };
+  return enqueuePoolAudits({ adminIds, importAfter: true });
 }
 
 /** Counts per access status (non-decommissioned pools) plus queue progress. */

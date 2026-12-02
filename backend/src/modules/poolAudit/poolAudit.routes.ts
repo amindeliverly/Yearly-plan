@@ -5,6 +5,7 @@ import { asyncHandler } from "../../lib/asyncHandler.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { auditPool, enqueuePoolAudits, getAuditSummary, getPoolWorkspace } from "./poolAudit.service.js";
 import { adoptPools } from "./adopt.service.js";
+import { saveLiveToRecords } from "./reconcile.service.js";
 
 export const poolAuditRouter = Router();
 poolAuditRouter.use(requireAuth);
@@ -16,6 +17,10 @@ const runSchema = z.object({
 
 const adoptSchema = z.object({
   adminIds: z.array(z.string().uuid()).max(5000).optional(),
+  dryRun: z.boolean().optional(),
+});
+
+const saveLiveSchema = z.object({
   dryRun: z.boolean().optional(),
 });
 
@@ -62,6 +67,25 @@ poolAuditRouter.post(
   asyncHandler(async (req: Request, res: Response) => {
     await auditPool(req.params.id!);
     res.json(await getPoolWorkspace(req.params.id!));
+  }),
+);
+
+/**
+ * "Save live data": re-read one pool's workspace, then make our records match it
+ * (import its users when it has no records yet; otherwise add, rename and remove
+ * order users and fix the seat counts). No Google writes. dryRun (the default)
+ * only returns what would change; the real run is audited by the service.
+ */
+poolAuditRouter.post(
+  "/pools/:id/save-live",
+  requireRole("admin"),
+  asyncHandler(async (req: Request, res: Response) => {
+    const body = saveLiveSchema.parse(req.body ?? {});
+    const report = await saveLiveToRecords(req.params.id!, {
+      dryRun: body.dryRun !== false,
+      actor: { actorId: req.user?.sub, actorEmail: req.user?.email, ip: req.ip },
+    });
+    res.json(report);
   }),
 );
 

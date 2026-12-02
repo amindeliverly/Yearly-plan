@@ -22,6 +22,7 @@ import { listPoolEvents } from "./poolEvent.service.js";
 import { rotatePoolToPlaceholder } from "./adminRotation.service.js";
 import { listPoolCandidates } from "./poolEligibility.js";
 import { googleStatus } from "./poolOperator.js";
+import { enqueueAuditAndImport } from "../poolAudit/poolAudit.service.js";
 
 // "" -> undefined so blank optional form fields don't fail url/date validation.
 const blankToUndef = (v: unknown) =>
@@ -127,6 +128,10 @@ export async function createAdminController(req: Request, res: Response): Promis
     payload: { ...auditData, passwordProvided: Boolean(password) },
     ip: req.ip,
   });
+  // Read the new workspace in the background and record the users already in it.
+  await enqueueAuditAndImport([admin.id]).catch((err) =>
+    logger.warn({ err, adminId: admin.id }, "import after add not queued"),
+  );
   res.status(201).json(admin);
 }
 
@@ -376,6 +381,8 @@ export async function bulkImportController(req: Request, res: Response): Promise
     updated: number;
     skipped: number;
     failed: number;
+    /** new pools whose existing users are being imported in the background */
+    importQueued: number;
     items: Array<{
       row: number;
       domain: string;
@@ -383,7 +390,7 @@ export async function bulkImportController(req: Request, res: Response): Promise
       message?: string;
       adminId?: string;
     }>;
-  } = { total: rows.length, created: 0, updated: 0, skipped: 0, failed: 0, items: [] };
+  } = { total: rows.length, created: 0, updated: 0, skipped: 0, failed: 0, importQueued: 0, items: [] };
 
   // Process rows with a bounded concurrency pool. Each row is a distinct
   // impersonation email (independent rate-limit bucket), so this is safe and
@@ -491,6 +498,16 @@ export async function bulkImportController(req: Request, res: Response): Promise
         })),
       )
       .catch((err) => logger.warn({ err }, "bulk import: licenseSync enqueue failed"));
+  }
+
+  // Every new pool: read its workspace and record the users already in it (the
+  // CSV's totalLicenses is what was bought; the rest stays free).
+  if (createdIds.length) {
+    const queued = await enqueueAuditAndImport(createdIds).catch((err) => {
+      logger.warn({ err }, "bulk import: audit + import enqueue failed");
+      return null;
+    });
+    results.importQueued = queued ? queued.queued + queued.alreadyQueued : 0;
   }
 
   await writeAudit({

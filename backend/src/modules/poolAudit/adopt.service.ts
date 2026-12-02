@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/database.js";
 import { logger } from "../../lib/logger.js";
 import { nextOrderNumber, POOL_PLACEMENT_LOCK } from "../orders/order.service.js";
@@ -10,14 +11,17 @@ import { recordPoolEvent } from "../admins/poolEvent.service.js";
 // client + order records without touching Google: one client and one order per
 // project (a project is one client's batch of pools), or per pool when the pool
 // has no project. Our operator admin is never recorded as a client user.
+// Billing for these clients was handled outside the system, so the orders are
+// created already paid.
 // ─────────────────────────────────────────────────────────────────────────────
 
 interface Actor {
   actorId?: string;
   actorEmail?: string;
+  ip?: string;
 }
 
-interface PlannedDomain {
+export interface PlannedDomain {
   adminAccountId: string;
   poolName: string;
   domain: string;
@@ -33,6 +37,7 @@ interface PlannedDomain {
 
 interface PlannedGroup {
   key: string;
+  projectName: string | null;
   clientName: string;
   clientEmail: string;
   existingClientId: string | null;
@@ -54,12 +59,47 @@ export interface AdoptReport {
 
 const EARLIEST_PLAUSIBLE = new Date("2020-01-01T00:00:00Z");
 
-function splitName(fullName: string | null, fallback: string) {
+/** Another order landed on a group's pools or domains after the plan was made. */
+class OrdersChangedError extends Error {
+  constructor() {
+    super("a pool or domain of this group got an order meanwhile; run the import again");
+  }
+}
+
+/** Given and family name from a Google full name (the prefix when there is none). */
+export function splitName(fullName: string | null, fallback: string) {
   const parts = (fullName ?? "").trim().split(/\s+/).filter(Boolean);
   return {
     givenName: parts[0] ?? fallback,
     familyName: parts.slice(1).join(" ") || "User",
   };
+}
+
+type Db = Pick<Prisma.TransactionClient, "$queryRaw">;
+
+/**
+ * The client a project already belongs to: the one client holding live orders on
+ * the project's pools, or null when there is none (or, wrongly, more than one).
+ * A project is one client's batch of pools ("Cancel project" refuses to run over
+ * two clients), so users found in another of its pools join that client. This
+ * matters when pools are imported one at a time, right after they are added.
+ */
+async function projectClient(
+  db: Db,
+  projectName: string,
+): Promise<{ id: string; email: string; fullName: string } | null> {
+  const rows = await db.$queryRaw<Array<{ id: string; email: string; full_name: string }>>`
+    SELECT DISTINCT c.id, c.email, c.full_name
+    FROM order_domains d
+    JOIN orders o ON o.id = d.order_id
+    JOIN clients c ON c.id = o.client_id
+    JOIN admin_accounts a ON a.id = d.admin_account_id
+    WHERE lower(trim(a.project_name)) = lower(trim(${projectName}))
+      AND d.status::text <> 'cancelled'
+      AND d.removed_at IS NULL
+  `;
+  const only = rows.length === 1 ? rows[0]! : null;
+  return only ? { id: only.id, email: only.email, fullName: only.full_name } : null;
 }
 
 /**
@@ -71,6 +111,22 @@ export async function adoptPools(input: {
   dryRun?: boolean;
   actor?: Actor;
 }): Promise<AdoptReport> {
+  return (await adoptPoolsWithDetail(input)).report;
+}
+
+/**
+ * adoptPools, plus the domains and users behind the report: the planned ones on a
+ * dry run, the ones really recorded otherwise. Used by "Save live data".
+ *   ordersChanged — a pool in scope has orders, its orders changed after its audit,
+ *                   or it got an order before its group was written (for a pool that
+ *                   had no orders a moment ago and was just audited: try again)
+ *   failures      — why groups that should have been written were not
+ */
+export async function adoptPoolsWithDetail(input: {
+  adminIds?: string[];
+  dryRun?: boolean;
+  actor?: Actor;
+}): Promise<{ report: AdoptReport; domains: PlannedDomain[]; ordersChanged: boolean; failures: string[] }> {
   const dryRun = input.dryRun !== false;
   const scope = input.adminIds?.length ? { id: { in: input.adminIds } } : {};
 
@@ -104,6 +160,8 @@ export async function adoptPools(input: {
     distinct: ["adminAccountId"],
   });
   const busy = new Set(busyRows.map((r) => r.adminAccountId));
+  let ordersChanged = busy.size > 0;
+  const failures: string[] = [];
 
   // Domains and emails already live elsewhere can't be recorded twice.
   const liveDomains = new Set(
@@ -163,6 +221,7 @@ export async function adoptPools(input: {
     }
     if ((lastOrderChange.get(p.id) ?? 0) > auditedAt.get(p.id)!) {
       skipped.push({ pool: p.displayName, reason: "its last audit is older than its last order change: run the audit again" });
+      ordersChanged = true;
       continue;
     }
     const poolUsers = (usersByPool.get(p.id) ?? []).filter((u) => {
@@ -207,6 +266,7 @@ export async function adoptPools(input: {
       groups.get(key) ??
       ({
         key,
+        projectName,
         clientName: projectName ?? p.displayName,
         clientEmail: "",
         existingClientId: null,
@@ -220,8 +280,16 @@ export async function adoptPools(input: {
     groups.set(key, group);
   }
 
-  // Client email: the group's first super-admin, else its first user.
+  // Client: the project's client when its other pools already have one; else the
+  // group's first super-admin, else its first user (an existing client by email).
   for (const g of groups.values()) {
+    const owner = g.projectName ? await projectClient(prisma, g.projectName) : null;
+    if (owner) {
+      g.existingClientId = owner.id;
+      g.clientEmail = owner.email;
+      g.clientName = owner.fullName;
+      continue;
+    }
     const all = g.domains.flatMap((d) => d.users);
     g.clientEmail = (all.find((u) => u.isAdmin) ?? all[0])!.email;
     const existing = await prisma.client.findUnique({ where: { email: g.clientEmail }, select: { id: true } });
@@ -236,53 +304,66 @@ export async function adoptPools(input: {
     pools: new Set(list.flatMap((g) => g.domains.map((d) => d.adminAccountId))).size,
     domains: list.reduce((n, g) => n + g.domains.length, 0),
     users: list.reduce((n, g) => n + g.domains.reduce((m, d) => m + d.users.length, 0), 0),
-    plan: list.map((g) => ({
-      client: g.clientName,
-      email: g.clientEmail,
-      pools: new Set(g.domains.map((d) => d.adminAccountId)).size,
-      domains: g.domains.length,
-      users: g.domains.reduce((m, d) => m + d.users.length, 0),
-    })),
+    plan: list.map(planRow),
     skipped,
     notReady: { notAudited, noAccess, empty },
   };
-  if (dryRun) return report;
+  if (dryRun) return { report, domains: list.flatMap((g) => g.domains), ordersChanged, failures };
 
   // Write each group; the report then counts what was really created.
   const today = new Date().toISOString().slice(0, 10);
   const done: PlannedGroup[] = [];
+  let clientsCreated = 0;
   for (const g of list) {
     try {
-      await createAdoptedOrder(g, today);
+      const { clientCreated } = await createAdoptedOrder(g, today);
       done.push(g);
+      if (clientCreated) clientsCreated += 1;
     } catch (e) {
       logger.warn({ err: e, group: g.clientName }, "adopt: group failed");
       report.skipped.push({ pool: g.clientName, reason: `not imported: ${(e as Error).message}` });
+      if (e instanceof OrdersChangedError) ordersChanged = true;
+      else failures.push((e as Error).message);
     }
   }
-  report.clients = done.filter((g) => !g.existingClientId).length;
+  report.clients = clientsCreated;
   report.orders = done.length;
   report.pools = new Set(done.flatMap((g) => g.domains.map((d) => d.adminAccountId))).size;
   report.domains = done.reduce((n, g) => n + g.domains.length, 0);
   report.users = done.reduce((n, g) => n + g.domains.reduce((m, d) => m + d.users.length, 0), 0);
-  report.plan = report.plan.filter((row) => done.some((g) => g.clientName === row.client && g.clientEmail === row.email));
+  report.plan = done.map(planRow);
 
+  // A staff member (dashboard, Save live data), or the worker right after a pool was added.
+  const onePool = input.adminIds?.length === 1 ? input.adminIds[0] : undefined;
   await writeAudit({
     eventType: "admin_pools.clients_adopted",
-    actorType: "staff",
+    actorType: input.actor?.actorId ? "staff" : "system",
     actorId: input.actor?.actorId,
     actorEmail: input.actor?.actorEmail,
+    ip: input.actor?.ip,
+    adminAccountId: onePool,
     payload: { ...report, plan: undefined, skipped: report.skipped.length },
   });
-  return report;
+  return { report, domains: done.flatMap((g) => g.domains), ordersChanged, failures };
 }
 
-async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<void> {
+function planRow(g: PlannedGroup): AdoptReport["plan"][number] {
+  return {
+    client: g.clientName,
+    email: g.clientEmail,
+    pools: new Set(g.domains.map((d) => d.adminAccountId)).size,
+    domains: g.domains.length,
+    users: g.domains.reduce((m, d) => m + d.users.length, 0),
+  };
+}
+
+async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<{ clientCreated: boolean }> {
   const totalSeats = g.domains.reduce((n, d) => n + d.users.length, 0);
   const endDate = new Date(g.startDate);
   endDate.setFullYear(endDate.getFullYear() + 1);
   const poolIds = [...new Set(g.domains.map((d) => d.adminAccountId))];
   let orderNumber = "";
+  let clientCreated = false;
 
   await prisma.$transaction(async (tx) => {
     // Same lock as createOrder; then check again that nothing landed meanwhile.
@@ -297,12 +378,23 @@ async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<void>
         removedAt: null,
       },
     });
-    if (busy > 0) throw new Error("a pool or domain of this group got an order meanwhile; run the import again");
+    if (busy > 0) throw new OrdersChangedError();
     orderNumber = await nextOrderNumber(tx);
 
-    const clientId =
+    // Read the client again under the lock: a pool of the same project (or a pool
+    // with the same first admin) may have been imported a moment ago.
+    const owner = g.projectName ? await projectClient(tx, g.projectName) : null;
+    if (owner) {
+      g.existingClientId = owner.id;
+      g.clientEmail = owner.email;
+      g.clientName = owner.fullName;
+    }
+    let clientId =
       g.existingClientId ??
-      (
+      (await tx.client.findUnique({ where: { email: g.clientEmail }, select: { id: true } }))?.id ??
+      null;
+    if (!clientId) {
+      clientId = (
         await tx.client.create({
           data: {
             fullName: g.clientName,
@@ -313,6 +405,8 @@ async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<void>
           },
         })
       ).id;
+      clientCreated = true;
+    }
 
     const order = await tx.order.create({
       data: {
@@ -327,7 +421,11 @@ async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<void>
         renewalDate: endDate,
         status: "active",
         paymentMethod: "manual",
-        notes: `Imported on ${today} from the users found in Google. Price and billing dates were not imported; check them.`,
+        // Billed outside the system: paid, so it never shows up in Pending bills.
+        manuallyPaid: true,
+        manuallyPaidAt: new Date(),
+        manualBillingInfo: "Billing was handled outside the system (imported from Google).",
+        notes: `Imported on ${today} from the users found in Google. Billing was handled outside the system, so the order is marked paid. Price and billing dates were not imported; check them.`,
       },
     });
 
@@ -375,4 +473,5 @@ async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<void>
       detail: `Existing users recorded under order ${orderNumber}.`,
     }).catch((e) => logger.warn({ err: e, poolId }, "adopt: pool event not recorded"));
   }
+  return { clientCreated };
 }

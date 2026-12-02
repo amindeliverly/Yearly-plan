@@ -3,7 +3,8 @@ import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { upsertProjectByName } from "../projects/project.repo.js";
 import { listPoolCandidates } from "./poolEligibility.js";
-import { ACCESS_PROBLEMS } from "./poolOperator.js";
+import { ACCESS_PROBLEMS, isOurAccount, operatorOnSubdomain } from "./poolOperator.js";
+import type { WorkspaceDomain } from "../poolAudit/poolAudit.service.js";
 import { Prisma, type AdminAccountStatus } from "@prisma/client";
 
 export interface CreateAdminInput {
@@ -180,13 +181,18 @@ export interface WorkspaceUser {
   fullName: string | null;
   suspended: boolean;
   isAdmin: boolean;
+  /** our operator admin (or a legacy placeholder admin), not a client user */
+  isOurAdmin: boolean;
   lastLoginTime: string | null;
   creationTime: string | null;
 }
 
 export interface WorkspaceUsersResult {
   ok: true;
+  /** every user in Google, our admin included */
   total: number;
+  /** seats used, counted like the license sync (our admin's seat is free on a recycled pool) */
+  used: number;
   totalLicenses: number;
   free: number;
   customerId: string;
@@ -201,7 +207,16 @@ export interface WorkspaceUsersResult {
 export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUsersResult> {
   const admin = await prisma.adminAccount.findUnique({
     where: { id: adminId },
-    select: { id: true, impersonationEmail: true, customerId: true, totalLicenses: true },
+    select: {
+      id: true,
+      impersonationEmail: true,
+      consoleEmail: true,
+      isPlaceholder: true,
+      placeholderEmail: true,
+      placeholderDomain: true,
+      customerId: true,
+      totalLicenses: true,
+    },
   });
   if (!admin) throw new NotFoundError("Admin account");
 
@@ -220,6 +235,7 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
         fullName: gu.name?.fullName ?? null,
         suspended: gu.suspended === true,
         isAdmin: gu.isAdmin === true,
+        isOurAdmin: isOurAccount(admin, gu.primaryEmail),
         lastLoginTime: gu.lastLoginTime ?? null,
         creationTime: gu.creationTime ?? null,
       });
@@ -228,11 +244,15 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
     pages++;
   } while (pageToken && pages < 30); // safety cap (~15k users) vs proxy timeout
 
+  // Same rule as syncAdminLicense, so this tab and the Admin pools list agree.
+  const ourSeatIsFree = admin.isPlaceholder || operatorOnSubdomain(admin);
+  const used = ourSeatIsFree && users.length > 0 ? users.length - 1 : users.length;
   return {
     ok: true,
     total: users.length,
+    used,
     totalLicenses: admin.totalLicenses,
-    free: Math.max(0, admin.totalLicenses - users.length),
+    free: Math.max(0, admin.totalLicenses - used),
     customerId: customer,
     users,
   };
@@ -322,6 +342,7 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
     access_error: string | null;
     workspace_user_count: number | null;
     workspace_admin_count: number | null;
+    client_users: number | null;
   }>>`
     SELECT
       a.id,
@@ -343,7 +364,9 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
       a.access_checked_at,
       a.access_error,
       a.workspace_user_count,
-      a.workspace_admin_count
+      a.workspace_admin_count,
+      -- users in Google besides our admin (same number as workspace_user_count)
+      a.workspace_user_count AS client_users
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
     ${where}
@@ -484,15 +507,45 @@ export async function decommissionAdmin(
   };
 }
 
+/** What Google says about a pool, next to our order records (see getAdminUsage). */
+export interface PoolGoogleState {
+  totalLicenses: number;
+  /** seats used per the last license sync (the Admin pools list shows the same) */
+  usedLicenses: number | null;
+  freeLicenses: number | null;
+  syncedAt: Date | null;
+  /** users in Google besides our admin */
+  clientUsers: number | null;
+  /** 1 when our operator admin takes one of the used seats, 0 when it doesn't */
+  ourAdminSeat: 0 | 1 | null;
+  accessStatus: string | null;
+  accessCheckedAt: Date | null;
+  primaryDomain: string | null;
+  workspaceDomains: WorkspaceDomain[];
+}
+
+/** The stored [{ domain, isPrimary, verified }] from the last audit, primary first. */
+function readWorkspaceDomains(value: Prisma.JsonValue | null): WorkspaceDomain[] {
+  if (!Array.isArray(value)) return [];
+  const out: WorkspaceDomain[] = [];
+  for (const v of value) {
+    const d = v as { domain?: unknown; isPrimary?: unknown; verified?: unknown } | null;
+    if (d && typeof d.domain === "string") {
+      out.push({ domain: d.domain, isPrimary: d.isPrimary === true, verified: d.verified === true });
+    }
+  }
+  return out.sort((a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.domain.localeCompare(b.domain));
+}
+
 /**
  * Full usage history for one (or many) admin pools — every domain + every user
  * ever provisioned against this pool, with current status, dates, and the
- * client/order each belongs to.
+ * client/order each belongs to — plus what Google says (`google`).
  */
 export async function getAdminUsage(adminIds: string[]) {
   if (adminIds.length === 0) return [];
 
-  const [domains, users, admins] = await Promise.all([
+  const [domains, users, admins, licenses] = await Promise.all([
     prisma.orderDomain.findMany({
       where: { adminAccountId: { in: adminIds } },
       include: {
@@ -545,14 +598,52 @@ export async function getAdminUsage(adminIds: string[]) {
         projectSheet: true,
         provider: true,
         adminCreatedAt: true,
+        accessStatus: true,
+        accessCheckedAt: true,
+        workspaceUserCount: true,
+        workspaceDomains: true,
       },
     }),
+    // Same source as the Admin pools list, so both show the same numbers.
+    prisma.$queryRaw<Array<{
+      admin_account_id: string;
+      used_licenses: number;
+      free_licenses: number;
+      snapshot_time: Date;
+    }>>`
+      SELECT admin_account_id, used_licenses, free_licenses, snapshot_time
+      FROM current_license_status
+      WHERE admin_account_id IN (${Prisma.join(adminIds)})
+    `,
   ]);
+  const licenseOf = new Map(licenses.map((l) => [l.admin_account_id, l]));
 
   // Group by adminId
-  return admins.map((a) => {
+  return admins.map(({ accessStatus, accessCheckedAt, workspaceUserCount, workspaceDomains, ...a }) => {
     const myDomains = domains.filter((d) => d.adminAccountId === a.id);
     const myUsers = users.filter((u) => u.adminAccountId === a.id);
+
+    const license = licenseOf.get(a.id);
+    const usedLicenses = license ? Number(license.used_licenses) : null;
+    const clientUsers = workspaceUserCount ?? null;
+    const googleDomains = readWorkspaceDomains(workspaceDomains);
+    const google: PoolGoogleState = {
+      totalLicenses: a.totalLicenses,
+      usedLicenses,
+      freeLicenses: license ? Number(license.free_licenses) : null,
+      syncedAt: license?.snapshot_time ?? null,
+      clientUsers,
+      // used counts our operator unless it sits on the pool's system sub-domain
+      // (a recycled pool), so used minus the client users is our admin's seat
+      ourAdminSeat:
+        usedLicenses !== null && clientUsers !== null
+          ? (Math.max(0, Math.min(1, usedLicenses - clientUsers)) as 0 | 1)
+          : null,
+      accessStatus,
+      accessCheckedAt,
+      primaryDomain: googleDomains.find((d) => d.isPrimary)?.domain ?? null,
+      workspaceDomains: googleDomains,
+    };
 
     const activeDomains = myDomains.filter((d) => d.status !== "cancelled");
     const cancelledDomains = myDomains.filter((d) => d.status === "cancelled");
@@ -561,6 +652,7 @@ export async function getAdminUsage(adminIds: string[]) {
 
     return {
       admin: a,
+      google,
       stats: {
         totalDomainsEver: myDomains.length,
         activeDomains: activeDomains.length,

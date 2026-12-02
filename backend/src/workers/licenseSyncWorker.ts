@@ -9,7 +9,8 @@ import {
   refreshAllLicenseSnapshots,
   syncAdminLicense,
 } from "../modules/licenses/license.service.js";
-import { auditPool } from "../modules/poolAudit/poolAudit.service.js";
+import { auditPool, type PoolAuditJobData } from "../modules/poolAudit/poolAudit.service.js";
+import { adoptPools } from "../modules/poolAudit/adopt.service.js";
 import { ACCESS_PROBLEMS } from "../modules/admins/poolOperator.js";
 import { licenseSyncQueue, QUEUE_NAMES } from "../lib/queues.js";
 
@@ -43,13 +44,40 @@ worker.on("failed", (job, err) => {
   logger.error({ jobId: job?.id, err }, "license sync failed");
 });
 
-// Pool access audits (queued from the dashboard). Read-only towards Google.
+// Pool access audits (queued from the dashboard, and right after a pool is added).
+// Read-only towards Google.
 const auditWorker = new Worker(
   QUEUE_NAMES.poolAudit,
   async (job) => {
-    const { adminAccountId } = job.data as { adminAccountId: string };
+    const { adminAccountId, importAfter } = job.data as PoolAuditJobData;
     const r = await auditPool(adminAccountId);
-    return { accessStatus: r.accessStatus, userCount: r.userCount };
+    const result = { accessStatus: r.accessStatus, userCount: r.userCount };
+    if (!importAfter) return result;
+
+    // A pool just added: record the users already in it as its client order
+    // (already paid), so its seats and records match Google from day one.
+    if (r.accessStatus === "error") {
+      // A passing failure (network, quota): retry the job.
+      throw new Error(`import after add: Google could not be read: ${r.accessError ?? "unknown error"}`);
+    }
+    if (r.accessStatus !== "ok") {
+      logger.warn({ adminAccountId, accessStatus: r.accessStatus }, "import after add skipped: no API access");
+      return { ...result, imported: 0 };
+    }
+    if (!r.userCount) {
+      logger.info({ adminAccountId }, "import after add: no users besides our admin, nothing to import");
+      return { ...result, imported: 0 };
+    }
+    const report = await adoptPools({
+      adminIds: [adminAccountId],
+      dryRun: false,
+      actor: { actorEmail: "system: import after add" },
+    });
+    logger.info(
+      { adminAccountId, orders: report.orders, users: report.users, skipped: report.skipped },
+      "import after add finished",
+    );
+    return { ...result, imported: report.users };
   },
   { connection: redis, concurrency: 4 },
 );
