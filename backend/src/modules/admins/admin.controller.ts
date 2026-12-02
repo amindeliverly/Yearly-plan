@@ -21,6 +21,7 @@ import { prisma } from "../../lib/database.js";
 import { listPoolEvents } from "./poolEvent.service.js";
 import { rotatePoolToPlaceholder } from "./adminRotation.service.js";
 import { listPoolCandidates } from "./poolEligibility.js";
+import { googleStatus } from "./poolOperator.js";
 
 // "" -> undefined so blank optional form fields don't fail url/date validation.
 const blankToUndef = (v: unknown) =>
@@ -244,8 +245,8 @@ export async function detectDomainController(req: Request, res: Response): Promi
           verified: result.data.verified === true,
         });
       } catch (err) {
-        const e = err as { code?: number; status?: number; message?: string };
-        const status = e.code ?? e.status;
+        const e = err as { message?: string };
+        const status = googleStatus(err);
         if (status !== 404) {
           errors.push({
             adminId: a.id,

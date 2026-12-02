@@ -9,6 +9,7 @@ import { reclaimPoolForOrder } from "../admins/adminRotation.service.js";
 import { provisionQueue } from "../../lib/queues.js";
 import { generateVerificationToken } from "./domainVerify.service.js";
 import { ensureGoogleVerificationTxt } from "../../lib/cloudflare.js";
+import { googleStatus } from "../admins/poolOperator.js";
 
 export async function enqueueOrderProvisioning(orderId: string, initiatedBy?: string, initiatedByEmail?: string) {
   const order = await prisma.order.findUnique({
@@ -99,10 +100,8 @@ export async function executeOrderProvisioning(orderId: string): Promise<void> {
       domainAdded = true;
       alreadyVerified = existing.data.verified === true;
     } catch (err) {
-      const e = err as { code?: number; status?: number; message?: string };
-      const status = e.code ?? e.status;
       // 404 — domain doesn't exist; we'll add it below
-      if (status !== 404) {
+      if (googleStatus(err) !== 404) {
         logger.warn({ err, domain: od.domain }, "domains.get unexpected error; will try add");
       }
     }

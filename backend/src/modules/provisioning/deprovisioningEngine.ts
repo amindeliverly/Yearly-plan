@@ -5,6 +5,7 @@ import { logger } from "../../lib/logger.js";
 import { config } from "../../lib/config.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { deprovisionQueue } from "../../lib/queues.js";
+import { googleStatus } from "../admins/poolOperator.js";
 
 export interface DeprovisionRequest {
   domain: string;
@@ -170,7 +171,8 @@ export async function executeDeprovisionJob(jobId: string): Promise<void> {
         });
       });
     } catch (e: unknown) {
-      const code = (e as { code?: number; status?: number })?.code ?? (e as { code?: number; status?: number })?.status;
+      // callGoogleApi keeps Google's HTTP status in httpStatus; its `code` is a string.
+      const code = googleStatus(e);
       if (code !== 404) {
         errors.push(`license revoke: ${(e as Error).message}`);
       }
@@ -182,7 +184,8 @@ export async function executeDeprovisionJob(jobId: string): Promise<void> {
         await directory.users.delete({ userKey: userEmail });
       });
     } catch (e: unknown) {
-      const code = (e as { code?: number; status?: number })?.code ?? (e as { code?: number; status?: number })?.status;
+      // callGoogleApi keeps Google's HTTP status in httpStatus; its `code` is a string.
+      const code = googleStatus(e);
       if (code !== 404) {
         errors.push(`user delete: ${(e as Error).message}`);
       }
@@ -197,7 +200,8 @@ export async function executeDeprovisionJob(jobId: string): Promise<void> {
         });
       });
     } catch (e: unknown) {
-      const code = (e as { code?: number; status?: number })?.code ?? (e as { code?: number; status?: number })?.status;
+      // callGoogleApi keeps Google's HTTP status in httpStatus; its `code` is a string.
+      const code = googleStatus(e);
       if (code !== 404) {
         errors.push(`domain delete: ${(e as Error).message}`);
       }
