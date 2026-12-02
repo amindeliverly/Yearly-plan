@@ -120,6 +120,11 @@ export default function BulkImportAdmins() {
               <code className="font-mono text-text-primary">adminCreatedAt</code> a date (YYYY-MM-DD).
             </p>
             <p>
+              <code className="font-mono text-text-primary">totalLicenses</code> is the seats bought for
+              the workspace. After the import, the system reads each new workspace in Google and records
+              the users already in it; the rest are free.
+            </p>
+            <p>
               <code className="font-mono text-text-primary">recoveryEmail</code> is the pool's recovery
               email; Google may ask for it when our admin signs in.
             </p>
@@ -268,6 +273,12 @@ export default function BulkImportAdmins() {
             <p className="mt-3 text-caption text-text-muted">
               License sync for {result.created.toLocaleString()} new pool{result.created === 1 ? "" : "s"}{" "}
               is queued and runs in the background
+            </p>
+          )}
+          {(result.importQueued ?? 0) > 0 && (
+            <p className="mt-3 text-caption text-text-muted">
+              The users already in {result.importQueued === 1 ? "the new pool" : `the ${result.importQueued} new pools`}{" "}
+              are being read in Google and recorded in the background; each pool shows them when it is done
             </p>
           )}
           <div className="mt-5 flex items-center gap-2">

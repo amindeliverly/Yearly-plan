@@ -166,10 +166,20 @@ export default function ProjectDetail() {
                     <th className={TH}>Name</th>
                     <th className={TH}>Domain</th>
                     <th className={TH}>Provider</th>
-                    <th className={TH}>Seats</th>
+                    <th
+                      className={TH}
+                      title="Seats used and free, from the last license sync. Filled: client users, blue: our admin, hollow: free."
+                    >
+                      Seats
+                    </th>
                     <th className={`${TH} text-right`}>Active domains</th>
                     <th className={`${TH} text-right`}>Active users</th>
-                    <th className={TH}>Status</th>
+                    <th
+                      className={TH}
+                      title="This pool in our system: Active, Suspended or Decommissioned. Not an order status."
+                    >
+                      Pool status
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-base text-body text-text-primary">
@@ -198,13 +208,7 @@ export default function ProjectDetail() {
                           {u.admin.provider || <span className="text-text-muted">—</span>}
                         </td>
                         <td className={TD}>
-                          {/* filled slots = this project's client users placed in the pool */}
-                          <span className="inline-flex items-center gap-3">
-                            <SeatSlots used={u.stats.activeUsers} total={u.admin.totalLicenses} />
-                            <span className="text-[13px] tabular-nums text-text-secondary">
-                              {u.admin.totalLicenses.toLocaleString()}
-                            </span>
-                          </span>
+                          <PoolSeats u={u} />
                         </td>
                         <td className={`${TD} text-right tabular-nums`}>
                           {u.stats.activeDomains.toLocaleString()}
@@ -295,5 +299,33 @@ export default function ProjectDetail() {
         </section>
       </div>
     </div>
+  );
+}
+
+/**
+ * A pool's seats as Google counts them (the last license sync), the same numbers as
+ * the Admin pools list. An older API without them shows this project's recorded users.
+ */
+function PoolSeats({ u }: { u: AdminUsage }) {
+  const g = u.google;
+  if (!g) {
+    return (
+      <span className="inline-flex items-center gap-3">
+        <SeatSlots used={u.stats.activeUsers} total={u.admin.totalLicenses} />
+        <span className="text-[13px] tabular-nums text-text-secondary">
+          {u.admin.totalLicenses.toLocaleString()}
+        </span>
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-3">
+      <SeatSlots used={g.usedLicenses} total={g.totalLicenses} ours={g.ourAdminSeat} />
+      <span
+        className={`text-[13px] tabular-nums ${g.freeLicenses == null ? "text-text-muted" : "text-text-secondary"}`}
+      >
+        {g.freeLicenses == null ? "—" : `${g.freeLicenses.toLocaleString()} free`}
+      </span>
+    </span>
   );
 }

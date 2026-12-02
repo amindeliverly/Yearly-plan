@@ -54,6 +54,11 @@
   .label {
     @apply mb-1.5 block text-label text-text-secondary;
   }
+  /* The asterisk after a required field's label: <span className="req" aria-hidden>*</span>.
+     The input itself carries `required`, which is what screen readers announce. */
+  .req {
+    @apply ml-0.5 text-danger;
+  }
   .card {
     @apply rounded-xl border border-border-base bg-bg-surface p-lg;
   }

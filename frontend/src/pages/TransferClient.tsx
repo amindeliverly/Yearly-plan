@@ -43,6 +43,7 @@ export default function TransferClient() {
         <div>
           <label className="label" htmlFor="transfer-client-search">
             Client
+            <span className="req" aria-hidden>*</span>
           </label>
           <div className="relative mb-2">
             <span className="material-symbols-outlined pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-text-muted">
@@ -74,6 +75,7 @@ export default function TransferClient() {
         <div>
           <label className="label" htmlFor="transfer-target">
             Target admin pool
+            <span className="req" aria-hidden>*</span>
           </label>
           <select
             id="transfer-target"

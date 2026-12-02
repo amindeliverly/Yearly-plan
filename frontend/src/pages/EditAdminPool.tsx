@@ -145,10 +145,12 @@ export default function EditAdminPool() {
         <div>
           <label htmlFor="ep-display" className="label">
             Display name
+            <span className="req" aria-hidden>*</span>
           </label>
           <input
             id="ep-display"
             className="input"
+            required
             value={form.displayName}
             onChange={(e) => setForm({ ...form, displayName: e.target.value })}
           />
@@ -157,11 +159,13 @@ export default function EditAdminPool() {
         <div>
           <label htmlFor="ep-impersonation" className="label">
             Impersonation email
+            <span className="req" aria-hidden>*</span>
           </label>
           <input
             id="ep-impersonation"
             className="input"
             type="email"
+            required
             value={form.impersonationEmail}
             onChange={(e) => setForm({ ...form, impersonationEmail: e.target.value })}
           />
@@ -212,12 +216,14 @@ export default function EditAdminPool() {
           <div>
             <label htmlFor="ep-seats" className="label">
               Total licenses
+              <span className="req" aria-hidden>*</span>
             </label>
             <input
               id="ep-seats"
               className="input tabular-nums"
               type="number"
               min={0}
+              required
               value={form.totalLicenses}
               onChange={(e) => setForm({ ...form, totalLicenses: Number(e.target.value) })}
             />

@@ -6,7 +6,7 @@ import { usePermission } from "../hooks/usePermission";
 import PageHeader from "../components/PageHeader";
 import StatCard from "../components/StatCard";
 import SegmentBar, { type Segment } from "../components/SegmentBar";
-import SeatSlots from "../components/SeatSlots";
+import SeatSlots, { SeatLegend, ourAdminSeat } from "../components/SeatSlots";
 import StatusDot, { type DotTone } from "../components/StatusDot";
 import { formatDateStrict, formatDateTimeStrict } from "../lib/format";
 
@@ -188,6 +188,7 @@ export default function LicenseInventory() {
             />
           </div>
           <div className="ml-auto flex items-center gap-4">
+            <SeatLegend display="hidden lg:inline-flex" />
             {list.data && (
               <span className="text-caption tabular-nums text-text-muted">
                 {items.length < total
@@ -218,7 +219,12 @@ export default function LicenseInventory() {
                 <th className="px-4 py-2.5 font-medium">Domain</th>
                 <th className="px-4 py-2.5 font-medium">Seats</th>
                 <th className="px-4 py-2.5 font-medium">Last sync</th>
-                <th className="px-4 py-2.5 font-medium">Status</th>
+                <th
+                  className="px-4 py-2.5 font-medium"
+                  title="This pool in our system: Active, Suspended or Decommissioned. Not an order status."
+                >
+                  Pool status
+                </th>
                 <th className="w-14 px-4 py-2.5">
                   <span className="sr-only">Actions</span>
                 </th>
@@ -236,7 +242,11 @@ export default function LicenseInventory() {
                     </td>
                     <td className="whitespace-nowrap px-4 py-2.5">
                       <span className="inline-flex items-center gap-3">
-                        <SeatSlots used={a.used_licenses} total={a.total_licenses} />
+                        <SeatSlots
+                          used={a.used_licenses}
+                          total={a.total_licenses}
+                          ours={ourAdminSeat(a.used_licenses, a.client_users ?? a.workspace_user_count)}
+                        />
                         {a.free_licenses === null ? (
                           <span
                             className="text-[13px] text-text-muted"

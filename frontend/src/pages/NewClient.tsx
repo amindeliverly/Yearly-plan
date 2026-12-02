@@ -3,7 +3,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { admins, provisioning } from "../api/endpoints";
 import PageHeader from "../components/PageHeader";
-import SeatSlots from "../components/SeatSlots";
+import SeatSlots, { ourAdminSeat } from "../components/SeatSlots";
 
 export default function NewClient() {
   const navigate = useNavigate();
@@ -69,6 +69,10 @@ export default function NewClient() {
               <SeatSlots
                 used={bestAdmin.free_licenses == null ? null : bestAdmin.total_licenses - bestAdmin.free_licenses}
                 total={bestAdmin.total_licenses}
+                ours={ourAdminSeat(
+                  bestAdmin.free_licenses == null ? null : bestAdmin.total_licenses - bestAdmin.free_licenses,
+                  bestAdmin.workspace_user_count,
+                )}
               />
               <span className="text-[13px] tabular-nums text-text-secondary">
                 {freeSeats.toLocaleString("en-US")} free {freeSeats === 1 ? "seat" : "seats"}
@@ -84,7 +88,7 @@ export default function NewClient() {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Full name</label>
+              <label className="label">Full name<span className="req" aria-hidden>*</span></label>
               <input className="input" required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} />
             </div>
             <div>
@@ -97,7 +101,7 @@ export default function NewClient() {
 
           <div className="grid grid-cols-2 gap-4">
             <div>
-              <label className="label">Email</label>
+              <label className="label">Email<span className="req" aria-hidden>*</span></label>
               <input className="input" type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} />
             </div>
             <div>
@@ -109,7 +113,7 @@ export default function NewClient() {
           </div>
 
           <div>
-            <label className="label">Primary domain</label>
+            <label className="label">Primary domain<span className="req" aria-hidden>*</span></label>
             <input
               className="input"
               required
@@ -121,7 +125,7 @@ export default function NewClient() {
 
           <div className="grid grid-cols-3 gap-4">
             <div className="col-span-2">
-              <label className="label">Plan</label>
+              <label className="label">Plan<span className="req" aria-hidden>*</span></label>
               <input className="input" required value={form.subscriptionType} onChange={(e) => setForm({ ...form, subscriptionType: e.target.value })} />
             </div>
             <div>

@@ -21,6 +21,7 @@ import type {
   ProjectDetail,
   ProvisioningJob,
   PoolEvent,
+  SaveLiveReport,
   StaffRole,
   StaffUser,
   SystemDomain,
@@ -93,6 +94,8 @@ export const admins = {
       updated: number;
       skipped: number;
       failed: number;
+      /** new pools whose existing users are being recorded in the background */
+      importQueued?: number;
       items: Array<{
         row: number;
         domain: string;
@@ -129,6 +132,14 @@ export const poolAudit = {
   /** Plan (dryRun, default) or create client + order records for audited pools. No Google writes. */
   adopt: (body: { adminIds?: string[]; dryRun?: boolean }) =>
     api.post<AdoptReport>("/api/pool-audit/adopt", body, { timeout: 120_000 }).then((r) => r.data),
+  /**
+   * Read one pool's workspace in Google now and save it as our records: plan
+   * (dryRun, the default) or apply. Reads Google only; nothing changes there.
+   */
+  saveLive: (id: string, dryRun = true) =>
+    api
+      .post<SaveLiveReport>(`/api/pool-audit/pools/${id}/save-live`, { dryRun }, { timeout: 120_000 })
+      .then((r) => r.data),
 };
 
 export const projects = {

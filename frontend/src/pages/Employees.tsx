@@ -257,6 +257,7 @@ export default function Employees() {
               <div className="col-span-2">
                 <label htmlFor="emp-name" className="label">
                   Full name
+                  <span className="req" aria-hidden>*</span>
                 </label>
                 <input
                   id="emp-name"
@@ -269,6 +270,7 @@ export default function Employees() {
               <div className="col-span-2">
                 <label htmlFor="emp-email" className="label">
                   Email
+                  <span className="req" aria-hidden>*</span>
                 </label>
                 <input
                   id="emp-email"

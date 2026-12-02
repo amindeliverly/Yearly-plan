@@ -112,6 +112,7 @@ export default function NewAdminPool() {
           <div className="mt-4">
             <label htmlFor="np-impersonation" className="label">
               Super-admin email
+              <span className="req" aria-hidden>*</span>
             </label>
             <div className="flex gap-2">
               <input
@@ -165,6 +166,7 @@ export default function NewAdminPool() {
           <div>
             <label htmlFor="np-display" className="label">
               Display name
+              <span className="req" aria-hidden>*</span>
             </label>
             <input
               id="np-display"
@@ -180,6 +182,7 @@ export default function NewAdminPool() {
           <div>
             <label htmlFor="np-primary" className="label">
               Primary email
+              <span className="req" aria-hidden>*</span>
             </label>
             <input
               id="np-primary"
@@ -241,16 +244,21 @@ export default function NewAdminPool() {
             <div>
               <label htmlFor="np-seats" className="label">
                 Total seats purchased
+                <span className="req" aria-hidden>*</span>
               </label>
               <input
                 id="np-seats"
                 className="input tabular-nums"
                 type="number"
                 min={0}
+                required
                 value={form.totalLicenses}
                 onChange={(e) => setForm({ ...form, totalLicenses: Number(e.target.value) })}
               />
-              <p className={HELP}>Seats on this Workspace; the used ones are counted after saving</p>
+              <p className={HELP}>
+                Seats bought for this workspace. After saving, the system reads it in Google and records
+                the users already in it; the rest are free.
+              </p>
             </div>
             <div>
               <label htmlFor="np-created" className="label">

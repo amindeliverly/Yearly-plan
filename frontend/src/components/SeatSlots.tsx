@@ -1,35 +1,68 @@
 // The console's signature: a pool's seats drawn as slots, like numbered
 // pigeonholes. Filled = in use, hollow = free. Used wherever a pool's seat count
-// appears, and nowhere else.
+// appears, and nowhere else. When the caller knows it, our own admin's seat is
+// drawn after the client seats in the brand blue: the one place the signature
+// uses the brand color, meaning "this seat is ours".
 
 const MAX_SLOTS = 12;
+
+// Slot tones, shared by the slots and their legend.
+const CLIENT_FILL = "bg-text-primary/75";
+const OURS_FILL = "bg-brand-primary";
+const FREE_SLOT = "border border-text-primary/25";
+
+/**
+ * Our admin's seat among the used ones, from a license count and the users in
+ * Google besides our admin: 1 when our admin holds a seat, 0 when it doesn't (a
+ * recycled pool's admin lives on the system sub-domain and holds none), null
+ * when either count is unknown.
+ */
+export function ourAdminSeat(
+  used: number | null | undefined,
+  clientUsers: number | null | undefined,
+): 0 | 1 | null {
+  if (used == null || clientUsers == null) return null;
+  return used - clientUsers >= 1 ? 1 : 0;
+}
+
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 export default function SeatSlots({
   used,
   total,
+  ours,
   className = "",
 }: {
-  /** seats in use; null when unknown (the pool couldn't be counted) */
+  /** seats in use, our admin's included; null when unknown (the pool couldn't be counted) */
   used: number | null | undefined;
   total: number;
+  /** our admin's seat (0 or 1) inside `used`; leave out when unknown */
+  ours?: number | null;
   className?: string;
 }) {
   const known = used !== null && used !== undefined;
   const u = known ? Math.max(0, Math.min(used!, total)) : 0;
   // Google can report more users than seats; say so instead of capping the number.
   const over = known ? Math.max(0, used! - total) : 0;
+  const withOurs = known && ours !== null && ours !== undefined;
+  // Our seat is one of the used ones, drawn last.
+  const o = withOurs ? Math.max(0, Math.min(ours!, 1, u)) : 0;
+  const client = u - o;
   const label = !known
     ? `${total} seats, usage unknown`
     : over > 0
       ? `${used} users on ${total} seats, ${over} over`
-      : `${u} of ${total} seats in use`;
+      : withOurs
+        ? `${count(used! - o, "client user")}${o > 0 ? " + our admin" : ""}, ${total - u} free (${count(total, "seat")})`
+        : `${u} of ${total} seats in use`;
 
   if (total <= 0) return null;
-  const fill = over > 0 ? "bg-warning" : "bg-text-primary/75";
+  const fill = over > 0 ? "bg-warning" : CLIENT_FILL;
+  const oursFill = OURS_FILL;
 
-  // Big pools: one short bar in the same two tones instead of dozens of slots.
+  // Big pools: one short bar in the same tones instead of dozens of slots.
   if (total > MAX_SLOTS) {
-    const pct = known ? (u / total) * 100 : 0;
+    const pct = known ? (client / total) * 100 : 0;
     return (
       <span
         role="img"
@@ -40,6 +73,12 @@ export default function SeatSlots({
         } ${className}`}
       >
         <span className={`absolute inset-y-0 left-0 ${fill}`} style={{ width: `${pct}%` }} />
+        {o > 0 && (
+          <span
+            className={`absolute inset-y-0 ${oursFill}`}
+            style={{ left: `${pct}%`, width: `${(o / total) * 100}%`, minWidth: 2 }}
+          />
+        )}
       </span>
     );
   }
@@ -52,12 +91,34 @@ export default function SeatSlots({
           className={`h-2.5 w-[7px] rounded-[2px] ${
             !known
               ? "border border-dashed border-text-muted/50"
-              : i < u
+              : i < client
                 ? fill
-                : "border border-text-primary/25"
+                : i < u
+                  ? oursFill
+                  : FREE_SLOT
           }`}
         />
       ))}
+    </span>
+  );
+}
+
+/**
+ * What the slot tones mean, shown next to a table whose slots mark our admin's seat.
+ * `display` is the legend's display class, e.g. "hidden lg:inline-flex".
+ */
+export function SeatLegend({ display = "inline-flex" }: { display?: string }) {
+  const item = (tone: string, label: string) => (
+    <span className="inline-flex items-center gap-1.5">
+      <span className={`h-2.5 w-[7px] rounded-[2px] ${tone}`} aria-hidden />
+      {label}
+    </span>
+  );
+  return (
+    <span className={`${display} items-center gap-3 whitespace-nowrap text-caption text-text-muted`}>
+      {item(CLIENT_FILL, "Client user")}
+      {item(OURS_FILL, "Our admin")}
+      {item(FREE_SLOT, "Free")}
     </span>
   );
 }

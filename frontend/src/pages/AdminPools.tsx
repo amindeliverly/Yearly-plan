@@ -20,7 +20,7 @@ import ConfirmModal from "../components/ConfirmModal";
 import CopyButton from "../components/CopyButton";
 import PageHeader from "../components/PageHeader";
 import RowActionsMenu, { type RowAction } from "../components/RowActionsMenu";
-import SeatSlots from "../components/SeatSlots";
+import SeatSlots, { SeatLegend, ourAdminSeat } from "../components/SeatSlots";
 import SegmentBar, { type Segment } from "../components/SegmentBar";
 import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
@@ -77,32 +77,32 @@ const ACCESS: Record<AccessStatus, { label: string; tone: DotTone; help: string 
   ok: {
     label: "Working",
     tone: "ink",
-    help: "The system can act in this workspace through the stored admin.",
+    help: "The system can get into this workspace through the stored admin.",
   },
   admin_missing: {
-    label: "Admin missing",
+    label: "Admin not found",
     tone: "danger",
-    help: "Google no longer knows the stored admin: it was deleted or renamed, or the workspace is gone.",
+    help: "Google has no user with the stored admin email (deleted, renamed, or the workspace is gone), so the system can't get in.",
   },
   dwd_missing: {
     label: "No API access",
     tone: "danger",
-    help: "The workspace never granted our service account its API scopes.",
+    help: "Google knows the admin, but this workspace hasn't given our service account API access (domain-wide delegation).",
   },
   not_admin: {
     label: "Not an admin",
     tone: "danger",
-    help: "The stored account exists but is not an admin.",
+    help: "The stored account exists but has no admin rights, so the system can't manage this workspace.",
   },
   suspended: {
     label: "Suspended",
     tone: "danger",
-    help: "The stored admin or the whole workspace is suspended.",
+    help: "Google has suspended the stored admin or the whole workspace.",
   },
   error: {
     label: "Check failed",
     tone: "danger",
-    help: "The check failed for another reason. Try again.",
+    help: "The last check failed for another reason, such as network or quota. Try again.",
   },
 };
 
@@ -247,6 +247,7 @@ function patchPoolRow(qc: QueryClient, r: PoolWorkspace) {
               access_checked_at: r.accessCheckedAt,
               access_error: r.accessError,
               workspace_user_count: r.workspaceUserCount,
+              client_users: r.workspaceUserCount,
               workspace_admin_count: r.workspaceAdminCount,
             }
           : it,
@@ -294,19 +295,27 @@ function AccessCell({ a, checking }: { a: AdminAccount; checking: boolean }) {
   );
 }
 
-/** Seats as slots (the console's signature) and the free count, right-aligned in one column. */
+/**
+ * Seats as slots (the console's signature) and the free count, right-aligned in one
+ * column. Our admin's seat is drawn in the brand blue after the client seats.
+ */
 function SeatsCell({ a }: { a: AdminAccount }) {
-  const known = a.used_licenses != null;
+  const used = a.used_licenses;
+  const ours = ourAdminSeat(used, a.workspace_user_count);
+  let title: string;
+  if (used == null) {
+    title = `${plural(a.total_licenses, "seat")}, usage unknown until a sync works`;
+  } else {
+    const split =
+      ours === null ? "" : ` (${plural(used - ours, "client user")}${ours === 1 ? " + our admin" : ""})`;
+    title = `${formatCount(used)} of ${plural(a.total_licenses, "seat")} used${split}`;
+  }
   return (
     <span className="inline-flex items-center justify-end gap-2">
-      <SeatSlots used={a.used_licenses} total={a.total_licenses} />
+      <SeatSlots used={used} total={a.total_licenses} ours={ours} />
       <span
-        className={`w-12 text-right text-[13px] tabular-nums ${known ? "text-text-secondary" : "text-text-muted"}`}
-        title={
-          known
-            ? `${formatCount(a.used_licenses ?? 0)} of ${plural(a.total_licenses, "seat")} in use`
-            : `${plural(a.total_licenses, "seat")}, usage unknown until a sync works`
-        }
+        className={`w-12 text-right text-[13px] tabular-nums ${used != null ? "text-text-secondary" : "text-text-muted"}`}
+        title={title}
       >
         {a.free_licenses == null ? "—" : `${formatCount(a.free_licenses)} free`}
       </span>
@@ -314,12 +323,22 @@ function SeatsCell({ a }: { a: AdminAccount }) {
   );
 }
 
-/** Users in Google besides our operator admin, from the last successful audit. */
-function GoogleUsers({ a }: { a: AdminAccount }) {
+/** Why a pool's client users are not counted: never checked, or the system can't get in. */
+function uncountedTitle(a: AdminAccount): string {
+  if (!a.access_status) return "Not counted yet: this pool has not been checked. Run an audit to count its users.";
+  if (a.access_status === "ok") return "Not counted yet. Run an audit to count its users.";
+  if (a.access_status === "error") {
+    return "Not counted: the last check failed, so the system couldn't read this workspace. Try again.";
+  }
+  return `Not counted: the system can't get into this workspace (${accessInfo(a.access_status).label}), so it can't read its users.`;
+}
+
+/** Client users: users in Google besides our operator admin, from the last successful check. */
+function ClientUsers({ a }: { a: AdminAccount }) {
   const users = a.workspace_user_count;
   if (users == null) {
     return (
-      <span className="text-text-muted" title="Unknown until the pool is audited.">
+      <span className="text-text-muted" title={uncountedTitle(a)}>
         —
       </span>
     );
@@ -509,7 +528,7 @@ const PoolRow = memo(function PoolRow({
         <SeatsCell a={a} />
       </td>
       <td className={`${td} text-right tabular-nums`}>
-        <GoogleUsers a={a} />
+        <ClientUsers a={a} />
       </td>
       <td className={td}>
         <StatusDot tone={status.tone}>{status.label}</StatusDot>
@@ -1087,22 +1106,25 @@ export default function AdminPools() {
             </select>
             <select
               className={SELECT_CLASS}
-              aria-label="Filter by status"
+              aria-label="Filter by pool status"
               value={status}
               onChange={(e) => setStatus(e.target.value)}
             >
-              <option value="">All statuses</option>
+              <option value="">All pool statuses</option>
               <option value="active">Active</option>
               <option value="suspended">Suspended</option>
               <option value="decommissioned">Decommissioned</option>
             </select>
-            <span className="ml-auto whitespace-nowrap text-caption tabular-nums text-text-muted">
-              {list.isFetching && !list.isLoading
-                ? "Updating…"
-                : list.data
-                  ? plural(list.data.total, "pool")
-                  : ""}
-            </span>
+            <div className="ml-auto flex items-center gap-5">
+              <SeatLegend display="hidden lg:inline-flex" />
+              <span className="whitespace-nowrap text-caption tabular-nums text-text-muted">
+                {list.isFetching && !list.isLoading
+                  ? "Updating…"
+                  : list.data
+                    ? plural(list.data.total, "pool")
+                    : ""}
+              </span>
+            </div>
           </div>
 
           {canSelect && selectedIds.length > 0 && (
@@ -1165,16 +1187,24 @@ export default function AdminPools() {
                   >
                     Access
                   </th>
-                  <th className={`${TH} text-right`} title="Seats in use and free, from the last license sync">
+                  <th
+                    className={`${TH} text-right`}
+                    title="Seats used and free, from the last license sync. Filled: client users, blue: our admin, hollow: free."
+                  >
                     Seats
                   </th>
                   <th
                     className={`${TH} text-right`}
-                    title="Users in Google besides our admin, from the last audit"
+                    title="Users in Google besides our admin, from the last check"
                   >
-                    Google users
+                    Client users
                   </th>
-                  <th className={TH}>Status</th>
+                  <th
+                    className={TH}
+                    title="This pool in our system: Active, Suspended or Decommissioned. Not an order status."
+                  >
+                    Pool status
+                  </th>
                   <th className={TH}>Project</th>
                   <th className={TH}>Provider</th>
                   <th className={TH}>Impersonation</th>
@@ -1350,8 +1380,9 @@ function ImportClientsModal({
             </h2>
             <p className="mt-1 text-body text-text-secondary">
               Records the users the last audit found in working pools as clients and orders, with
-              one client and one order per project (or per pool when it has no project). Nothing
-              changes in Google.
+              one client and one order per project (or per pool when it has no project). The orders
+              are marked paid, since their billing was handled outside the system. Nothing changes
+              in Google.
             </p>
           </div>
           <button
@@ -1398,7 +1429,7 @@ function ImportClientsModal({
                 tone: result.orders > 0 ? "success" : "info",
                 text:
                   result.orders > 0
-                    ? `Created ${plural(result.orders, "order")}. They use manual payment, and price and billing dates were not imported, so check each new order.`
+                    ? `Created ${plural(result.orders, "order")}, marked paid since their billing was handled outside the system. Price and billing dates were not imported, so check each new order.`
                     : "Nothing was created",
               }}
             />

@@ -6,6 +6,9 @@ interface Props {
   message: React.ReactNode;
   confirmLabel?: string;
   confirmTone?: "danger" | "primary";
+  /** no confirm button: the panel only tells something (e.g. there is nothing to do) */
+  hideConfirm?: boolean;
+  cancelLabel?: string;
   requireText?: string;
   onConfirm: () => void;
   onClose: () => void;
@@ -21,6 +24,8 @@ export default function ConfirmModal({
   message,
   confirmLabel = "Confirm",
   confirmTone = "danger",
+  hideConfirm,
+  cancelLabel,
   requireText,
   onConfirm,
   onClose,
@@ -76,15 +81,17 @@ export default function ConfirmModal({
 
         <div className="mt-6 flex justify-end gap-2">
           <button onClick={onClose} className="btn-secondary" disabled={busy}>
-            Cancel
+            {cancelLabel ?? (hideConfirm ? "Close" : "Cancel")}
           </button>
-          <button
-            onClick={onConfirm}
-            className={confirmTone === "danger" ? "btn-danger-solid" : "btn-primary"}
-            disabled={!enabled}
-          >
-            {busy ? "Working…" : confirmLabel}
-          </button>
+          {!hideConfirm && (
+            <button
+              onClick={onConfirm}
+              className={confirmTone === "danger" ? "btn-danger-solid" : "btn-primary"}
+              disabled={!enabled}
+            >
+              {busy ? "Working…" : confirmLabel}
+            </button>
+          )}
         </div>
       </div>
     </div>

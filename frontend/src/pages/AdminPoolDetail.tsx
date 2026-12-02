@@ -1,20 +1,25 @@
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { admins, poolAudit } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
 import { formatCount, formatDate, formatDateTime, formatTimeAgo, plural } from "../lib/format";
 import Chip from "../components/Chip";
+import ConfirmModal from "../components/ConfirmModal";
 import PageHeader from "../components/PageHeader";
 import SeatSlots from "../components/SeatSlots";
 import StatCard from "../components/StatCard";
 import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
 import type {
   AccessStatus,
+  AdminUsage,
   DomainVerifyStatus,
   OrderDomainStatus,
   OrderUserStatus,
+  PoolGoogleFacts,
   PoolWorkspace,
+  SaveLiveReport,
+  WorkspaceUser,
 } from "../api/types";
 
 type StatusView = { label: string; tone: DotTone };
@@ -52,18 +57,19 @@ const ACCESS: Record<AccessStatus | "unchecked", { label: string; tone: DotTone;
   ok: {
     label: "Working",
     tone: "ink",
-    meaning: "The stored admin works, so the system can act in this workspace",
+    meaning: "The stored admin works, so the system can get into this workspace",
   },
   admin_missing: {
-    label: "Admin missing",
+    label: "Admin not found",
     tone: "danger",
     meaning:
-      "Google no longer knows the stored admin. It was deleted or renamed, or the workspace is gone.",
+      "Google has no user with the stored admin email (deleted, renamed, or the workspace is gone), so the system can't get in",
   },
   dwd_missing: {
     label: "No API access",
     tone: "danger",
-    meaning: "The workspace never gave our service account its API scopes",
+    meaning:
+      "Google knows the admin, but this workspace hasn't given our service account API access (domain-wide delegation)",
   },
   not_admin: {
     label: "Not an admin",
@@ -90,6 +96,14 @@ const ACCESS: Record<AccessStatus | "unchecked", { label: string; tone: DotTone;
 /** Query key of a pool's stored audit. The Sync button refreshes it too (a sync re-checks access). */
 const auditKey = (poolId: string | undefined) => ["pool-audit", "pool", poolId] as const;
 
+/**
+ * Queries an audit of one pool can change: its stored audit, the pool lists (access
+ * status, client users) and the audit summaries. The pool's own usage is refreshed
+ * separately (its counts, domains and the "not in our records" notice).
+ */
+const touchedByAudit = ({ queryKey: [root] }: { queryKey: readonly unknown[] }) =>
+  root === "admin-pools" || root === "admins" || (typeof root === "string" && root.startsWith("pool-audit"));
+
 // Table cells line up with the card's 20px edge on the first and last column.
 const TH = "whitespace-nowrap px-4 py-2.5 font-medium first:pl-5 last:pr-5";
 const TD = "px-4 py-2.5 first:pl-5 last:pr-5";
@@ -108,6 +122,8 @@ function eventLabel(type: string): string {
 
 type Tab = "active" | "cancelled" | "all";
 type View = "domains" | "users" | "workspace";
+/** Where "save Google's data as our records" was started, for the button's spinner. */
+type SaveLiveFrom = "notice" | "users" | "live";
 
 export default function AdminPoolDetail() {
   const { id } = useParams<{ id: string }>();
@@ -153,6 +169,53 @@ export default function AdminPoolDetail() {
     },
   });
 
+  // Save what Google holds now as our records: a dry run first (the plan shown in
+  // the dialog), then the real run. Started from the "not in our records" notice,
+  // the empty Users tab or the live tab.
+  const [saveLiveOpen, setSaveLiveOpen] = useState(false);
+  const [saveLiveFrom, setSaveLiveFrom] = useState<SaveLiveFrom>("live");
+  // Both runs take the pool id as their variable: the real run goes to the pool the
+  // plan was made for, even if this page has moved to another pool since.
+  const saveLivePlan = useMutation({
+    mutationFn: (poolId: string) => poolAudit.saveLive(poolId, true),
+    // Planning re-reads the workspace (an audit), which refreshes the stored audit,
+    // the counts and the access status.
+    onSettled: (_data, _error, poolId) => {
+      qc.invalidateQueries({ queryKey: ["admin-usage", poolId] });
+      qc.invalidateQueries({ predicate: touchedByAudit });
+    },
+  });
+  const saveLiveApply = useMutation({
+    mutationFn: (poolId: string) => poolAudit.saveLive(poolId, false),
+    // Records, seats (and so bills), the journal and the pool lists changed, and an
+    // import adds a client and an order: refresh everything except the live Google
+    // read, which saving doesn't change.
+    onSuccess: () =>
+      qc.invalidateQueries({ predicate: ({ queryKey: [root] }) => root !== "admin-workspace-users" }),
+  });
+  const startSaveLive = (from: SaveLiveFrom) => {
+    setSaveLiveFrom(from);
+    saveLiveApply.reset();
+    // The dialog opens from this call's callback, which a reset (below) cancels, so
+    // a plan still running when the page moves to another pool never shows there.
+    saveLivePlan.mutate(id!, { onSettled: () => setSaveLiveOpen(true) });
+  };
+  const applySaveLive = () => {
+    if (saveLivePlan.variables) saveLiveApply.mutate(saveLivePlan.variables);
+  };
+  const closeSaveLive = () => {
+    setSaveLiveOpen(false);
+    saveLivePlan.reset();
+    saveLiveApply.reset();
+  };
+  // A plan belongs to one pool: drop it when this page moves to another pool (the
+  // route keeps the page mounted). reset is stable, so only the id matters.
+  useEffect(() => {
+    setSaveLiveOpen(false);
+    saveLivePlan.reset();
+    saveLiveApply.reset();
+  }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
+
   if (usage.isLoading) {
     return <div className="py-12 text-center text-body text-text-muted">Loading pool…</div>;
   }
@@ -173,9 +236,44 @@ export default function AdminPoolDetail() {
         ? u.users.filter((x) => x.status === "deleted")
         : u.users;
 
-  const totalSeats = u.admin.totalLicenses;
-  const usedSeats = u.stats.activeUsers;
-  const freeSeats = totalSeats - usedSeats;
+  // Seats come from Google (the last license sync), as on the Admin pools list; the
+  // domain and user tables below are our own records.
+  const g = u.google;
+  const primaryDomain = g?.primaryDomain ?? null;
+  const isPrimary = (domain: string) =>
+    primaryDomain !== null && domain.toLowerCase() === primaryDomain.toLowerCase();
+  // The workspace's primary domain gets a row of its own when no record shows it (e.g. an
+  // empty recycled pool), except under "Cancelled".
+  const primaryRow =
+    primaryDomain !== null && tab !== "cancelled" && !filteredDomains.some((d) => isPrimary(d.domain))
+      ? (g?.workspaceDomains.find((d) => isPrimary(d.domain)) ?? {
+          domain: primaryDomain,
+          isPrimary: true,
+          verified: true,
+        })
+      : null;
+  // Users Google counts besides our admin that no record of ours has.
+  const unrecorded = g?.clientUsers != null ? Math.max(0, g.clientUsers - u.stats.activeUsers) : 0;
+
+  /** "Import them": plan saving Google's users as our records (admins only). */
+  const importButton = (from: SaveLiveFrom) => {
+    const pending = saveLivePlan.isPending && saveLiveFrom === from;
+    return (
+      <button
+        type="button"
+        className="btn-secondary h-8 px-3"
+        onClick={() => startSaveLive(from)}
+        disabled={saveLivePlan.isPending || saveLiveApply.isPending}
+      >
+        {pending && (
+          <span className="material-symbols-outlined spinner text-text-muted" aria-hidden>
+            progress_activity
+          </span>
+        )}
+        {pending ? "Reading Google…" : "Import them"}
+      </button>
+    );
+  };
 
   return (
     <div>
@@ -227,16 +325,7 @@ export default function AdminPoolDetail() {
           </>
         }
       >
-        <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body">
-          <SeatSlots used={usedSeats} total={totalSeats} />
-          <span className="tabular-nums text-text-primary">
-            {formatCount(usedSeats)} of {formatCount(totalSeats)} {totalSeats === 1 ? "seat" : "seats"} in use
-          </span>
-          <span className="text-text-muted" aria-hidden>
-            ·
-          </span>
-          <span className="tabular-nums text-text-secondary">{formatCount(freeSeats)} free</span>
-        </div>
+        <SeatLine g={g} total={g?.totalLicenses ?? u.admin.totalLicenses} />
         <dl className="mt-2 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-[13px]">
           <Meta label="Admin">
             <span className="font-mono">{u.admin.primaryEmail}</span>
@@ -285,19 +374,42 @@ export default function AdminPoolDetail() {
       </PageHeader>
 
       <div className="flex flex-col gap-6">
+        {unrecorded > 0 && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center gap-x-4 gap-y-3 rounded-lg border border-border-base bg-bg-surface px-4 py-3"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-3">
+              <span className="flex h-5 shrink-0 items-center" aria-hidden>
+                <span className={`h-1.5 w-1.5 rounded-full ${DOT_CLASS.warning}`} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-body text-text-primary">
+                  Google has {plural(unrecorded, "client user")} that {unrecorded === 1 ? "isn't" : "aren't"} in
+                  our records
+                </div>
+                <div className="text-caption text-text-muted">
+                  They were in the workspace before it was added here, or were added in Google directly
+                </div>
+              </div>
+            </div>
+            {perm.isAdmin && importButton("notice")}
+          </div>
+        )}
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <StatCard
-            label="Active domains"
+            label="Recorded domains"
             value={formatCount(u.stats.activeDomains)}
             hint={`${formatCount(u.stats.cancelledDomains)} cancelled`}
           />
           <StatCard
-            label="Active users"
+            label="Recorded users"
             value={formatCount(u.stats.activeUsers)}
             hint={`${formatCount(u.stats.cancelledUsers)} cancelled`}
           />
           <StatCard
-            label="Active clients"
+            label="Clients"
             value={formatCount(u.stats.uniqueClientsActive)}
             hint="One pool holds one client"
           />
@@ -363,12 +475,12 @@ export default function AdminPoolDetail() {
             <div role="tablist" aria-label="Pool records" className="flex gap-6">
               <TabBtn
                 label="Domains"
-                count={filteredDomains.length}
+                count={filteredDomains.length + (primaryRow ? 1 : 0)}
                 active={view === "domains"}
                 onClick={() => setView("domains")}
               />
               <TabBtn
-                label="Order users"
+                label="Users"
                 count={filteredUsers.length}
                 active={view === "users"}
                 onClick={() => setView("users")}
@@ -401,11 +513,23 @@ export default function AdminPoolDetail() {
           )}
         </section>
       </div>
+
+      <SaveLiveModal
+        open={saveLiveOpen}
+        plan={saveLivePlan.data}
+        planError={saveLivePlan.error}
+        result={saveLiveApply.data}
+        applying={saveLiveApply.isPending}
+        applyError={saveLiveApply.error}
+        primaryDomain={primaryDomain}
+        onApply={applySaveLive}
+        onClose={closeSaveLive}
+      />
     </div>
   );
 
-  function DomainsTable({ rows }: { rows: typeof u.domains }) {
-    if (rows.length === 0) {
+  function DomainsTable({ rows }: { rows: AdminUsage["domains"] }) {
+    if (rows.length === 0 && !primaryRow) {
       return <div className="py-12 text-center text-body text-text-muted">No domains</div>;
     }
     return (
@@ -427,12 +551,44 @@ export default function AdminPoolDetail() {
             </tr>
           </thead>
           <tbody className="divide-y divide-border-base text-body text-text-primary">
+            {primaryRow && (
+              <tr
+                className="bg-bg-muted/40"
+                title="This workspace's primary domain in Google. No order of ours records it."
+              >
+                <td className={TD}>
+                  <span className="inline-flex items-center gap-2">
+                    <span className="font-mono text-[13px] text-text-secondary">{primaryRow.domain}</span>
+                    <Chip>Primary</Chip>
+                  </span>
+                </td>
+                <td className={`${TD} text-[13px] text-text-muted`}>Workspace primary domain</td>
+                <td className={`${TD} text-text-muted`}>—</td>
+                <td className={`${TD} text-right text-text-muted`}>—</td>
+                <td className={`${TD} text-text-muted`}>—</td>
+                <td className={TD}>
+                  <StatusDot tone={primaryRow.verified ? "success" : "warning"} className="text-text-secondary">
+                    {primaryRow.verified ? "Verified" : "Not verified"}
+                  </StatusDot>
+                </td>
+                <td className={`${TD} text-caption text-text-muted`}>—</td>
+                <td className={`${TD} text-caption text-text-muted`}>—</td>
+                <td className={`${TD} text-right text-text-muted`}>—</td>
+              </tr>
+            )}
             {rows.map((d) => {
               const status = statusView(DOMAIN_STATUS, d.status);
               const verify = statusView(VERIFY_STATUS, d.verificationStatus);
               return (
                 <tr key={d.id} className={ROW}>
-                  <td className={`${TD} font-mono text-[13px]`}>{d.domain}</td>
+                  <td className={TD}>
+                    <span className="inline-flex items-center gap-2">
+                      <span className="font-mono text-[13px]">{d.domain}</span>
+                      {isPrimary(d.domain) && (
+                        <Chip title="The workspace's primary domain in Google">Primary</Chip>
+                      )}
+                    </span>
+                  </td>
                   <td className={TD}>
                     <Link to={`/clients/${d.order.client.id}`} className={NAME_LINK}>
                       {d.order.client.fullName}
@@ -472,6 +628,20 @@ export default function AdminPoolDetail() {
   }
 
   function UsersTable({ rows }: { rows: typeof u.users }) {
+    if (rows.length === 0 && tab !== "cancelled" && unrecorded > 0) {
+      // Not "No users": Google has users here that were never recorded.
+      return (
+        <div className="flex flex-col items-center gap-1 px-5 py-12 text-center">
+          <div className="text-body text-text-secondary">No users in our records yet</div>
+          <p className="max-w-xl text-caption text-text-muted">
+            Google has {plural(unrecorded, "client user")} in this workspace that{" "}
+            {unrecorded === 1 ? "isn't" : "aren't"} recorded here. Workspace users (live) shows{" "}
+            {unrecorded === 1 ? "it" : "them"}.
+          </p>
+          {perm.isAdmin && <div className="mt-3">{importButton("users")}</div>}
+        </div>
+      );
+    }
     if (rows.length === 0) {
       return <div className="py-12 text-center text-body text-text-muted">No users</div>;
     }
@@ -548,21 +718,55 @@ export default function AdminPoolDetail() {
     }
     const d = workspace.data;
     if (!d) return null;
+    // Counted the way the header counts: client users, plus our admin's seat when it
+    // holds one (a recycled pool's admin lives on the system sub-domain and holds none).
+    // The API marks our own accounts (operator, console login, a legacy placeholder
+    // admin) and counts the used seats like the license sync; an older API doesn't,
+    // so fall back to the stored admin email and the last sync's split.
+    const operator = u.admin.impersonationEmail.toLowerCase();
+    const isOurs = (x: WorkspaceUser) => x.isOurAdmin ?? x.primaryEmail.toLowerCase() === operator;
+    const clientsLive = d.users.filter((x) => !isOurs(x)).length;
+    const usedLive =
+      d.used ?? clientsLive + (clientsLive < d.users.length ? (g?.ourAdminSeat ?? 1) : 0);
+    const oursLive = Math.max(0, Math.min(1, usedLive - clientsLive));
+    const savePending = saveLivePlan.isPending && saveLiveFrom === "live";
     return (
       <div>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-b border-border-base px-5 py-3 text-[13px]">
-          <SeatSlots used={d.total} total={d.totalLicenses} />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-base px-5 py-3 text-[13px]">
+          <SeatSlots used={usedLive} total={d.totalLicenses} ours={oursLive} />
           <span className="tabular-nums text-text-primary">
-            {formatCount(d.total)} of {formatCount(d.totalLicenses)} seats actually used
+            {formatCount(usedLive)} of {plural(d.totalLicenses, "seat")} used
           </span>
-          <span className="text-text-muted" aria-hidden>
-            ·
+          <Dot />
+          <span
+            className="tabular-nums text-text-secondary"
+            title={oursLive === 0 && clientsLive < d.users.length ? OUR_ADMIN_NO_SEAT : undefined}
+          >
+            {plural(clientsLive, "client user")}
+            {oursLive === 1 && " + our admin"}
           </span>
-          <span className="tabular-nums text-text-secondary">{formatCount(d.free)} free</span>
-          <span className="text-text-muted" aria-hidden>
-            ·
+          <Dot />
+          <span className="tabular-nums text-text-secondary">
+            {formatCount(Math.max(0, d.totalLicenses - usedLive))} free
           </span>
+          <Dot />
           <span className="text-text-muted">Live from Google, not saved</span>
+          {perm.isAdmin && (
+            <button
+              type="button"
+              className="btn-secondary ml-auto h-8 px-3"
+              title="Save these users and the workspace's domains as our records"
+              onClick={() => startSaveLive("live")}
+              disabled={saveLivePlan.isPending || saveLiveApply.isPending}
+            >
+              {savePending && (
+                <span className="material-symbols-outlined spinner text-text-muted" aria-hidden>
+                  progress_activity
+                </span>
+              )}
+              {savePending ? "Reading Google…" : "Save as our records"}
+            </button>
+          )}
         </div>
         <div className="overflow-x-auto">
           <table className="dense-table w-full border-collapse text-left">
@@ -578,11 +782,18 @@ export default function AdminPoolDetail() {
             </thead>
             <tbody className="divide-y divide-border-base text-body text-text-primary">
               {d.users.map((wu) => (
-                <tr key={wu.primaryEmail} className={ROW}>
+                <tr
+                  key={wu.primaryEmail}
+                  className={isOurs(wu) ? "bg-bg-muted/50 transition-colors duration-150 ease-out" : ROW}
+                >
                   <td className={`${TD} font-mono text-[13px]`}>{wu.primaryEmail}</td>
                   <td className={TD}>{wu.fullName ?? <span className="text-text-muted">—</span>}</td>
                   <td className={TD}>
-                    {wu.isAdmin ? <Chip>Admin</Chip> : <span className="text-text-muted">—</span>}
+                    <div className="flex flex-wrap gap-1">
+                      {isOurs(wu) && <Chip>Our admin</Chip>}
+                      {wu.isAdmin && <Chip>Super admin</Chip>}
+                      {!isOurs(wu) && !wu.isAdmin && <span className="text-text-muted">—</span>}
+                    </div>
                   </td>
                   <td className={TD}>
                     {wu.suspended ? (
@@ -626,6 +837,317 @@ function Meta({ label, children }: { label: string; children: ReactNode }) {
     <div className="flex items-baseline gap-1.5">
       <dt className="text-text-muted">{label}</dt>
       <dd className="text-text-secondary">{children}</dd>
+    </div>
+  );
+}
+
+const OUR_ADMIN_NO_SEAT =
+  "Our admin holds none of the purchased seats here (a recycled pool's admin lives on its system sub-domain)";
+
+/** The "·" between the parts of a line. */
+function Dot() {
+  return (
+    <span className="text-text-muted" aria-hidden>
+      ·
+    </span>
+  );
+}
+
+/**
+ * The header's seat line, from Google's count at the last license sync: the same
+ * numbers as the Admin pools list. Filled slots are client users, the blue slot is
+ * our admin, hollow slots are free.
+ */
+function SeatLine({ g, total }: { g: PoolGoogleFacts | undefined; total: number }) {
+  const used = g?.usedLicenses ?? null;
+  if (used === null) {
+    // Why nothing is counted: the system can't get in, or no sync has run yet.
+    const access = g?.accessStatus ?? null;
+    const why =
+      access === null || access === "ok"
+        ? null
+        : access === "error"
+          ? "the last check failed"
+          : `the system can't get into this workspace (${ACCESS[access]?.label ?? access})`;
+    return (
+      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body">
+        <SeatSlots used={null} total={total} />
+        <span className="text-text-secondary">{why ? `Seats not counted: ${why}` : "Seats not counted yet"}</span>
+        <Dot />
+        <span className="tabular-nums text-text-muted">{plural(total, "seat")} purchased</span>
+      </div>
+    );
+  }
+  const ours = g?.ourAdminSeat ?? null;
+  const clients = g?.clientUsers ?? null;
+  const free = g?.freeLicenses ?? Math.max(0, total - used);
+  return (
+    <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body">
+      <SeatSlots used={used} total={total} ours={ours} />
+      <span className="tabular-nums text-text-primary">
+        {formatCount(used)} of {plural(total, "seat")} used
+      </span>
+      {clients !== null && (
+        <>
+          <Dot />
+          <span className="tabular-nums text-text-secondary" title={ours === 0 ? OUR_ADMIN_NO_SEAT : undefined}>
+            {plural(clients, "client user")}
+            {ours === 1 && " + our admin"}
+          </span>
+        </>
+      )}
+      <Dot />
+      <span className="tabular-nums text-text-secondary">{formatCount(free)} free</span>
+      {used > total && (
+        <>
+          <Dot />
+          <span className="tabular-nums text-status-warning-text">{formatCount(used - total)} over</span>
+        </>
+      )}
+      {g?.syncedAt && (
+        <>
+          <Dot />
+          <span className="text-caption text-text-muted" title={`Last license sync ${formatDateTime(g.syncedAt)}`}>
+            Counted in Google {formatTimeAgo(g.syncedAt)}
+          </span>
+        </>
+      )}
+    </div>
+  );
+}
+
+// ── Save Google's data as our records ────────────────────────────────────────
+
+const SAVE_LIVE_TITLE: Record<SaveLiveReport["mode"], string> = {
+  import: "Import from Google",
+  update: "Save Google's data as our records",
+  nothing: "Nothing to save",
+  busy: "Try again in a moment",
+  no_access: "Can't read this workspace",
+};
+
+function changeCount(r: SaveLiveReport): number {
+  return r.added.length + r.renamed.length + r.removed.length + r.newDomains.length + r.seatChanges.length;
+}
+
+/**
+ * The plan of a dry run, then the result of the real run. Import and update plans
+ * can be applied; "nothing", "busy" and "no_access" only say why there is nothing to do.
+ */
+function SaveLiveModal({
+  open,
+  plan,
+  planError,
+  result,
+  applying,
+  applyError,
+  primaryDomain,
+  onApply,
+  onClose,
+}: {
+  open: boolean;
+  plan: SaveLiveReport | undefined;
+  planError: unknown;
+  result: SaveLiveReport | undefined;
+  applying: boolean;
+  applyError: unknown;
+  primaryDomain: string | null;
+  onApply: () => void;
+  onClose: () => void;
+}) {
+  if (!open) return null;
+  if (!plan) {
+    return (
+      <ConfirmModal
+        open
+        title="Couldn't read Google"
+        message={
+          planError && isTimeout(planError)
+            ? "Google is taking longer than usual to answer. Try again in a minute."
+            : planError
+              ? apiError(planError)
+              : "No answer from the server. Try again."
+        }
+        hideConfirm
+        onConfirm={onClose}
+        onClose={onClose}
+      />
+    );
+  }
+  const done = result !== undefined;
+  const canApply = !done && (plan.mode === "import" || (plan.mode === "update" && changeCount(plan) > 0));
+  // The real run can still find nothing to do, or the pool busy, if things changed since
+  // the plan (or an import failed); its message says why.
+  const title = !done
+    ? SAVE_LIVE_TITLE[plan.mode]
+    : result.mode === "import"
+      ? "Imported into our records"
+      : result.mode === "update"
+        ? "Saved to our records"
+        : result.mode === "nothing"
+          ? "Nothing was saved"
+          : SAVE_LIVE_TITLE[result.mode];
+  const confirmLabel =
+    plan.mode === "import"
+      ? plan.added.length > 0
+        ? `Import ${plural(plan.added.length, "user")}`
+        : "Import"
+      : "Save changes";
+  return (
+    <ConfirmModal
+      open
+      title={title}
+      message={<SaveLiveSummary report={result ?? plan} done={done} primaryDomain={primaryDomain} />}
+      confirmLabel={confirmLabel}
+      confirmTone="primary"
+      hideConfirm={!canApply}
+      busy={applying}
+      errorMessage={
+        applyError
+          ? isTimeout(applyError)
+            ? "This is taking longer than usual and may still finish. Close this and reload the page in a minute."
+            : `Could not save: ${apiError(applyError)}`
+          : null
+      }
+      onConfirm={onApply}
+      onClose={onClose}
+    />
+  );
+}
+
+function SaveLiveSummary({
+  report,
+  done,
+  primaryDomain,
+}: {
+  report: SaveLiveReport;
+  done: boolean;
+  primaryDomain: string | null;
+}) {
+  const client = report.mode === "import" ? report.adopt?.plan[0] : undefined;
+  // Pools an import left out; a "nothing" answer already gives the reason in its message.
+  const notImported = report.mode === "import" ? (report.adopt?.skipped ?? []) : [];
+  const mono = "font-mono text-[13px] text-text-primary";
+  const sections: Array<{ key: string; title: string; note?: string; rows: ReactNode[] }> = [
+    {
+      key: "added",
+      title: done ? "Added" : "To add",
+      rows: report.added.map((x) => (
+        <>
+          <span className={mono}>{x.email}</span>
+          {x.fullName && <span className="text-caption text-text-muted">{x.fullName}</span>}
+        </>
+      )),
+    },
+    {
+      key: "renamed",
+      title: done ? "Renamed" : "To rename",
+      note: "Renamed in Google",
+      rows: report.renamed.map((x) =>
+        x.from === x.to ? (
+          // only the name changed
+          <>
+            <span className={mono}>{x.to}</span>
+            {x.fullName && <span className="text-caption text-text-muted">Name: {x.fullName}</span>}
+          </>
+        ) : (
+          <>
+            <span className={mono}>
+              {x.from} <span className="text-text-muted">→</span> {x.to}
+            </span>
+            {x.fullName && <span className="text-caption text-text-muted">{x.fullName}</span>}
+          </>
+        ),
+      ),
+    },
+    {
+      key: "removed",
+      title: done ? "Removed" : "To remove",
+      note: "Not in Google any more",
+      rows: report.removed.map((x) => <span className={mono}>{x.email}</span>),
+    },
+    {
+      key: "domains",
+      title: done ? "Domains added" : "Domains to add",
+      rows: report.newDomains.map((d) => (
+        <>
+          <span className={mono}>{d}</span>
+          {primaryDomain !== null && d.toLowerCase() === primaryDomain.toLowerCase() && <Chip>Primary</Chip>}
+        </>
+      )),
+    },
+    {
+      key: "seats",
+      title: "Seat changes",
+      rows: report.seatChanges.map((x) => (
+        <>
+          <span className={mono}>{x.orderNumber}</span>
+          <span className="text-[13px] tabular-nums text-text-secondary">
+            {formatCount(x.from)} <span className="text-text-muted">→</span> {plural(x.to, "seat")}
+          </span>
+        </>
+      )),
+    },
+    {
+      key: "unrecordable",
+      title: "Can't be recorded",
+      note: "Left as they are",
+      rows: (report.skipped ?? []).map((x) => (
+        <>
+          <span className={mono}>{x.email}</span>
+          <span className="text-caption text-status-warning-text">{x.reason}</span>
+        </>
+      )),
+    },
+    {
+      key: "not-imported",
+      title: "Not imported",
+      rows: notImported.map((x) => (
+        <>
+          <span className="text-[13px] text-text-primary">{x.pool}</span>
+          <span className="text-caption text-status-warning-text">{x.reason}</span>
+        </>
+      )),
+    },
+  ].filter((s) => s.rows.length > 0);
+
+  return (
+    <div className="flex flex-col gap-4">
+      <p>{report.message}</p>
+      {client && (
+        <p className="text-[13px]">
+          {/* adopt.clients counts the new clients; one pool makes at most one */}
+          {(report.adopt?.clients ?? 0) > 0 ? "New client" : "Existing client"} <strong>{client.client}</strong>{" "}
+          <span className="font-mono text-text-secondary">{client.email}</span>
+        </p>
+      )}
+      {sections.length > 0 && (
+        <div className="max-h-[50vh] overflow-y-auto rounded-lg border border-border-base">
+          {sections.map((s, i) => (
+            <section key={s.key} className={i > 0 ? "border-t border-border-base" : ""}>
+              <h3 className="flex items-baseline gap-2 bg-bg-muted px-3 py-1.5 text-[12px] font-medium text-text-secondary">
+                {s.title}
+                <span className="font-normal tabular-nums text-text-muted">{formatCount(s.rows.length)}</span>
+                {s.note && <span className="ml-auto font-normal text-text-muted">{s.note}</span>}
+              </h3>
+              <ul className="divide-y divide-border-base">
+                {s.rows.map((row, j) => (
+                  <li key={j} className="flex flex-wrap items-baseline justify-between gap-x-3 px-3 py-1.5">
+                    {row}
+                  </li>
+                ))}
+              </ul>
+            </section>
+          ))}
+        </div>
+      )}
+      {!done && (report.mode === "import" || report.mode === "update") && (
+        <p className="text-caption text-text-muted">
+          This only reads Google; nothing changes there.
+          {report.mode === "import" &&
+            " The new order is marked paid, since its billing was handled outside the system."}
+        </p>
+      )}
     </div>
   );
 }
@@ -755,9 +1277,11 @@ function PoolAuditCard({
     mutationFn: () => poolAudit.runOne(poolId),
     onSuccess: (fresh) => {
       qc.setQueryData(auditKey(poolId), fresh);
-      // The journal may have an "access lost / restored" entry now, and pool lists
-      // and audit summaries show this pool's access status.
+      // The journal may have an "access lost / restored" entry now, pool lists and
+      // audit summaries show this pool's access status, and the page's usage carries
+      // the client-user count and the domains (header, notice, primary domain).
       qc.invalidateQueries({ queryKey: ["admin-events", poolId] });
+      qc.invalidateQueries({ queryKey: ["admin-usage", poolId] });
       qc.invalidateQueries({
         predicate: ({ queryKey: [root, sub] }) =>
           root === "admin-pools" ||

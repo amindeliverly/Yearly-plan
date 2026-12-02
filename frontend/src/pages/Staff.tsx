@@ -309,6 +309,7 @@ export default function Staff() {
               <div>
                 <label htmlFor="staff-email" className="label">
                   Google email
+                  <span className="req" aria-hidden>*</span>
                 </label>
                 <input
                   id="staff-email"
@@ -334,6 +335,7 @@ export default function Staff() {
               <div>
                 <label htmlFor="staff-role" className="label">
                   Role
+                  <span className="req" aria-hidden>*</span>
                 </label>
                 <select
                   id="staff-role"

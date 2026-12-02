@@ -207,6 +207,7 @@ export default function Proxies() {
             <div className="col-span-2">
               <label htmlFor="px-host" className="label">
                 Host
+                <span className="req" aria-hidden>*</span>
               </label>
               <input
                 id="px-host"
@@ -218,6 +219,7 @@ export default function Proxies() {
             <div>
               <label htmlFor="px-port" className="label">
                 Port
+                <span className="req" aria-hidden>*</span>
               </label>
               <input
                 id="px-port"

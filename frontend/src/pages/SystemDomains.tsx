@@ -165,6 +165,7 @@ export default function SystemDomains() {
           <div className="min-w-[220px] flex-1">
             <label htmlFor="sd-domain" className="label">
               Domain
+              <span className="req" aria-hidden>*</span>
             </label>
             <input
               id="sd-domain"

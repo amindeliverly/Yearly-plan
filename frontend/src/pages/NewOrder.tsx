@@ -7,7 +7,7 @@ import { admins, billing, clients, employees, orders } from "../api/endpoints";
 import type { AccessStatus, ManualPaymentGateway, PaymentMethod, PoolCandidate } from "../api/types";
 import Chip from "../components/Chip";
 import PageHeader from "../components/PageHeader";
-import SeatSlots from "../components/SeatSlots";
+import SeatSlots, { ourAdminSeat } from "../components/SeatSlots";
 import StatusDot from "../components/StatusDot";
 import { formatPrice, plural } from "../lib/format";
 
@@ -50,7 +50,7 @@ interface CsvRow {
 
 const ACCESS_LABEL: Record<AccessStatus, string> = {
   ok: "Working",
-  admin_missing: "Admin missing",
+  admin_missing: "Admin not found",
   dwd_missing: "No API access",
   not_admin: "Not an admin",
   suspended: "Suspended",
@@ -92,7 +92,7 @@ function choiceClass(selected: boolean): string {
     : "btn-secondary w-full";
 }
 
-/** A form field: sentence-case label (a quiet asterisk when required), the control, an optional hint. */
+/** A form field: sentence-case label (a red asterisk when required), the control, an optional hint. */
 function Field({
   label,
   required,
@@ -112,8 +112,7 @@ function Field({
         <span className="label">
           {label}
           {required && (
-            <span className="text-text-muted" aria-hidden>
-              {" "}
+            <span className="req" aria-hidden>
               *
             </span>
           )}
@@ -313,7 +312,11 @@ function PoolNotice({
           {pool.displayName} · {pool.domain}
         </span>
         <span className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums">
-          <SeatSlots used={pool.totalLicenses - pool.freeLicenses} total={pool.totalLicenses} />
+          <SeatSlots
+            used={pool.totalLicenses - pool.freeLicenses}
+            total={pool.totalLicenses}
+            ours={ourAdminSeat(pool.totalLicenses - pool.freeLicenses, pool.workspaceUserCount)}
+          />
           {pool.freeLicenses.toLocaleString()} free
         </span>
         {pool.sameClient && <span>· this client's pool</span>}

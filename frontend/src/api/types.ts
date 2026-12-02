@@ -56,6 +56,8 @@ export interface AdminAccount {
   access_error?: string | null;
   /** users in Google other than our operator admin */
   workspace_user_count?: number | null;
+  /** the same count under its console name, "client users" (newer API) */
+  client_users?: number | null;
   /** super-admins in Google other than our operator admin */
   workspace_admin_count?: number | null;
 }
@@ -152,6 +154,13 @@ export interface PoolWorkspaceUserRow {
   auditedAt: string;
 }
 
+/** A domain of a pool's workspace, as the last audit found it in Google. */
+export interface WorkspaceDomain {
+  domain: string;
+  isPrimary: boolean;
+  verified: boolean;
+}
+
 export interface PoolWorkspace {
   id: string;
   displayName: string;
@@ -161,9 +170,58 @@ export interface PoolWorkspace {
   accessError: string | null;
   workspaceUserCount: number | null;
   workspaceAdminCount: number | null;
-  workspaceDomains: Array<{ domain: string; isPrimary: boolean; verified: boolean }>;
+  workspaceDomains: WorkspaceDomain[];
   /** from the last successful audit; kept when a later audit fails */
   users: PoolWorkspaceUserRow[];
+}
+
+/**
+ * A pool as Google counts it (last license sync and audit), next to our own
+ * records in AdminUsage. Same numbers as the Admin pools list.
+ */
+export interface PoolGoogleFacts {
+  totalLicenses: number;
+  /** seats used per the last license sync: client users plus our admin when it holds a seat */
+  usedLicenses: number | null;
+  freeLicenses: number | null;
+  syncedAt: string | null;
+  /** users in Google besides our admin (workspaceUserCount) */
+  clientUsers: number | null;
+  /** 1 when our admin holds one of the used seats, 0 when it doesn't, null when unknown */
+  ourAdminSeat: 0 | 1 | null;
+  accessStatus: AccessStatus | null;
+  accessCheckedAt: string | null;
+  /** the workspace's primary domain, from the last audit */
+  primaryDomain: string | null;
+  workspaceDomains: WorkspaceDomain[];
+}
+
+/**
+ * POST /api/pool-audit/pools/:id/save-live: what Google holds now, saved as our
+ * records for one pool. A dry run (the default) only plans.
+ *   import    — the pool has no records yet: create a client and an order for its users
+ *   update    — bring the pool's records up to date with Google
+ *   nothing   — our records already match Google
+ *   busy      — something else is changing this pool right now; try again later
+ *   no_access — the system can't get into this workspace
+ */
+export type SaveLiveMode = "import" | "update" | "nothing" | "busy" | "no_access";
+
+export interface SaveLiveReport {
+  dryRun: boolean;
+  mode: SaveLiveMode;
+  /** one plain sentence for the UI, no trailing period */
+  message: string;
+  added: Array<{ email: string; fullName: string | null; domain: string }>;
+  /** from === to when only the name changed */
+  renamed: Array<{ from: string; to: string; fullName: string | null }>;
+  removed: Array<{ email: string }>;
+  newDomains: string[];
+  seatChanges: Array<{ orderNumber: string; from: number; to: number }>;
+  /** Google users that can't be recorded on this pool, and why */
+  skipped?: Array<{ email: string; reason: string }>;
+  /** the client and order an import creates (mode "import") */
+  adopt?: AdoptReport;
 }
 
 export interface AdoptReport {
@@ -183,13 +241,21 @@ export interface WorkspaceUser {
   fullName: string | null;
   suspended: boolean;
   isAdmin: boolean;
+  /** our operator admin (or a legacy placeholder admin), not a client user; absent from an older API */
+  isOurAdmin?: boolean;
   lastLoginTime: string | null;
   creationTime: string | null;
 }
 
 export interface WorkspaceUsersResult {
   ok: true;
+  /** every user in Google, our admin included */
   total: number;
+  /**
+   * seats used, counted like the license sync (our admin holds none on a recycled
+   * pool); absent from an older API
+   */
+  used?: number;
   totalLicenses: number;
   free: number;
   customerId: string;
@@ -507,6 +573,11 @@ export interface AdminUsage {
       client: { id: string; fullName: string; email: string; companyName: string | null };
     };
   }>;
+  /**
+   * The pool as Google counts it. Optional only so a page served by an older API
+   * still renders; the current API always sends it.
+   */
+  google?: PoolGoogleFacts;
 }
 
 export type DomainKind = "admin_pool" | "client_order";
