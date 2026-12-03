@@ -220,22 +220,27 @@ const detectSchema = z.object({ domain: z.string().min(3) });
 
 /**
  * Scan all active admin pools to find whether the given domain is already
- * registered in one of them. Returns the matching pool if found.
+ * registered in one of them, as a domain or a domain alias. Returns the matching
+ * pool if found.
  *
  * Useful when staff is creating an order: if a domain is already in pool X,
  * the order should target pool X instead of trying to add it again somewhere.
+ *
+ * Each pool's own domain list is read and searched. domains.get is not used: for a
+ * domain that another Google Workspace holds, Google refuses it with 403 "Not
+ * Authorized" instead of 404, so almost every pool read as "could not be checked".
+ * Asks every active pool in Google; can take minutes, so it can run as a background job.
  */
-/** Asks every active pool in Google; can take minutes, so it can run as a background job. */
 export async function detectDomainController(req: Request): Promise<HandlerReply> {
   const { domain } = detectSchema.parse(req.body);
-  const lower = domain.toLowerCase();
+  const lower = domain.trim().toLowerCase();
 
   const admins = await prisma.adminAccount.findMany({
     where: { status: "active" },
     select: { id: true, displayName: true, domain: true, impersonationEmail: true, customerId: true },
   });
 
-  // Try domains.get on each pool with limited concurrency
+  // Read each pool's domains with limited concurrency
   const concurrency = 8;
   const matches: Array<{ adminId: string; displayName: string; verified: boolean }> = [];
   const errors: Array<{ adminId: string; displayName: string; error: string }> = [];
@@ -247,26 +252,29 @@ export async function detectDomainController(req: Request): Promise<HandlerReply
       const a = admins[i]!;
       try {
         const result = await callGoogleApi(a.impersonationEmail, async ({ directory }) => {
-          return directory.domains.get({
+          return directory.domains.list({
             customer: a.customerId ?? "my_customer",
-            domainName: lower,
+            fields: "domains(domainName,verified,domainAliases(domainAliasName,verified))",
           });
         });
-        matches.push({
-          adminId: a.id,
-          displayName: a.displayName,
-          verified: result.data.verified === true,
-        });
+        for (const d of result.data.domains ?? []) {
+          const alias = d.domainAliases?.find((x) => x.domainAliasName?.toLowerCase() === lower);
+          if (d.domainName?.toLowerCase() === lower || alias) {
+            matches.push({
+              adminId: a.id,
+              displayName: a.displayName,
+              verified: (alias ? alias.verified : d.verified) === true,
+            });
+            break;
+          }
+        }
       } catch (err) {
         const e = err as { message?: string };
-        const status = googleStatus(err);
-        if (status !== 404) {
-          errors.push({
-            adminId: a.id,
-            displayName: a.displayName,
-            error: e.message ?? `status ${status}`,
-          });
-        }
+        errors.push({
+          adminId: a.id,
+          displayName: a.displayName,
+          error: e.message ?? `status ${googleStatus(err) ?? "unknown"}`,
+        });
       }
     }
   }
