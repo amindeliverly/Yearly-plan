@@ -19,13 +19,14 @@ import {
 } from "./admin.controller.js";
 import { requireAuth, requireRole } from "../auth/auth.middleware.js";
 import { asyncHandler } from "../../lib/asyncHandler.js";
+import { longRunning } from "../../lib/consoleJobs.js";
 
 export const adminRouter = Router();
 
 adminRouter.use(requireAuth);
 
 adminRouter.get("/", requireRole("read_only"), asyncHandler(listAdminsController));
-adminRouter.post("/detect-domain", requireRole("support"), asyncHandler(detectDomainController));
+adminRouter.post("/detect-domain", requireRole("support"), longRunning("detect-domain", detectDomainController));
 adminRouter.post("/verify", requireRole("admin"), asyncHandler(verifyAdminController));
 // Pools a client can be placed in (New Order picker). Must stay above "/:id".
 adminRouter.get("/candidates", requireRole("support"), asyncHandler(listPoolCandidatesController));
@@ -37,7 +38,7 @@ adminRouter.get("/:id/workspace-users", requireRole("read_only"), asyncHandler(l
 adminRouter.get("/:id/events", requireRole("read_only"), asyncHandler(listPoolEventsController));
 adminRouter.post("/:id/rotate-placeholder", requireRole("admin"), asyncHandler(rotatePoolController));
 adminRouter.post("/", requireRole("admin"), asyncHandler(createAdminController));
-adminRouter.post("/bulk-import", requireRole("admin"), asyncHandler(bulkImportController));
+adminRouter.post("/bulk-import", requireRole("admin"), longRunning("bulk-import", bulkImportController));
 adminRouter.patch("/:id", requireRole("admin"), asyncHandler(updateAdminController));
 adminRouter.post("/:id/verify-and-sync", requireRole("admin"), asyncHandler(verifyAndSyncController));
 adminRouter.post(

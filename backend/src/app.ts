@@ -7,6 +7,7 @@ import { ZodError } from "zod";
 import { config, corsOrigins } from "./lib/config.js";
 import { logger } from "./lib/logger.js";
 import { AppError } from "./lib/errors.js";
+import { isJobPoll } from "./lib/consoleJobs.js";
 
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { adminRouter } from "./modules/admins/admin.routes.js";
@@ -28,6 +29,7 @@ import { domainsRouter } from "./modules/domains/domains.routes.js";
 import { staffRouter } from "./modules/staff/staff.routes.js";
 import { employeesRouter } from "./modules/employees/employees.routes.js";
 import { billingRouter } from "./modules/billing/billing.routes.js";
+import { jobsRouter } from "./modules/jobs/jobs.routes.js";
 import { stripeWebhookController } from "./modules/billing/billing.controller.js";
 import { asyncHandler } from "./lib/asyncHandler.js";
 
@@ -51,7 +53,8 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: "1mb" }));
-  app.use(pinoHttp({ logger }));
+  // The console polls a running job every few seconds; one log line per poll is noise.
+  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => isJobPoll(req.method ?? "", req.url ?? "") } }));
 
   // Global rate limiter
   app.use(
@@ -60,6 +63,8 @@ export function createApp() {
       max: 200,
       standardHeaders: true,
       legacyHeaders: false,
+      // Polls of a running job are cheap and frequent; they must not use up the budget.
+      skip: (req) => isJobPoll(req.method, req.path),
     }),
   );
 
@@ -93,6 +98,7 @@ export function createApp() {
   app.use("/api/migrations", migrationsRouter);
   app.use("/api/proxies", writeLimiter, proxiesRouter);
   app.use("/api/pool-audit", poolAuditRouter);
+  app.use("/api/jobs", jobsRouter);
 
   app.use((_req, res) => {
     res.status(404).json({ error: "not found" });

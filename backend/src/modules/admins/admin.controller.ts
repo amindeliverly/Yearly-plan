@@ -24,6 +24,7 @@ import { listPoolCandidates } from "./poolEligibility.js";
 import { googleStatus } from "./poolOperator.js";
 import { noteStaffSetOperatorPassword } from "./poolSecure.service.js";
 import { enqueueAuditAndImport } from "../poolAudit/poolAudit.service.js";
+import type { HandlerReply } from "../../lib/consoleJobs.js";
 
 // "" -> undefined so blank optional form fields don't fail url/date validation.
 const blankToUndef = (v: unknown) =>
@@ -224,7 +225,8 @@ const detectSchema = z.object({ domain: z.string().min(3) });
  * Useful when staff is creating an order: if a domain is already in pool X,
  * the order should target pool X instead of trying to add it again somewhere.
  */
-export async function detectDomainController(req: Request, res: Response): Promise<void> {
+/** Asks every active pool in Google; can take minutes, so it can run as a background job. */
+export async function detectDomainController(req: Request): Promise<HandlerReply> {
   const { domain } = detectSchema.parse(req.body);
   const lower = domain.toLowerCase();
 
@@ -273,7 +275,7 @@ export async function detectDomainController(req: Request, res: Response): Promi
     Array.from({ length: Math.min(concurrency, admins.length) }, () => worker()),
   );
 
-  res.json({ domain: lower, matches, scannedPools: admins.length, errors });
+  return { body: { domain: lower, matches, scannedPools: admins.length, errors } };
 }
 
 const usageSchema = z.object({
@@ -365,7 +367,8 @@ const bulkImportSchema = z.object({
  * saved onto the existing pool ("updated"), so a sheet can fill in recovery emails later.
  * Derived/auto: domain (from primaryEmail), skuId/productId (env defaults), customerId (Google sync).
  */
-export async function bulkImportController(req: Request, res: Response): Promise<void> {
+/** Can take minutes for a long CSV, so it can run as a background job. */
+export async function bulkImportController(req: Request): Promise<HandlerReply> {
   const { csv, verify, autoSync } = bulkImportSchema.parse(req.body);
 
   let rows: BulkRow[];
@@ -377,8 +380,7 @@ export async function bulkImportController(req: Request, res: Response): Promise
     }) as BulkRow[];
   } catch (err) {
     const e = err as { message?: string };
-    res.status(400).json({ error: "csv_parse_error", message: e.message ?? "could not parse CSV" });
-    return;
+    return { status: 400, body: { error: "csv_parse_error", message: e.message ?? "could not parse CSV" } };
   }
 
   const results: {
@@ -525,7 +527,7 @@ export async function bulkImportController(req: Request, res: Response): Promise
     severity: results.failed > 0 ? "warning" : "info",
   });
 
-  res.json(results);
+  return { body: results };
 }
 
 /**

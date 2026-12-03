@@ -549,7 +549,8 @@ export default function NewOrder() {
       const pick = data.matches.find((m) => pools.byId.get(m.adminId)?.eligible) ?? data.matches[0];
       setDomainsDraft((prev) =>
         prev.map((d, idx) =>
-          idx === vars.di
+          // A scan can take minutes: skip the row if its domain changed (or rows moved) meanwhile.
+          idx === vars.di && d.domain === vars.domain
             ? {
                 ...d,
                 detectInfo: { matches: data.matches, errors: data.errors.length, scanned: data.scannedPools },

@@ -1,5 +1,6 @@
 import type { Request, Response } from "express";
 import { z } from "zod";
+import type { HandlerReply } from "../../lib/consoleJobs.js";
 import {
   createProxy,
   createProxiesBulk,
@@ -12,9 +13,10 @@ import {
 const bulkSchema = z.object({ text: z.string().min(3).max(200_000) });
 
 /** Add many proxies at once from pasted lines (see parseProxyLine for formats). */
-export async function bulkCreateProxiesController(req: Request, res: Response): Promise<void> {
+/** A long list can take minutes, so it can run as a background job. */
+export async function bulkCreateProxiesController(req: Request): Promise<HandlerReply> {
   const { text } = bulkSchema.parse(req.body);
-  res.json(await createProxiesBulk(text));
+  return { body: await createProxiesBulk(text) };
 }
 
 const createSchema = z.object({

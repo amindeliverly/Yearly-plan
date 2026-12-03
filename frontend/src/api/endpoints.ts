@@ -1,4 +1,5 @@
 import { api } from "./client";
+import { postAsJob } from "./jobs";
 import type {
   AccessFilter,
   AdoptReport,
@@ -92,19 +93,20 @@ export const admins = {
     api.post<{ ok: boolean; used?: number; free?: number; total?: number; error?: string }>(
       `/api/admins/${id}/verify-and-sync`,
     ).then((r) => r.data),
+  /** Asks Google about every active pool, so it runs as a background job (postAsJob). */
   detectDomain: (domain: string) =>
-    api.post<{
+    postAsJob<{
       domain: string;
       scannedPools: number;
       matches: Array<{ adminId: string; displayName: string; verified: boolean }>;
       errors: Array<{ adminId: string; displayName: string; error: string }>;
-    }>("/api/admins/detect-domain", { domain }, { timeout: 180_000 }).then((r) => r.data),
+    }>("/api/admins/detect-domain", { domain }),
   usage: (id: string) =>
     api.get<AdminUsage>(`/api/admins/${id}/usage`).then((r) => r.data),
   multiUsage: (adminIds: string[]) =>
     api.post<AdminUsage[]>("/api/admins/usage", { adminIds }).then((r) => r.data),
   bulkImport: (csv: string, opts?: { verify?: boolean; autoSync?: boolean }) =>
-    api.post<{
+    postAsJob<{
       total: number;
       created: number;
       /** existing pools whose recoveryEmail was filled in from the sheet */
@@ -124,7 +126,7 @@ export const admins = {
       csv,
       verify: opts?.verify ?? false,
       autoSync: opts?.autoSync ?? true,
-    }, { timeout: 120_000 }).then((r) => r.data),
+    }),
   events: (id: string) =>
     api.get<{ items: PoolEvent[] }>(`/api/admins/${id}/events`).then((r) => r.data),
   rotatePlaceholder: (id: string) =>
@@ -144,19 +146,16 @@ export const poolAudit = {
   /** Stored audit for one pool: access status, domains, admins and users. */
   pool: (id: string) => api.get<PoolWorkspace>(`/api/pool-audit/pools/${id}`).then((r) => r.data),
   /** Audit one pool now and return the fresh result. */
-  runOne: (id: string) =>
-    api.post<PoolWorkspace>(`/api/pool-audit/pools/${id}/run`, {}, { timeout: 120_000 }).then((r) => r.data),
+  runOne: (id: string) => postAsJob<PoolWorkspace>(`/api/pool-audit/pools/${id}/run`, {}),
   /** Plan (dryRun, default) or create client + order records for audited pools. No Google writes. */
   adopt: (body: { adminIds?: string[]; dryRun?: boolean }) =>
-    api.post<AdoptReport>("/api/pool-audit/adopt", body, { timeout: 120_000 }).then((r) => r.data),
+    postAsJob<AdoptReport>("/api/pool-audit/adopt", body),
   /**
    * Read one pool's workspace in Google now and save it as our records: plan
    * (dryRun, the default) or apply. Reads Google only; nothing changes there.
    */
   saveLive: (id: string, dryRun = true) =>
-    api
-      .post<SaveLiveReport>(`/api/pool-audit/pools/${id}/save-live`, { dryRun }, { timeout: 120_000 })
-      .then((r) => r.data),
+    postAsJob<SaveLiveReport>(`/api/pool-audit/pools/${id}/save-live`, { dryRun }),
 };
 
 export const projects = {
@@ -320,14 +319,12 @@ export const proxies = {
    * or protocol://user:pass@host:port. Already-added proxies are skipped.
    */
   bulkAdd: (text: string) =>
-    api
-      .post<{
-        created: number;
-        skipped: number;
-        failed: number;
-        items: Array<{ line: number; status: "created" | "skipped" | "failed"; label?: string; message?: string }>;
-      }>("/api/proxies/bulk", { text }, { timeout: 120_000 })
-      .then((r) => r.data),
+    postAsJob<{
+      created: number;
+      skipped: number;
+      failed: number;
+      items: Array<{ line: number; status: "created" | "skipped" | "failed"; label?: string; message?: string }>;
+    }>("/api/proxies/bulk", { text }),
   test: (id: string) =>
     api
       .post<{ ok: boolean; egressIp?: string; error?: string }>(`/api/proxies/${id}/test`)

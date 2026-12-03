@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { requireAuth, requireRole } from "../auth/auth.middleware.js";
 import { asyncHandler } from "../../lib/asyncHandler.js";
+import { longRunning } from "../../lib/consoleJobs.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { auditPool, enqueuePoolAudits, getAuditSummary, getPoolWorkspace } from "./poolAudit.service.js";
 import { adoptPools } from "./adopt.service.js";
@@ -64,9 +65,9 @@ poolAuditRouter.get(
 poolAuditRouter.post(
   "/pools/:id/run",
   requireRole("support"),
-  asyncHandler(async (req: Request, res: Response) => {
+  longRunning("pool-audit", async (req: Request) => {
     await auditPool(req.params.id!);
-    res.json(await getPoolWorkspace(req.params.id!));
+    return { body: await getPoolWorkspace(req.params.id!) };
   }),
 );
 
@@ -79,13 +80,13 @@ poolAuditRouter.post(
 poolAuditRouter.post(
   "/pools/:id/save-live",
   requireRole("admin"),
-  asyncHandler(async (req: Request, res: Response) => {
+  longRunning("save-live", async (req: Request) => {
     const body = saveLiveSchema.parse(req.body ?? {});
     const report = await saveLiveToRecords(req.params.id!, {
       dryRun: body.dryRun !== false,
       actor: { actorId: req.user?.sub, actorEmail: req.user?.email, ip: req.ip },
     });
-    res.json(report);
+    return { body: report };
   }),
 );
 
@@ -96,13 +97,13 @@ poolAuditRouter.post(
 poolAuditRouter.post(
   "/adopt",
   requireRole("admin"),
-  asyncHandler(async (req: Request, res: Response) => {
+  longRunning("adopt", async (req: Request) => {
     const body = adoptSchema.parse(req.body ?? {});
     const report = await adoptPools({
       adminIds: body.adminIds,
       dryRun: body.dryRun !== false,
       actor: { actorId: req.user?.sub, actorEmail: req.user?.email },
     });
-    res.json(report);
+    return { body: report };
   }),
 );
