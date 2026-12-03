@@ -9,6 +9,7 @@ import {
   updateOrder,
 } from "./order.service.js";
 import { enqueueOrderProvisioning } from "./orderProvisioningEngine.js";
+import { getOrderProgress } from "./orderProgress.service.js";
 import { scheduleStripeNewOrder } from "../billing/billing-lifecycle.service.js";
 import { regenerateToken, verifyOrderDomain } from "./domainVerify.service.js";
 import {
@@ -121,6 +122,11 @@ export async function listOrdersController(req: Request, res: Response): Promise
 export async function getOrderController(req: Request, res: Response): Promise<void> {
   const order = await getOrder(req.params.id!);
   res.json(order);
+}
+
+/** What is done, running or waiting for each domain of the order, and what happened (polled by its page). */
+export async function getOrderProgressController(req: Request, res: Response): Promise<void> {
+  res.json(await getOrderProgress(req.params.id!));
 }
 
 const searchSchema = z.object({

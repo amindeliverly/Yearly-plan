@@ -5,6 +5,7 @@ import {
   cancelOrderUserController,
   createOrderController,
   getOrderController,
+  getOrderProgressController,
   latestOrderForClientController,
   listOrdersController,
   regenerateTokenController,
@@ -29,6 +30,7 @@ orderRouter.get(
   asyncHandler(latestOrderForClientController),
 );
 orderRouter.get("/:id", requireRole("read_only"), asyncHandler(getOrderController));
+orderRouter.get("/:id/progress", requireRole("read_only"), asyncHandler(getOrderProgressController));
 orderRouter.patch("/:id", requireRole("admin"), asyncHandler(updateOrderController));
 orderRouter.post("/:id/retry", requireRole("admin"), asyncHandler(retryOrderController));
 orderRouter.post("/:id/cancel", requireRole("admin"), asyncHandler(cancelOrderController));

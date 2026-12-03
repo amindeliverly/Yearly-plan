@@ -5,7 +5,7 @@ import { prisma } from "../../lib/database.js";
 import { callGoogleApi, forgetGoogleClient } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
 import { generateTemporaryPassword } from "../../lib/passwords.js";
-import { LockLostError, assertLockHeld, currentLease, withRedisLock, type Lease, type LockResult } from "../../lib/redisLock.js";
+import { LockLostError, assertLockHeld, currentLease, lockHeldNow, withRedisLock, type Lease, type LockResult } from "../../lib/redisLock.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { taskKindOf, type MigrationTaskKind } from "../migrations/migrationKinds.js";
 import { recordPoolEvent, recordPoolEventOnce } from "./poolEvent.service.js";
@@ -105,6 +105,14 @@ export function assertPoolLockHeld(adminAccountId: string): Promise<void> {
 /** True when the current async call holds this pool's lock (it is not re-entrant). */
 export function holdsPoolLock(adminAccountId: string): boolean {
   return currentLease(poolLockKey(adminAccountId)) !== undefined;
+}
+
+/**
+ * Whether any job holds this pool's lock right now (one look, for an order's progress);
+ * null when Redis does not answer in time.
+ */
+export function poolLockHeldNow(adminAccountId: string): Promise<boolean | null> {
+  return lockHeldNow(poolLockKey(adminAccountId));
 }
 
 /** A migration task still working on a pool (see migrationInFlightTask). */

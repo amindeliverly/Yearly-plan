@@ -69,6 +69,28 @@ export async function assertLockHeld(key: string): Promise<void> {
 }
 
 /**
+ * Whether any holder keeps `key` right now: one look, for a status page (it takes and
+ * changes nothing). null when Redis does not answer within `timeoutMs` (the client waits
+ * for ever while Redis is away): can't tell.
+ */
+export async function lockHeldNow(key: string, timeoutMs = 500): Promise<boolean | null> {
+  // an answer that comes after the timeout is dropped, an error read as "can't tell"
+  const read = redis.exists(key).then(
+    (n) => n > 0,
+    () => null,
+  );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), timeoutMs);
+  });
+  try {
+    return await Promise.race([read, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
  * Run `fn` holding `key`, or return { acquired: false } when another holder keeps it
  * past waitMs. `fn` gets the Lease; an error it throws (LockLostError included) is
  * passed on after the lock is released.

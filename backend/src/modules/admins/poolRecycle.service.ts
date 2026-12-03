@@ -564,7 +564,7 @@ export async function removeClientDomainsForRecycle(
     select: { id: true },
   });
   if (!(now.isPlaceholder && now.idleSince) && lastRemoved) {
-    const r = await settleRemovedDomain(lastRemoved.id, { secureOperator: true, lockPool: true, actor: ctx.actor });
+    const r = await settleRemovedDomain(lastRemoved.id, { secureOperator: true, lockPool: true, actor: ctx.actor, refreshCounts: false });
     if (r.busy) return { status: "waiting", message: "Another job is changing who runs this pool right now, so making it available is tried again shortly", data };
     if (r.notIdle) return { status: "failed", message: r.notIdle.slice(0, 1000), data };
     now = await prisma.adminAccount.findUniqueOrThrow({ where: { id: pool.id } });

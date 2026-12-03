@@ -4,6 +4,7 @@ import { prisma } from "../../lib/database.js";
 import { getServiceAccountKey } from "../../lib/credentialVault.js";
 import { googleApiScopes } from "../../lib/config.js";
 import { GoogleApiError, NotFoundError } from "../../lib/errors.js";
+import { ensureGoogleVerificationTxt, isCloudflareConfigured } from "../../lib/cloudflare.js";
 import { writeAudit } from "../audit/audit.service.js";
 
 /**
@@ -45,6 +46,73 @@ export async function generateVerificationToken(
     throw new GoogleApiError("Google did not return a verification token");
   }
   return token;
+}
+
+/**
+ * Journal entries (audit log, on the order domain) saying whether its TXT record for
+ * Google is published in the Cloudflare account saved in Settings. The order's progress
+ * reads the newest one.
+ */
+export const DNS_RECORD_PUBLISHED = "order_domain.dns_record_published";
+export const DNS_RECORD_NOT_PUBLISHED = "order_domain.dns_record_not_published";
+
+/**
+ * What publishing a verification TXT record came to: published (or there already),
+ * Cloudflare not set up in Settings, the domain's zone not in that Cloudflare account
+ * (the record has to be added by hand), or Cloudflare refused (`error`).
+ */
+export type TxtPublishResult =
+  | { outcome: "published" | "not_configured" | "no_zone"; error?: undefined }
+  | { outcome: "error"; error: unknown };
+
+/**
+ * Publish an order domain's verification TXT record in Cloudflare (kept live:
+ * ensureGoogleVerificationTxt) and journal the outcome when it differs from the last one
+ * journaled for the domain (Cloudflare not set up is not journaled: the progress reads
+ * Settings). Never throws: a Cloudflare error comes back as the result.
+ */
+export async function publishVerificationTxt(
+  od: { id: string; domain: string },
+  token: string,
+  adminAccountId: string | null,
+): Promise<TxtPublishResult> {
+  let result: TxtPublishResult;
+  try {
+    if (!(await isCloudflareConfigured())) return { outcome: "not_configured" };
+    result = { outcome: (await ensureGoogleVerificationTxt(od.domain, token)) ? "published" : "no_zone" };
+  } catch (e) {
+    result = { outcome: "error", error: e };
+  }
+  await noteTxtOutcome(od, adminAccountId, result);
+  return result;
+}
+
+async function noteTxtOutcome(od: { id: string; domain: string }, adminAccountId: string | null, r: TxtPublishResult): Promise<void> {
+  const published = r.outcome === "published";
+  const eventType = published ? DNS_RECORD_PUBLISHED : DNS_RECORD_NOT_PUBLISHED;
+  const reason = published ? null : r.outcome;
+  const error = r.outcome === "error" ? String((r.error as Error)?.message ?? r.error).slice(0, 300) : null;
+  try {
+    const last = await prisma.auditLog.findFirst({
+      where: { targetType: "order_domain", targetId: od.id, eventType: { in: [DNS_RECORD_PUBLISHED, DNS_RECORD_NOT_PUBLISHED] } },
+      orderBy: { createdAt: "desc" },
+      select: { eventType: true, payload: true },
+    });
+    const p = (last?.payload ?? {}) as { reason?: unknown; error?: unknown };
+    if (last && last.eventType === eventType && (p.reason ?? null) === reason && (p.error ?? null) === error) return;
+  } catch {
+    // journal it
+  }
+  await writeAudit({
+    eventType,
+    actorType: "system",
+    targetType: "order_domain",
+    targetId: od.id,
+    targetLabel: od.domain,
+    adminAccountId,
+    severity: published ? "info" : "warning",
+    payload: published ? { via: "cloudflare" } : { reason, ...(error ? { error } : {}) },
+  });
 }
 
 /**

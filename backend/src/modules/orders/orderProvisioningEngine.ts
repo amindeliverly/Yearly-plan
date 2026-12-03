@@ -29,8 +29,7 @@ import {
 } from "../admins/poolHandover.service.js";
 import { provisionQueue } from "../../lib/queues.js";
 import { taskKindOf } from "../migrations/migrationKinds.js";
-import { generateVerificationToken } from "./domainVerify.service.js";
-import { ensureGoogleVerificationTxt } from "../../lib/cloudflare.js";
+import { generateVerificationToken, publishVerificationTxt } from "./domainVerify.service.js";
 import {
   ACCESS_PROBLEMS,
   MIN_RECYCLED_POOL_SEATS,
@@ -112,7 +111,13 @@ export async function executeOrderProvisioning(orderId: string): Promise<void> {
     where: { id: orderId },
     include: {
       // A domain being cancelled or already removed is never set up again by a retry.
-      domains: { where: { status: { notIn: ["cancelling", "cancelled"] }, removedAt: null } },
+      // In the order the domains were entered (then by name): with two of them on one
+      // recycled pool, the first one's admin is the one the pool is handed to, whatever
+      // order Postgres happens to keep the rows in.
+      domains: {
+        where: { status: { notIn: ["cancelling", "cancelled"] }, removedAt: null },
+        orderBy: [{ createdAt: "asc" }, { domain: "asc" }],
+      },
     },
   });
   if (!order) throw new NotFoundError("Order");
@@ -174,10 +179,7 @@ export async function executeOrderProvisioning(orderId: string): Promise<void> {
     if (add.busy) {
       // Another job kept the pool's lock: the domain is added by the domain-verify sweep
       // (every few minutes) or a Retry.
-      await setOpenDomain(od.id, {
-        status: "pending_provision",
-        verifyLastError: "Another job was working on this pool; the domain is added to Google on the next try (every few minutes).",
-      });
+      await setOpenDomain(od.id, { status: "pending_provision", verifyLastError: ADD_BUSY_NOTE });
       allDomainsVerifiedAndProvisioned = false;
       continue;
     }
@@ -230,6 +232,10 @@ export async function executeOrderProvisioning(orderId: string): Promise<void> {
     targetLabel: order.orderNumber,
   });
 }
+
+/** Why a domain was not added yet when another job kept its pool's lock (its verifyLastError). */
+export const ADD_BUSY_NOTE =
+  "Another job was working on this pool; the domain is added to Google on the next try (every few minutes).";
 
 /** An order domain a run may still work on: not being or already cancelled, not removed. */
 function isOpenDomain(d: { status: string; removedAt: Date | null }): boolean {
@@ -285,11 +291,11 @@ async function addDomainToWorkspace(od: { id: string; domain: string }, admin: A
     if (!(await setOpenDomain(od.id, { verificationToken: token, verificationStatus: "pending_dns" }))) {
       return { verified: false, closed: true };
     }
-    // Auto-add the verification TXT via Cloudflare (kept live). The domain-verify
-    // worker then polls Google until the Directory flag flips and provisions users.
-    await ensureGoogleVerificationTxt(od.domain, token).catch((e) =>
-      logger.warn({ err: e, domain: od.domain }, "cloudflare auto-TXT failed"),
-    );
+    // Auto-add the verification TXT via Cloudflare (kept live; the outcome is journaled for
+    // the order's progress). The domain-verify worker then polls Google until the
+    // Directory flag flips and provisions users.
+    const txt = await publishVerificationTxt(od, token, admin.id);
+    if (txt.outcome === "error") logger.warn({ err: txt.error, domain: od.domain }, "cloudflare auto-TXT failed");
   } catch (err) {
     tokenError = (err as Error)?.message ?? "unknown error";
     logger.warn({ err, domain: od.domain }, "verification token generation failed");
@@ -332,6 +338,7 @@ export async function insertOpenOrderDomain(orderDomainId: string): Promise<"add
       const msg = (e as Error)?.message ?? "";
       if (googleStatus(e) !== 409 && !/exists/i.test(msg)) throw e;
     });
+    await markAdded(od.id);
     return "added";
   };
   const od = await prisma.orderDomain.findUnique({ where: { id: orderDomainId }, include: { adminAccount: true } });
@@ -339,6 +346,17 @@ export async function insertOpenOrderDomain(orderDomainId: string): Promise<"add
   if (!isRecycledPool(od.adminAccount)) return insert();
   const locked = await withPoolLockOnce(od.adminAccount.id, insert, 0);
   return locked.acquired ? locked.value : "busy";
+}
+
+/**
+ * The domain is in its pool's workspace (added now, or there already): note when, once
+ * (addedAt; the order's progress shows it), unless a cancel took the domain meanwhile.
+ */
+async function markAdded(orderDomainId: string): Promise<void> {
+  await prisma.orderDomain.updateMany({
+    where: { id: orderDomainId, addedAt: null, status: { notIn: ["cancelling", "cancelled"] }, removedAt: null },
+    data: { addedAt: new Date() },
+  });
 }
 
 /** Steps 2-3 of addDomainToWorkspace, acting as `admin`'s run-as account. */
@@ -353,6 +371,7 @@ async function getOrInsertDomain(
     const existing = await callGoogleApi(runAs, ({ directory }) =>
       directory.domains.get({ customer, domainName: od.domain }),
     );
+    await markAdded(od.id);
     return { verified: existing.data.verified === true };
   } catch (err) {
     // 404: not in the workspace yet, added below
@@ -372,7 +391,10 @@ async function getOrInsertDomain(
     if (err instanceof LockLostError) throw err;
     const status = googleStatus(err);
     const message = (err as Error)?.message ?? "unknown error";
-    if (status === 409 || /already exists/i.test(message)) return { verified: false };
+    if (status === 409 || /already exists/i.test(message)) {
+      await markAdded(od.id);
+      return { verified: false };
+    }
     logger.error({ err, domain: od.domain }, "domain add failed");
     const access = classifyAccessError(err).status;
     let hint = message;
@@ -429,6 +451,16 @@ const HOLD_HANDBACK =
 const HOLD_RECYCLE =
   "A recycle of this pool (a migration task) is still running; this user is created once it has finished (tried again every few minutes).";
 
+// How the reasons a waiting user is given (holdBack) begin. holdKindOf reads them back for
+// the order's progress, so each reason below starts with its lead.
+const LEAD_ADMIN_SELF = "Created in Google; waiting until the system can act through it";
+const LEAD_HANDOVER = "Waiting until the system can act through the client's admin";
+const LEAD_NO_LICENSE = "Google refused this user for lack of a license";
+const LEAD_UNREAD = "Google could not be read through";
+const LEAD_LIST_LAG = "Google's list of accounts does not show every user created here yet";
+const LEAD_OPERATOR_LEFT = /^Our admin \S+ is still in the workspace and holds a seat/;
+const LEAD_TASK_STOPPED = /^The (cancel|recycle) of \S+ on this pool stopped/;
+
 /** Why users wait for a migration task on the pool: still running, or stopped (failed) until staff press Retry. */
 function holdForTask(task: InFlightTask): string {
   if (task.status !== "failed") return task.kind === "client_handback" ? HOLD_HANDBACK : HOLD_RECYCLE;
@@ -437,6 +469,32 @@ function holdForTask(task: InFlightTask): string {
     `The ${what} of ${task.clientDomain} on this pool stopped (migration task ${task.id.slice(0, 8)}, failed), and no user is created here until it has finished. ` +
     "Fix what that task says on the Migrations page and press Retry there; this user is created once the task has finished."
   );
+}
+
+/**
+ * What a user left pending waits for, read from the reason holdBack gave it:
+ *   admin_ready       the client's admin itself: created in Google, waiting until the
+ *                     system can act through it (the hand-over then finishes it)
+ *   handover          the hand-over to the client's admin (Google is setting it up)
+ *   seat              Google has not released the seat of an account deleted a moment ago
+ *   operator_removal  our admin, left behind by the hand-over, still holds a seat
+ *   task              a cancel or recycle (migration task) runs on the pool
+ *   task_stopped      that task stopped (failed) until staff press Retry on it
+ *   google            Google could not be read, or its list lags; tried again
+ * Null for no reason, or one this list does not know.
+ */
+export type HoldKind = "admin_ready" | "handover" | "seat" | "operator_removal" | "task" | "task_stopped" | "google";
+
+export function holdKindOf(reason: string | null | undefined): HoldKind | null {
+  if (!reason) return null;
+  if (reason.startsWith(LEAD_ADMIN_SELF)) return "admin_ready";
+  if (reason.startsWith(LEAD_HANDOVER)) return "handover";
+  if (reason.startsWith(LEAD_NO_LICENSE)) return "seat";
+  if (LEAD_OPERATOR_LEFT.test(reason)) return "operator_removal";
+  if (reason === HOLD_HANDBACK || reason === HOLD_RECYCLE) return "task";
+  if (LEAD_TASK_STOPPED.test(reason)) return "task_stopped";
+  if (reason.startsWith(LEAD_UNREAD) || reason.startsWith(LEAD_LIST_LAG)) return "google";
+  return null;
 }
 
 interface DomainState {
@@ -627,7 +685,7 @@ async function placeBeforeHandover(
     if (status === "admin_missing" && (await handOverToWorkingClientAdmin(pool, od.id))) {
       return { ...result, handedOver: true };
     }
-    const reason = `Google could not be read through our admin ${operator}: ${message}`;
+    const reason = `${LEAD_UNREAD} our admin ${operator}: ${message}`;
     if (ACCESS_PROBLEMS.includes(status)) result.failed = await failAll(users, `${reason}. Fix the pool's access, then retry the order.`);
     else result.held = await holdBack(users, `${reason}. Tried again every few minutes.`);
     return result;
@@ -641,7 +699,7 @@ async function placeBeforeHandover(
   } catch (e) {
     result.held = await holdBack(
       users,
-      `Google's list of accounts does not show every user created here yet, and looking them up failed (${(e as Error)?.message ?? e}). Tried again every few minutes.`,
+      `${LEAD_LIST_LAG}, and looking them up failed (${(e as Error)?.message ?? e}). Tried again every few minutes.`,
     );
     return result;
   }
@@ -786,11 +844,11 @@ async function holdForHandOver(users: OrderUser[], waitingFor: string, why: stri
   return (
     (await holdBack(
       self,
-      `Created in Google; waiting until the system can act through it (Google: ${why}). Checked again every few minutes; then our admin is removed and this user is finished.`,
+      `${LEAD_ADMIN_SELF} (Google: ${why}). Checked again every few minutes; then our admin is removed and this user is finished.`,
     )) +
     (await holdBack(
       others,
-      `Waiting until the system can act through the client's admin ${waitingFor} (Google: ${why}). Checked again every few minutes; then our admin is removed and this user is created.`,
+      `${LEAD_HANDOVER} ${waitingFor} (Google: ${why}). Checked again every few minutes; then our admin is removed and this user is created.`,
     ))
   );
 }
@@ -855,7 +913,7 @@ async function placeThroughClientAdmin(orderDomainId: string, pool: AdminAccount
     accounts = await listWorkspaceAccounts(runAs, pool.customerId);
   } catch (e) {
     const { status, message } = classifyAccessError(e);
-    const reason = `Google could not be read through the client's admin ${runAs}: ${message}`;
+    const reason = `${LEAD_UNREAD} the client's admin ${runAs}: ${message}`;
     if (ACCESS_PROBLEMS.includes(status)) {
       return {
         ...ZERO,
@@ -880,7 +938,7 @@ async function placeThroughClientAdmin(orderDomainId: string, pool: AdminAccount
       ...ZERO,
       held: await holdBack(
         users,
-        `Google's list of accounts does not show every user created here yet, and looking them up failed (${(e as Error)?.message ?? e}). Tried again every few minutes.`,
+        `${LEAD_LIST_LAG}, and looking them up failed (${(e as Error)?.message ?? e}). Tried again every few minutes.`,
       ),
     };
   }
@@ -1088,7 +1146,7 @@ async function holdForLicense(
     return {
       held: await holdBack(
         users,
-        `Google refused this user for lack of a license, although ${counts}: Google has not yet released the seat of an account deleted at ${at} (that can take up to 24 hours). Tried again every few minutes; nothing to do unless it still waits a day after that.`,
+        `${LEAD_NO_LICENSE}, although ${counts}: Google has not yet released the seat of an account deleted at ${at} (that can take up to 24 hours). Tried again every few minutes; nothing to do unless it still waits a day after that.`,
       ),
       failed: 0,
     };

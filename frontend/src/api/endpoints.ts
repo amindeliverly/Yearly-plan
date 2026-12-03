@@ -17,6 +17,7 @@ import type {
   Employee,
   LicenseSummary,
   ListResult,
+  OrderProgress,
   OrderRow,
   ProjectRow,
   ProjectDetail,
@@ -459,6 +460,13 @@ export const orders = {
     api.get<ListResult<OrderRow>>("/api/orders", { params }).then((r) => r.data),
   get: (id: string) =>
     api.get<OrderRow>(`/api/orders/${id}`).then((r) => r.data),
+  /**
+   * Each domain's steps (its placement, or its cancel): done, running or waiting now (and
+   * why), still to come; and the latest activity. live: a step runs or waits, so the order
+   * page reads it again every 3 s. An older API answers 404.
+   */
+  progress: (id: string) =>
+    api.get<OrderProgress>(`/api/orders/${id}/progress`).then((r) => r.data),
   create: (data: Record<string, unknown>) =>
     api.post<{ order: OrderRow; jobId: string }>("/api/orders", data).then((r) => r.data),
   search: (domains: string[]) =>

@@ -2,11 +2,8 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/database.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
-import { generateVerificationToken, verifyDomain } from "./domainVerify.service.js";
-import {
-  ensureGoogleVerificationTxt,
-  isCloudflareConfigured,
-} from "../../lib/cloudflare.js";
+import { generateVerificationToken, publishVerificationTxt, verifyDomain } from "./domainVerify.service.js";
+import { isCloudflareConfigured } from "../../lib/cloudflare.js";
 import {
   BILLING_HOLD_STATUSES,
   CLOSED_ORDER_STATUSES,
@@ -86,9 +83,10 @@ export async function advanceDomainVerification(orderDomainId: string): Promise<
       if (!(await setOpen(od.id, { verificationToken: token, verificationStatus: "pending_dns" }))) return "closed";
     }
 
-    // 3. Cloudflare TXT (must stay live)
+    // 3. Cloudflare TXT (must stay live; the outcome is journaled for the order's progress)
     if (!(await isCloudflareConfigured())) return "no_cloudflare";
-    await ensureGoogleVerificationTxt(od.domain, token);
+    const txt = await publishVerificationTxt(od, token, od.adminAccountId);
+    if (txt.outcome === "error") throw txt.error;
 
     // 4. siteVerification — proves ownership (idempotent, no owners)
     await verifyDomain(imp, od.domain);
@@ -117,7 +115,7 @@ export async function advanceDomainVerification(orderDomainId: string): Promise<
 }
 
 /** How far back the sweep looks: an old stuck domain is left to staff instead of retried forever. */
-const SWEEP_WINDOW_MS = 3 * 24 * 3600 * 1000;
+export const SWEEP_WINDOW_MS = 3 * 24 * 3600 * 1000;
 
 /**
  * Worker sweep, every few minutes:

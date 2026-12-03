@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
@@ -8,11 +8,32 @@ import ConfirmModal from "../components/ConfirmModal";
 import PoolNotAvailableNotice, { cancelNotices, type CancelNotice } from "../components/PoolNotAvailableNotice";
 import CopyButton from "../components/CopyButton";
 import PageHeader from "../components/PageHeader";
-import StatusDot, { type DotTone } from "../components/StatusDot";
+import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
 import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
-import { formatDate, formatDateTime, formatPrice, plural } from "../lib/format";
-import type { DomainVerifyStatus, OrderDomainStatus, OrderStatus, OrderUserStatus } from "../api/types";
+import {
+  formatDate,
+  formatDateTime,
+  formatPrice,
+  formatShortDateTime,
+  formatTime,
+  formatTimeAgo,
+  plural,
+} from "../lib/format";
+import type {
+  DomainVerifyStatus,
+  OrderActivityEntry,
+  OrderActivityTone,
+  OrderDomainStatus,
+  OrderProgress,
+  OrderProgressDomain,
+  OrderProgressPhase,
+  OrderProgressStep,
+  OrderProgressStepState,
+  OrderRow,
+  OrderStatus,
+  OrderUserStatus,
+} from "../api/types";
 import type { OrderBilling, VerifyDomainResult } from "../api/endpoints";
 
 // A status is a small dot and a plain word: [dot tone, label].
@@ -125,22 +146,115 @@ const TH = "px-4 text-[12px] font-medium text-text-secondary first:pl-6 last:pr-
 const TD = "px-4 first:pl-6 last:pr-6";
 const PANEL = "overflow-hidden rounded-xl border border-border-base bg-bg-surface";
 
+// ── Progress: polling ────────────────────────────────────────────────────────
+
+/** How often the page reads the progress while a step runs or waits. */
+const LIVE_POLL_MS = 3000;
+
+/** While the progress does not change, the order is still reloaded this often. */
+const ORDER_RELOAD_MS = 15_000;
+
+/**
+ * How often the progress is read again: every 3 s while a step runs or waits (live). As
+ * the order was polled before the progress existed, an order that is provisioning is read
+ * every 3 s too, and one with a domain cancelling every 10 s (a queued cancel ends in the
+ * background), should its progress not say live then. Otherwise not at all. Without the
+ * progress, the order itself is polled this way.
+ */
+function pollInterval(live: boolean, o: Pick<OrderRow, "status" | "domains"> | undefined): number | false {
+  if (live || o?.status === "provisioning") return LIVE_POLL_MS;
+  return o?.domains?.some((d) => d.status === "cancelling") ? 10_000 : false;
+}
+
+/**
+ * The notes of the placement steps that failed and ask for the order's Retry (a cancel's
+ * failed step is retried on the Migrations page; a domain Google has not verified asks for
+ * Verify now). The order can be "pending" then, as when the setup job itself had a user
+ * refused, so Retry is offered on them and not only on a partially active order.
+ */
+function retryNotes(p: OrderProgress | null | undefined): string[] {
+  return (p?.domains ?? [])
+    .filter((d) => d.phase !== "cancelling" && d.phase !== "cancelled")
+    .flatMap((d) => d.steps)
+    .filter((s) => s.state === "failed" && !!s.note && /\bretry\b/i.test(s.note) && !/migrations page/i.test(s.note))
+    .map((s) => s.note!);
+}
+
+/** A 4xx answer (an API without the progress answers 404): asking again won't help. */
+function isClientError(err: unknown): boolean {
+  const status = (err as { response?: { status?: number } } | null)?.response?.status;
+  return status !== undefined && status >= 400 && status < 500;
+}
+
+/**
+ * The progress answer, safe to render: domains, steps and entries without their text are
+ * left out (unknown states, phases and tones fall back where they are shown). null when the
+ * answer is not a progress at all.
+ */
+function readProgress(raw: unknown): OrderProgress | null {
+  const r = raw as Partial<OrderProgress> | null;
+  if (!r || typeof r !== "object" || !Array.isArray(r.domains)) return null;
+  return {
+    live: r.live === true,
+    domains: r.domains
+      .filter((d) => d && typeof d.domainId === "string" && typeof d.domain === "string")
+      .map((d) => ({
+        ...d,
+        steps: (Array.isArray(d.steps) ? d.steps : []).filter((s) => s && typeof s.key === "string"),
+      })),
+    activity: (Array.isArray(r.activity) ? r.activity : []).filter(
+      (a) => a && typeof a.text === "string" && typeof a.at === "string",
+    ),
+  };
+}
+
 export default function OrderDetail() {
   const { id } = useParams<{ id: string }>();
   const qc = useQueryClient();
   const perm = usePermission();
 
+  // What each domain has done, is doing or waits for, and what comes next. Its key sits
+  // under the order's, so every reload of the order (["order", id]) reloads it too, and
+  // while the page polls, its reads reload the order (below). An API without it (404)
+  // hides the card, and the order is polled on its own, as before.
+  const progress = useQuery({
+    queryKey: ["order", id, "progress"],
+    queryFn: () => orders.progress(id!).then(readProgress),
+    enabled: !!id,
+    retry: (failures, err) => failures < 1 && !isClientError(err),
+    refetchInterval: (q) =>
+      q.state.data ? pollInterval(q.state.data.live, qc.getQueryData<OrderRow>(["order", id])) : false,
+  });
+  const progressDriven = !!progress.data && !progress.isError;
+
   const order = useQuery({
     queryKey: ["order", id],
     queryFn: () => orders.get(id!),
-    refetchInterval: (q) => {
-      const data = q.state.data as { status?: string; domains?: Array<{ status?: string }> } | undefined;
-      if (data?.status === "provisioning") return 3000;
-      // a queued cancel (a hand-back or a pool recycle) finishes in the background
-      return data?.domains?.some((d) => d.status === "cancelling") ? 10_000 : false;
-    },
+    refetchInterval: (q) => (progressDriven ? false : pollInterval(false, q.state.data)),
   });
   const refreshOrder = () => qc.invalidateQueries({ queryKey: ["order", id] });
+
+  // While the page polls, a read of the progress that changed (and the one that ends the
+  // polling) reloads the order right away, so the domain and user statuses move with the
+  // steps; an unchanged one only every ORDER_RELOAD_MS. (The backend counts every request
+  // under /api/orders against a per-minute limit; the progress poll itself is exempt.) The
+  // first read comes with the order's own first load.
+  const lastProgressRead = useRef<{ id?: string; at: number; polling: boolean; data?: OrderProgress; orderAt: number }>(
+    { at: 0, polling: false, orderAt: 0 },
+  );
+  useEffect(() => {
+    const data = progress.data;
+    const at = progress.dataUpdatedAt;
+    const prev = lastProgressRead.current;
+    if (!data || !at || (prev.id === id && prev.at === at)) return;
+    const polling = pollInterval(data.live, order.data) !== false;
+    const first = prev.id !== id;
+    // an unchanged answer keeps its object (the query shares equal data)
+    const reload =
+      !first && (prev.polling || polling) && (data !== prev.data || !polling || at - prev.orderAt >= ORDER_RELOAD_MS);
+    lastProgressRead.current = { id, at, polling, data, orderAt: first || reload ? at : prev.orderAt };
+    if (reload) void qc.invalidateQueries({ queryKey: ["order", id], exact: true });
+  }, [progress.data, progress.dataUpdatedAt, order.data, id, qc]);
 
   const [domainNotes, setDomainNotes] = useState<Record<string, DomainNote>>({});
   const setDomainNote = (domainId: string, note: DomainNote | null) =>
@@ -299,9 +413,15 @@ export default function OrderDetail() {
   if (order.isLoading) return <div className="text-body text-text-muted">Loading order…</div>;
   if (!order.data) return <div className="text-body text-text-muted">Order not found</div>;
   const o = order.data;
-  // A cancelled or deleted order offers no cancel (and no retry: that is only offered while
-  // the order is partially active).
+  // A cancelled or deleted order offers no cancel and no retry. Retry is offered while the
+  // order is partially active, while our admin still runs a client's pool, or when a
+  // placement step failed and says to press it.
   const closed = CLOSED_ORDER.includes(o.status);
+  const stepRetry = retryNotes(progress.data);
+  const offerRetry = !closed && (o.status === "partially_active" || !!o.handOverWaiting || stepRetry.length > 0);
+  const retryUsers = o.status === "partially_active" || stepRetry.some((n) => /retry failed users/i.test(n));
+  // the page reads the progress (and the order) again by itself
+  const polling = !!progress.data && pollInterval(progress.data.live, o) !== false;
 
   return (
     <div>
@@ -324,7 +444,7 @@ export default function OrderDetail() {
         }
         actions={
           <>
-            {perm.isAdmin && (o.status === "partially_active" || (o.handOverWaiting && !closed)) && (
+            {perm.isAdmin && offerRetry && (
               <button
                 className="btn-secondary"
                 onClick={() => retry.mutate()}
@@ -338,7 +458,7 @@ export default function OrderDetail() {
                 {retry.isPending && (
                   <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
                 )}
-                {retry.isPending ? "Retrying…" : o.status === "partially_active" ? "Retry failed users" : "Retry"}
+                {retry.isPending ? "Retrying…" : retryUsers ? "Retry failed users" : "Retry"}
               </button>
             )}
             {perm.isAdmin && !closed && (
@@ -372,6 +492,16 @@ export default function OrderDetail() {
           >
             Could not retry: {apiErrorMessage(retry.error)}
           </div>
+        )}
+
+        {progress.data && progress.data.domains.length > 0 && (
+          <ProgressCard
+            key={o.id}
+            progress={progress.data}
+            polling={polling}
+            readFailed={progress.isRefetchError}
+            readAt={progress.dataUpdatedAt}
+          />
         )}
 
         <section className="card">
@@ -818,6 +948,326 @@ function DomainNoteBox({ note }: { note: DomainNote }) {
         {note.title}
       </StatusDot>
       {note.text && <p className="mt-1 text-caption text-text-secondary">{note.text}</p>}
+    </div>
+  );
+}
+
+// ── Progress: the card ───────────────────────────────────────────────────────
+
+const PHASE_STATUS: Record<OrderProgressPhase, StatusLook> = {
+  placing: ["brand", "Provisioning"],
+  active: ["success", "Active"],
+  cancelling: ["warning", "Cancelling"],
+  cancelled: ["neutral", "Cancelled"],
+  failed: ["danger", "Failed"],
+};
+
+type ShownStepState = Exclude<OrderProgressStepState, "skipped">;
+type ShownStep = Omit<OrderProgressStep, "state"> & { state: ShownStepState };
+
+/** Each step state's icon and its color, and the word a screen reader reads for it. */
+const STEP_LOOK: Record<ShownStepState, { icon: string; color: string; word: string }> = {
+  done: { icon: "check_circle", color: "text-success", word: "Done" },
+  running: { icon: "progress_activity", color: "spinner text-text-secondary", word: "Running" },
+  waiting: { icon: "schedule", color: "text-warning", word: "Waiting" },
+  failed: { icon: "cancel", color: "text-danger", word: "Failed" },
+  todo: { icon: "radio_button_unchecked", color: "text-text-muted/50", word: "Not started" },
+};
+const SHOWN_STATES = new Set<string>(Object.keys(STEP_LOOK));
+
+const ACTIVITY_TONE: Record<OrderActivityTone, DotTone> = {
+  info: "ink",
+  success: "success",
+  warning: "warning",
+  danger: "danger",
+};
+
+/** Activity entries shown before "Show all": more while something happens on the order. */
+const ACTIVITY_FIRST_BUSY = 8;
+const ACTIVITY_FIRST_IDLE = 3;
+
+/** A quiet text button that shows or hides more. */
+const TEXT_BUTTON =
+  "inline-flex items-center gap-0.5 rounded text-caption font-medium text-text-secondary transition-colors duration-150 ease-out hover:text-text-primary";
+
+/** A domain's steps as shown: skipped ones left out, an unknown state read as not started. */
+function shownSteps(d: OrderProgressDomain): ShownStep[] {
+  return d.steps
+    .filter((s) => s.state !== "skipped")
+    .map((s) => ({ ...s, state: SHOWN_STATES.has(s.state) ? (s.state as ShownStepState) : "todo" }));
+}
+
+/** The step running, waiting or stopped now: the first such one, as the steps run in order. */
+function currentStep(steps: ShownStep[]): ShownStep | undefined {
+  return steps.find((s) => s.state === "running" || s.state === "waiting" || s.state === "failed");
+}
+
+/** Nothing happens on the domain any more: it is active or cancelled, and every step it shows is done. */
+function settled(d: OrderProgressDomain): boolean {
+  return (d.phase === "active" || d.phase === "cancelled") && shownSteps(d).every((s) => s.state === "done");
+}
+
+/** A valid date-time, or null. */
+function validIso(iso: string | null | undefined): string | null {
+  return iso && !Number.isNaN(new Date(iso).getTime()) ? iso : null;
+}
+
+function isToday(iso: string): boolean {
+  return new Date(iso).toDateString() === new Date().toDateString();
+}
+
+/** "10:04 AM" today, "Dec 2, 4:02 PM" on another day, "—" when unreadable. */
+function clockTime(iso: string): string {
+  if (!validIso(iso)) return "—";
+  return isToday(iso) ? formatTime(iso) : formatShortDateTime(iso);
+}
+
+/** Renders again every `ms`, so a "5 min ago" keeps up while nothing else changes. */
+function useTick(ms: number) {
+  const [, setTick] = useState(0);
+  useEffect(() => {
+    const t = window.setInterval(() => setTick((n) => n + 1), ms);
+    return () => window.clearInterval(t);
+  }, [ms]);
+}
+
+/**
+ * The order's progress: one block per domain with its steps (done; running or waiting
+ * now, and why; still to come), then the latest activity. A domain nothing happens on any
+ * more shows its steps folded, unless it was busy while the page was open: then its last
+ * step stays in sight.
+ */
+function ProgressCard({
+  progress,
+  polling,
+  readFailed,
+  readAt,
+}: {
+  progress: OrderProgress;
+  /** the page reads the progress again by itself */
+  polling: boolean;
+  /** the last read failed: the steps shown are from the read before */
+  readFailed: boolean;
+  /** when the progress was last read (epoch ms) */
+  readAt: number;
+}) {
+  useTick(30_000);
+  // Domains seen busy on this visit, and the ones staff folded or unfolded since they last were.
+  const [seenBusy, setSeenBusy] = useState<ReadonlySet<string>>(() => new Set());
+  const [unfolded, setUnfolded] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    const busy = progress.domains.filter((d) => !settled(d)).map((d) => d.domainId);
+    if (busy.some((id) => !seenBusy.has(id))) setSeenBusy((prev) => new Set([...prev, ...busy]));
+    if (Object.keys(unfolded).some((id) => busy.includes(id))) {
+      setUnfolded((prev) => Object.fromEntries(Object.entries(prev).filter(([id]) => !busy.includes(id))));
+    }
+  }, [progress.domains, seenBusy, unfolded]);
+
+  return (
+    <section className={PANEL} aria-labelledby="order-progress-title">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-6 pb-3 pt-5">
+        <h2 id="order-progress-title" className="text-h3 text-text-primary">
+          Progress
+        </h2>
+        {polling && (
+          <span
+            role="status"
+            className="inline-flex items-center gap-1.5 text-caption text-text-muted"
+            title={readAt ? `Last read at ${new Date(readAt).toLocaleTimeString("en-US")}` : undefined}
+          >
+            <span
+              className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASS[readFailed ? "warning" : "brand"]}`}
+              aria-hidden
+            />
+            {readFailed ? "Can't reach the server, trying again" : "Updating live"}
+          </span>
+        )}
+      </div>
+      <div className="divide-y divide-border-base border-t border-border-base">
+        {progress.domains.map((d) => {
+          const done = settled(d);
+          // a busy domain always shows its steps (one folded earlier too, when a cancel starts)
+          const open = !done || (unfolded[d.domainId] ?? seenBusy.has(d.domainId));
+          return (
+            <ProgressDomainBlock
+              key={d.domainId}
+              d={d}
+              open={open}
+              onToggle={done ? () => setUnfolded((prev) => ({ ...prev, [d.domainId]: !open })) : undefined}
+            />
+          );
+        })}
+      </div>
+      <ActivityList
+        entries={progress.activity}
+        showDomain={progress.domains.length > 1}
+        first={
+          seenBusy.size > 0 || progress.domains.some((d) => !settled(d)) ? ACTIVITY_FIRST_BUSY : ACTIVITY_FIRST_IDLE
+        }
+      />
+    </section>
+  );
+}
+
+/** One domain: its name, phase and pool, then its steps (onToggle: they can be folded). */
+function ProgressDomainBlock({
+  d,
+  open,
+  onToggle,
+}: {
+  d: OrderProgressDomain;
+  open: boolean;
+  onToggle?: () => void;
+}) {
+  const steps = shownSteps(d);
+  const done = steps.filter((s) => s.state === "done").length;
+  const current = currentStep(steps);
+  return (
+    <div className="px-6 py-4">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+        <h3 className="min-w-0 break-all font-mono text-body font-medium text-text-primary">{d.domain}</h3>
+        <Status map={PHASE_STATUS} value={d.phase} />
+        {steps.length > 0 && (
+          <span className="text-caption tabular-nums text-text-muted">
+            {done.toLocaleString()} of {plural(steps.length, "step")} done
+          </span>
+        )}
+        {onToggle && steps.length > 0 && (
+          <button type="button" className={TEXT_BUTTON} onClick={onToggle} aria-expanded={open}>
+            {open ? "Hide steps" : "Show steps"}
+            <span className="material-symbols-outlined !text-[16px]" aria-hidden>
+              {open ? "expand_less" : "expand_more"}
+            </span>
+          </button>
+        )}
+        {d.poolId ? (
+          <Link
+            to={`/admin-pools/${d.poolId}`}
+            title="Open the pool"
+            className="ml-auto min-w-0 break-words text-caption text-text-secondary transition-colors duration-150 ease-out hover:text-brand-primary"
+          >
+            {d.poolName ?? "Admin pool"}
+          </Link>
+        ) : (
+          <span className="ml-auto min-w-0 break-words text-caption text-text-muted">
+            {d.poolName ?? "No admin pool"}
+          </span>
+        )}
+      </div>
+      {open && steps.length > 0 && (
+        <ol className="-mx-3 mt-3 flex flex-col gap-0.5">
+          {steps.map((s, i) => (
+            <ProgressStepRow key={`${s.key}-${i}`} step={s} current={s === current} />
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+}
+
+/**
+ * One step: its state as an icon, its label, when it was done (or last changed), and its
+ * note under it. The step running, waiting or stopped now stands out.
+ */
+function ProgressStepRow({ step: s, current }: { step: ShownStep; current: boolean }) {
+  const look = STEP_LOOK[s.state];
+  const labelColor =
+    current || s.state === "failed"
+      ? "font-medium text-text-primary"
+      : s.state === "todo"
+        ? "text-text-muted"
+        : "text-text-primary";
+  const noteColor =
+    s.state === "failed"
+      ? "text-status-failed-text"
+      : s.state === "running"
+        ? "text-text-secondary"
+        : "text-text-muted";
+  const at = s.state === "todo" ? null : validIso(s.at);
+  return (
+    <li
+      aria-current={current ? "step" : undefined}
+      className={`flex gap-3 rounded-lg px-3 py-1.5 ${
+        current ? (s.state === "failed" ? "bg-danger-bg" : "bg-bg-muted") : ""
+      }`}
+    >
+      <span className={`material-symbols-outlined mt-px shrink-0 ${look.color}`} aria-hidden>
+        {look.icon}
+      </span>
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-0.5">
+          <span className={`min-w-0 break-words text-body ${labelColor}`}>
+            <span className="sr-only">{look.word}: </span>
+            {s.label || cap(s.key.replace(/_/g, " "))}
+          </span>
+          {at && (
+            <time
+              dateTime={at}
+              title={`${look.word} · ${formatDateTime(at)}`}
+              className="shrink-0 whitespace-nowrap text-caption tabular-nums text-text-muted"
+            >
+              {formatTimeAgo(at)}
+            </time>
+          )}
+        </div>
+        {s.note && <p className={`mt-0.5 break-words text-caption ${noteColor}`}>{s.note}</p>}
+      </div>
+    </li>
+  );
+}
+
+/** The latest activity, newest first: the first few, or all of it. */
+function ActivityList({
+  entries,
+  showDomain,
+  first,
+}: {
+  entries: OrderActivityEntry[];
+  /** name each entry's domain (the order has more than one) */
+  showDomain: boolean;
+  /** how many entries show before "Show all" */
+  first: number;
+}) {
+  const [all, setAll] = useState(false);
+  const shown = all ? entries : entries.slice(0, first);
+  // the time column fits its longest time: a clock time alone today, with the date before
+  const timeWidth = shown.some((a) => validIso(a.at) && !isToday(a.at)) ? "w-[6.5rem]" : "w-[4.25rem]";
+  return (
+    <div className="border-t border-border-base px-6 py-4">
+      <h3 className="text-body font-medium text-text-primary">Activity</h3>
+      {entries.length === 0 ? (
+        <p className="mt-1 text-caption text-text-muted">Nothing recorded yet</p>
+      ) : (
+        <ol className="mt-2 flex flex-col gap-1">
+          {shown.map((a, i) => (
+            <li key={`${a.at}-${i}`} className="flex gap-3 text-[13px] leading-5">
+              <time
+                dateTime={a.at}
+                title={validIso(a.at) ? `${formatDateTime(a.at)} (${formatTimeAgo(a.at)})` : undefined}
+                className={`${timeWidth} shrink-0 text-caption leading-5 tabular-nums text-text-muted`}
+              >
+                {clockTime(a.at)}
+              </time>
+              <span
+                className={`mt-[7px] h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASS[ACTIVITY_TONE[a.tone] ?? "ink"]}`}
+                aria-hidden
+              />
+              <span className="min-w-0 break-words text-text-primary">
+                {showDomain && a.domain && <span className="font-mono text-text-secondary">{a.domain}: </span>}
+                {a.text}
+              </span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {entries.length > first && (
+        <button type="button" className={`${TEXT_BUTTON} mt-2`} onClick={() => setAll((v) => !v)} aria-expanded={all}>
+          {all ? "Show fewer" : `Show all ${entries.length.toLocaleString()}`}
+          <span className="material-symbols-outlined !text-[16px]" aria-hidden>
+            {all ? "expand_less" : "expand_more"}
+          </span>
+        </button>
+      )}
     </div>
   );
 }

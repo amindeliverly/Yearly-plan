@@ -640,6 +640,63 @@ export interface OrderRow {
   handOverWaiting?: boolean;
 }
 
+// ── Order progress (GET /api/orders/:id/progress) ────────────────────────────
+
+/** Where one domain of an order stands. */
+export type OrderProgressPhase = "placing" | "active" | "cancelling" | "cancelled" | "failed";
+
+/**
+ * One step of a domain's placement or cancel:
+ *   done    — finished (at: when)
+ *   running — the system is on it now
+ *   waiting — waiting for Google or for a seat (note: what for, and roughly how long)
+ *   failed  — stopped (note: why, and what to do)
+ *   todo    — comes later
+ *   skipped — does not apply to this domain; not shown
+ */
+export type OrderProgressStepState = "done" | "running" | "waiting" | "failed" | "todo" | "skipped";
+
+export interface OrderProgressStep {
+  key: string;
+  label: string;
+  state: OrderProgressStepState;
+  /** when it was done, or last changed */
+  at: string | null;
+  /** plain English: what it waits for and roughly how long, or the error and what to do */
+  note: string | null;
+}
+
+export interface OrderProgressDomain {
+  domainId: string;
+  domain: string;
+  poolId: string | null;
+  poolName: string | null;
+  phase: OrderProgressPhase;
+  /**
+   * A placement's steps, or a cancel's: the steps of its migration task, or one done step
+   * when the cancel was done at once
+   */
+  steps: OrderProgressStep[];
+}
+
+export type OrderActivityTone = "info" | "success" | "warning" | "danger";
+
+export interface OrderActivityEntry {
+  at: string;
+  text: string;
+  tone: OrderActivityTone;
+  /** the domain it is about, or null for the whole order */
+  domain: string | null;
+}
+
+export interface OrderProgress {
+  /** a step is running or waiting: the order page reads the progress again every 3 s */
+  live: boolean;
+  domains: OrderProgressDomain[];
+  /** the pool events and order changes since the order was created: newest first, at most 30 */
+  activity: OrderActivityEntry[];
+}
+
 export interface AdminUsage {
   admin: {
     id: string;

@@ -40,6 +40,8 @@ import { pickRecycleSubdomain, readRecycleScope } from "../admins/poolRecycle.se
 import { createMigrationRun, enqueueMigrationTask } from "../migrations/migration.service.js";
 import { taskKindOf } from "../migrations/migrationKinds.js";
 import { removeGoogleVerificationTxt } from "../../lib/cloudflare.js";
+import { auditPool } from "../poolAudit/poolAudit.service.js";
+import { syncAdminLicense } from "../licenses/license.service.js";
 
 interface ActorInfo {
   actorId?: string;
@@ -1075,6 +1077,12 @@ export interface SettleOptions {
   lockPool?: boolean;
   /** who cancelled the domain (audited when its order closes; see refreshOrderStatus) */
   actor?: ActorInfo;
+  /**
+   * false: leave the pool's stored user and seat counts to the caller (a pool recycle
+   * reads them itself at its end). Left out: read them from Google when this call made a
+   * recycled pool available (refreshCountsOfFreedPool).
+   */
+  refreshCounts?: boolean;
 }
 
 /** notIdle: why the pool is not marked available yet. busy: another job holds the pool's lock. */
@@ -1096,6 +1104,8 @@ export async function settleRemovedDomain(orderDomainId: string, opts: SettleOpt
   });
   if (!od?.removedAt || !od.adminAccountId) return {};
   const poolId = od.adminAccountId;
+  const before = await prisma.adminAccount.findUnique({ where: { id: poolId }, select: { isPlaceholder: true, idleSince: true } });
+  const wasAvailable = !!before?.isPlaceholder && !!before.idleSince;
   await removeGoogleVerificationTxt(od.domain).catch(() => {});
   // A primary swap's end keeps its behaviour from before, also when it is finished again.
   const secureOperator = opts.secureOperator ?? !(await removedByPrimarySwap(od.id));
@@ -1140,7 +1150,25 @@ export async function settleRemovedDomain(orderDomainId: string, opts: SettleOpt
     notIdle = await tail();
   }
   await refreshOrderStatus(od.orderId, { actor: opts.actor });
+  if (!notIdle && !wasAvailable && opts.refreshCounts !== false) await refreshCountsOfFreedPool(poolId);
   return notIdle ? { notIdle } : {};
+}
+
+/**
+ * A recycled pool a cancel just made available: read its users, domains and seats from
+ * Google now (the pool audit and the license sync), best effort. The stored counts can
+ * date from a scheduled sync that ran while the cancel was deleting users; until the
+ * next one, the pool would not be offered to a new client ("not empty: N user(s) in
+ * Google that no order records"). Old pools (no sub-domain of ours) are left alone.
+ */
+async function refreshCountsOfFreedPool(poolId: string): Promise<void> {
+  const pool = await prisma.adminAccount.findUnique({
+    where: { id: poolId },
+    select: { placeholderDomain: true, isPlaceholder: true, idleSince: true },
+  });
+  if (!pool?.placeholderDomain || !(pool.isPlaceholder && pool.idleSince)) return;
+  await auditPool(poolId).catch((e) => logger.warn({ err: e, adminAccountId: poolId }, "audit after a cancel failed"));
+  await syncAdminLicense(poolId).catch((e) => logger.warn({ err: e, adminAccountId: poolId }, "license sync after a cancel failed"));
 }
 
 /** True when the domain's newest migration task is a primary swap (its removal is that task's last step). */

@@ -157,3 +157,8 @@ export function jobStatusHandler(req: Request, res: Response, next: NextFunction
 export function isJobPoll(method: string, path: string): boolean {
   return method === "GET" && path.startsWith("/api/jobs/");
 }
+
+/** An order's progress (GET /api/orders/:id/progress), which its page polls every 3 seconds. */
+export function isOrderProgressPoll(method: string, url: string): boolean {
+  return method === "GET" && /^\/api\/orders\/[^/?#]+\/progress\/?(?:[?#].*)?$/.test(url);
+}

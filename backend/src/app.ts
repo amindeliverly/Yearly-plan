@@ -7,7 +7,7 @@ import { ZodError } from "zod";
 import { config, corsOrigins } from "./lib/config.js";
 import { logger } from "./lib/logger.js";
 import { AppError } from "./lib/errors.js";
-import { isJobPoll } from "./lib/consoleJobs.js";
+import { isJobPoll, isOrderProgressPoll } from "./lib/consoleJobs.js";
 
 import { authRouter } from "./modules/auth/auth.routes.js";
 import { adminRouter } from "./modules/admins/admin.routes.js";
@@ -53,8 +53,10 @@ export function createApp() {
   );
 
   app.use(express.json({ limit: "1mb" }));
-  // The console polls a running job every few seconds; one log line per poll is noise.
-  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => isJobPoll(req.method ?? "", req.url ?? "") } }));
+  // The console polls a running job, and an order's progress, every few seconds; one log
+  // line per poll is noise.
+  const isPoll = (method: string, url: string) => isJobPoll(method, url) || isOrderProgressPoll(method, url);
+  app.use(pinoHttp({ logger, autoLogging: { ignore: (req) => isPoll(req.method ?? "", req.url ?? "") } }));
 
   // Global rate limiter
   app.use(
@@ -63,15 +65,18 @@ export function createApp() {
       max: 200,
       standardHeaders: true,
       legacyHeaders: false,
-      // Polls of a running job are cheap and frequent; they must not use up the budget.
-      skip: (req) => isJobPoll(req.method, req.path),
+      // Polls of a running job or of an order's progress are cheap and frequent; they must
+      // not use up the budget.
+      skip: (req) => isPoll(req.method, req.originalUrl),
     }),
   );
 
-  // Stricter rate limit for write operations
+  // Stricter rate limit for write operations (an order's progress page polls a read under
+  // /api/orders every 3 seconds: not counted)
   const writeLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 30,
+    skip: (req) => isOrderProgressPoll(req.method, req.originalUrl),
   });
 
   app.get("/healthz", (_req, res) => {
