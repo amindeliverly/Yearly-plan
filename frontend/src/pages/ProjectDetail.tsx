@@ -4,9 +4,11 @@ import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
 import ConfirmModal from "../components/ConfirmModal";
+import PoolNotAvailableNotice, { cancelNotices, type CancelNotice } from "../components/PoolNotAvailableNotice";
 import PageHeader from "../components/PageHeader";
 import SeatSlots from "../components/SeatSlots";
 import StatusDot, { type DotTone } from "../components/StatusDot";
+import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
 import { plural } from "../lib/format";
 import type { AdminUsage, OrderDomainStatus } from "../api/types";
 
@@ -20,6 +22,7 @@ const DOMAIN_STATUS: Record<OrderDomainStatus, { tone: DotTone; label: string }>
   pending_provision: { tone: "neutral", label: "Pending" },
   provisioning: { tone: "brand", label: "Provisioning" },
   active: { tone: "success", label: "Active" },
+  cancelling: { tone: "warning", label: "Cancelling" },
   failed: { tone: "danger", label: "Failed" },
   cancelled: { tone: "neutral", label: "Cancelled" },
 };
@@ -41,14 +44,28 @@ export default function ProjectDetail() {
   const perm = usePermission();
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
+  // what a project cancel says beyond "done": a pool it emptied that is not offered to new
+  // clients yet, a legacy domain Google did not remove, a domain without a pool
+  const [notices, setNotices] = useState<CancelNotice[]>([]);
+  // A refused project cancel (409) names each domain it could not cancel, and has
+  // cancelled or queued the others, so the project is reloaded either way.
   const cancelMut = useMutation({
     mutationFn: () => projects.cancel(name),
-    onSuccess: () => {
-      setConfirmCancel(false);
-      qc.invalidateQueries({ queryKey: ["project", name] });
+    onMutate: () => {
+      setCancelError(null);
+      setNotices([]);
     },
-    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
-      setCancelError(err.response?.data?.message ?? err.message),
+    onSuccess: (r) => {
+      setConfirmCancel(false);
+      setNotices(cancelNotices("project", r));
+    },
+    onError: (err) =>
+      setCancelError(
+        isTimeoutError(err)
+          ? "No answer in time. The cancel may still be running on the server, so this page reloads the project now. Check it again in a minute before you try again."
+          : apiErrorMessage(err),
+      ),
+    onSettled: () => qc.invalidateQueries({ queryKey: ["project", name] }),
   });
 
   if (project.isLoading) {
@@ -115,6 +132,19 @@ export default function ProjectDetail() {
       >
         {p.notes && <p className="mt-2 max-w-3xl text-[13px] text-text-muted">{p.notes}</p>}
       </PageHeader>
+
+      {notices.length > 0 && (
+        <div className="mb-6 flex flex-col gap-3">
+          {notices.map((n, i) => (
+            <PoolNotAvailableNotice
+              key={`${i}-${n.title}`}
+              title={n.title}
+              messages={n.messages}
+              onDismiss={() => setNotices((prev) => prev.filter((_, j) => j !== i))}
+            />
+          ))}
+        </div>
+      )}
 
       <ConfirmModal
         open={confirmCancel}

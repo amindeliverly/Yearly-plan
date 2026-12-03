@@ -122,8 +122,13 @@ function accessInfo(status: string) {
   return ACCESS[status as AccessStatus] ?? { label: status, tone: "neutral" as DotTone, help: "" };
 }
 
-/** Working, active and no users besides our admin: offered to new clients (the bar's yellow segment). */
+/**
+ * Working, active and no users besides our admin: offered to new clients (the bar's yellow
+ * segment). The backend's answer when the list carries it (it also leaves out a recycled
+ * pool with 1 seat, or one whose last cancel has not finished securing our admin).
+ */
 function isEmptyPool(a: AdminAccount): boolean {
+  if (a.ready_for_new_client !== undefined) return a.ready_for_new_client;
   return a.access_status === "ok" && a.workspace_user_count === 0 && a.status === "active";
 }
 
@@ -131,6 +136,9 @@ function accessTitle(a: AdminAccount): string {
   if (!a.access_status) return "Not checked yet. Run an audit to check this pool.";
   const lines = [accessInfo(a.access_status).help];
   if (isEmptyPool(a)) lines.push("No users besides our admin, so it is ready for a new client.");
+  else if (a.access_status === "ok" && a.workspace_user_count === 0 && a.status === "active") {
+    lines.push("No users besides our admin, but not offered to new clients yet: its page says why.");
+  }
   if (a.access_checked_at) {
     lines.push(`Checked ${relativeTime(a.access_checked_at)} (${formatDateTime(a.access_checked_at)}).`);
   }

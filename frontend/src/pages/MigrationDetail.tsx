@@ -45,22 +45,45 @@ function Dot({ tone, children }: { tone: DotTone; children: ReactNode }) {
   );
 }
 
+/** A cancel on a recycled pool the client holds (its first step brings our admin back). */
+function isHandback(task: MigrationTask): boolean {
+  return task.kind ? task.kind === "client_handback" : !!task.steps?.some((s) => s.key === "restore_operator");
+}
+
 function TaskCard({ task, onRetry, retrying }: { task: MigrationTask; onRetry: () => void; retrying: boolean }) {
   return (
     <section className="rounded-xl border border-border-base bg-bg-surface">
       <div className="flex items-start justify-between gap-4 px-5 pb-3 pt-4">
         <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2 text-h3 text-text-primary">
-            <span className="font-mono">{task.clientDomain}</span>
-            <span className="material-symbols-outlined text-text-muted" aria-hidden>
-              arrow_forward
-            </span>
-            {task.targetSubdomain ? (
-              <span className="font-mono text-text-secondary">{task.targetSubdomain}</span>
-            ) : (
-              <span className="text-body text-text-muted">sub-domain not picked yet</span>
-            )}
-          </div>
+          {isHandback(task) ? (
+            // nothing moves to the sub-domain: the client's domain is removed, our admin comes back there
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1 text-h3 text-text-primary">
+              <span>
+                Cancel <span className="font-mono">{task.clientDomain}</span>:
+              </span>
+              <span className="text-body text-text-secondary">
+                {task.targetSubdomain ? (
+                  <>
+                    our admin back on <span className="font-mono">{task.targetSubdomain}</span>
+                  </>
+                ) : (
+                  "our admin back on the pool's sub-domain"
+                )}
+              </span>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-2 text-h3 text-text-primary">
+              <span className="font-mono">{task.clientDomain}</span>
+              <span className="material-symbols-outlined text-text-muted" aria-hidden>
+                arrow_forward
+              </span>
+              {task.targetSubdomain ? (
+                <span className="font-mono text-text-secondary">{task.targetSubdomain}</span>
+              ) : (
+                <span className="text-body text-text-muted">sub-domain not picked yet</span>
+              )}
+            </div>
+          )}
           <div className="mt-0.5 text-caption text-text-muted">
             Pool <span className="font-mono">{task.adminAccount?.domain ?? task.adminAccountId.slice(0, 8)}</span>
             {" · "}admin <span className="font-mono">{task.adminAccount?.impersonationEmail ?? "—"}</span>

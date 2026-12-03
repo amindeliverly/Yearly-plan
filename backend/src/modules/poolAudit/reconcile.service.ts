@@ -3,7 +3,7 @@ import { prisma } from "../../lib/database.js";
 import { AppError, NotFoundError } from "../../lib/errors.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { recordPoolEvent } from "../admins/poolEvent.service.js";
-import { isOurAccount } from "../admins/poolOperator.js";
+import { isOurAccount, operatorOnSubdomain, recycledSubdomain } from "../admins/poolOperator.js";
 import { POOL_PLACEMENT_LOCK } from "../orders/order.service.js";
 import { auditPool } from "./poolAudit.service.js";
 import { adoptPoolsWithDetail, splitName, type AdoptReport } from "./adopt.service.js";
@@ -58,6 +58,9 @@ const POOL_SELECT = {
   isPlaceholder: true,
   placeholderEmail: true,
   placeholderDomain: true,
+  // who "our" operator is (isOurAccount): its Google id, and whether a removal is pending
+  operatorGoogleId: true,
+  operatorRemovalPending: true,
 } satisfies Prisma.AdminAccountSelect;
 
 type Pool = Prisma.AdminAccountGetPayload<{ select: typeof POOL_SELECT }>;
@@ -145,6 +148,11 @@ async function importPool(pool: Pool, dryRun: boolean, actor?: Actor): Promise<S
     ? `${capitalize(what)} will be recorded as a new order${forClient}`
     : `Recorded ${what} as a new order${forClient}`;
   if (adopt.skipped.length > 0) message += `; ${adopt.skipped.length} skipped`;
+  // Records only: our operator keeps running a recycled pool, and the system does not hand
+  // it to the imported client's admin on its own (see adopt.service.ts).
+  if (operatorOnSubdomain(pool)) {
+    message += `. Our admin ${pool.impersonationEmail} still runs this pool${dryRun ? " after the import" : ""}: the system does not hand it to the client's admin on its own. To do that (our admin is then removed, freeing its seat), press Retry on the imported order`;
+  }
 
   return {
     dryRun,
@@ -245,12 +253,15 @@ async function planUpdate(
   );
   if (changedAt > readAt) return stop("busy", "This pool's orders changed after Google was read, try again");
 
-  // Our own accounts (the operator, a legacy placeholder admin, anything on our
-  // system sub-domain) are never client users, on either side.
-  const sub = pool.placeholderDomain?.toLowerCase() ?? null;
-  const ours = (email: string) => isOurAccount(pool, email) || (sub !== null && domainOf(email) === sub);
-  const google = googleRows.filter((g) => !g.isOperator && !ours(g.email));
-  const records = recorded.filter((r) => !ours(r.email));
+  // Our own accounts are never client users, on either side: on a recycled pool our
+  // operator (the client's admin the system runs through is the client's), on a
+  // legacy pool the operator and a legacy placeholder admin. A client user on a
+  // recycled pool's system sub-domain is reported but never recorded: the sub-domain
+  // is ours and never becomes an order domain.
+  const ours = (email: string, googleId: string | null) => isOurAccount(pool, email, googleId);
+  const systemSub = recycledSubdomain(pool);
+  const google = googleRows.filter((g) => !g.isOperator && !ours(g.email, g.googleUserId));
+  const records = recorded.filter((r) => !ours(r.email, r.googleUserId));
   type GoogleRow = (typeof google)[number];
   type RecordRow = (typeof records)[number];
 
@@ -367,6 +378,9 @@ async function planUpdate(
   const inOrder = new Set(existingRows.map((r) => `${r.orderId}|${r.domain.toLowerCase()}`));
   const newDomainOrder = new Map<string, string>();
   const placementFor = (domain: string, ownOrderId?: string): Placement | { reason: string } => {
+    if (systemSub && domain === systemSub) {
+      return { reason: `${domain} is this pool's system sub-domain, not a client domain; manage that user in Google` };
+    }
     const od = liveByDomain.get(domain);
     if (od) return { orderId: od.orderId, orderDomainId: od.id, domain };
     if (onOtherPool.has(domain)) return { reason: `${domain} belongs to an order on another pool` };

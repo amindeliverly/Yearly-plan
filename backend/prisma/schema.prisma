@@ -24,6 +24,14 @@ model AdminAccount {
   placeholderEmail    String?  @map("placeholder_email")
   placeholderDomain   String?  @map("placeholder_domain")
   idleSince           DateTime? @map("idle_since")
+  // Recycled pools only. Google user id of OUR operator account on the sub-domain:
+  // read from Google right before a hand-over, and written when a hand-back creates a
+  // fresh operator. An account at placeholderEmail is ours only when its id matches.
+  operatorGoogleId    String?  @map("operator_google_id")
+  // Set in the same write that hands the pool to the client's admin; cleared only when
+  // Google confirms our operator is deleted (or 404). While true, sweeps keep retrying
+  // the delete (after checking the account still has operatorGoogleId).
+  operatorRemovalPending Boolean @default(false) @map("operator_removal_pending")
   password            String?
   provider            String?
   // Browser-automation (Change primary domain) credentials. Fall back to

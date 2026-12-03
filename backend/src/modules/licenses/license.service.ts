@@ -2,88 +2,151 @@ import { prisma, refreshLicenseStatusView } from "../../lib/database.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
 import { config } from "../../lib/config.js";
-import { NotFoundError, PoolAccessError } from "../../lib/errors.js";
+import { ConflictError, NotFoundError, PoolAccessError } from "../../lib/errors.js";
 import { notificationQueue } from "../../lib/queues.js";
-import { classifyAccessError, isOurAccount, operatorOnSubdomain } from "../admins/poolOperator.js";
+import {
+  classifyAccessError,
+  countSeats,
+  isRecycledPool,
+  POOL_CHANGED_HANDS,
+  type ListedAccount,
+  type PoolIdentity,
+} from "../admins/poolOperator.js";
+
+/**
+ * The order domains of any client on a pool that are not cancelled or removed, as far
+ * as the seat count needs them: only a recycled pool flagged idle can be idle (see
+ * isIdleRecycledPool), so every other pool gets 0 without a query.
+ */
+export async function liveOrderDomainsForSeats(pool: PoolIdentity & { id: string }): Promise<number> {
+  if (pool.isPlaceholder !== true || !isRecycledPool(pool)) return 0;
+  return prisma.orderDomain.count({
+    where: { adminAccountId: pool.id, status: { not: "cancelled" }, removedAt: null },
+  });
+}
 
 /**
  * Counts the users in a pool's workspace (Google Directory users.list), including
- * users created outside our system. `otherUsers` leaves out our operator admin.
+ * users created outside our system.
+ *   accounts   — every account in Google, ours included
+ *   used       — seats in use: every account except those whose seat is for sale (a
+ *                legacy placeholder, and our operator on an idle recycled pool of 2 or
+ *                more seats; see takesSoldSeat). While a client is placed or cancelled
+ *                our operator holds a real seat; once the client holds a recycled pool
+ *                our operator is deleted, so this is the client's users.
+ *   otherUsers — the client's users: every account that is not ours
+ * opts.liveOrderDomains: the pool's live order domains (liveOrderDomainsForSeats); left
+ * out, Google's accounts and the idle flag alone decide whether the pool is idle.
+ * Google ids are read too: an account at our operator's address counts as ours only with
+ * our operator's id, and our operator a hand-over deleted a moment ago, which Google's list
+ * can still show, is not counted (countSeats).
  *
  * Failures are not hidden. A pool whose admin no longer works used to fall back to
  * our own order_users count (often 0), which saved it as "synced, every seat free"
  * and made order auto-pick choose it first.
  */
-export async function fetchUsedLicenseCount(operator: {
-  impersonationEmail: string;
-  consoleEmail?: string | null;
-  isPlaceholder?: boolean | null;
-  placeholderEmail?: string | null;
-}): Promise<{ used: number; otherUsers: number; source: "google_directory" }> {
-  let used = 0;
-  let otherUsers = 0;
+export async function fetchUsedLicenseCount(
+  pool: PoolIdentity,
+  opts: { liveOrderDomains?: number } = {},
+): Promise<{ accounts: number; used: number; otherUsers: number; source: "google_directory" }> {
+  const listed: ListedAccount[] = [];
   let pageToken: string | undefined;
   do {
-    const res = await callGoogleApi(operator.impersonationEmail, async ({ directory }) =>
+    const res = await callGoogleApi(pool.impersonationEmail, async ({ directory }) =>
       directory.users.list({
         customer: "my_customer",
         maxResults: 500,
         pageToken,
-        fields: "users(primaryEmail),nextPageToken",
+        fields: "users(primaryEmail,id),nextPageToken",
       }),
     );
-    for (const u of res.data.users ?? []) {
-      used += 1;
-      if (!isOurAccount(operator, u.primaryEmail)) otherUsers += 1;
-    }
+    for (const u of res.data.users ?? []) listed.push({ email: u.primaryEmail, id: u.id });
     pageToken = res.data.nextPageToken ?? undefined;
   } while (pageToken);
-  return { used, otherUsers, source: "google_directory" };
+  const { accounts, used, otherUsers } = countSeats(pool, listed, opts.liveOrderDomains ?? 0);
+  return { accounts, used, otherUsers, source: "google_directory" };
 }
 
-export async function syncAdminLicense(adminId: string): Promise<{
+type SyncResult = {
   used: number;
   free: number;
   total: number;
   source: "google_directory" | "local_db";
-}> {
+};
+
+/**
+ * Count a pool's seats in Google and save them (a license snapshot) with the pool's
+ * access state. What was read through an account the pool no longer runs through is
+ * never saved: a hand-over or a hand-back switches the pool's account and then deletes
+ * the old one, so a sync that read through it would otherwise write "admin missing" on
+ * a working pool, or a count from before the switch. The pool is then read again, once,
+ * through its new account.
+ */
+export async function syncAdminLicense(adminId: string): Promise<SyncResult> {
+  for (let attempt = 0; ; attempt++) {
+    const result = await syncThroughRunAs(adminId);
+    if (result !== "moved") return result;
+    if (attempt >= 1) throw new ConflictError(POOL_CHANGED_HANDS);
+    logger.info({ adminAccountId: adminId }, "license sync: the pool changed hands while it was read; reading it again");
+  }
+}
+
+async function syncThroughRunAs(adminId: string): Promise<SyncResult | "moved"> {
   const admin = await prisma.adminAccount.findUnique({ where: { id: adminId } });
   if (!admin) throw new NotFoundError("Admin account");
+  // Writes below happen only while the pool still runs through the account that read it.
+  const stillRunAs = { id: adminId, impersonationEmail: admin.impersonationEmail };
+  const liveOrderDomains = await liveOrderDomainsForSeats(admin);
 
   let counted: Awaited<ReturnType<typeof fetchUsedLicenseCount>>;
   try {
-    counted = await fetchUsedLicenseCount(admin);
+    counted = await fetchUsedLicenseCount(admin, { liveOrderDomains });
   } catch (e) {
     // Record why the pool can't be reached; a pool we can't reach is never "synced".
     const { status, message } = classifyAccessError(e);
-    await prisma.adminAccount.update({
-      where: { id: adminId },
+    const saved = await prisma.adminAccount.updateMany({
+      where: stillRunAs,
       data: { accessStatus: status, accessCheckedAt: new Date(), accessError: message },
     });
+    if (saved.count === 0) return "moved";
     if (status !== "error") throw new PoolAccessError(status, message);
     throw e;
   }
   const source = counted.source;
-  let used = counted.used;
-  // Seats our own admin never sells are not "used": a legacy placeholder super-admin
-  // on an idle pool, and, once a pool has been recycled, the operator admin itself (it
-  // lives on the pool's sub-domain and its license is released for every client).
-  // Google's users.list counts these accounts; the local-DB fallback (order_users)
-  // never does, so only adjust the Google count.
-  if (source === "google_directory" && used > 0 && (admin.isPlaceholder || operatorOnSubdomain(admin))) {
-    used -= 1;
-  }
+  // Seats for sale are not "used" (see fetchUsedLicenseCount): a legacy placeholder
+  // super-admin on an idle pool, and an idle recycled pool's operator, which is
+  // deleted when the next client is handed the pool.
+  const used = counted.used;
   const free = Math.max(0, admin.totalLicenses - used);
 
-  await prisma.licenseSnapshot.create({
-    data: {
-      adminAccountId: adminId,
-      totalLicenses: admin.totalLicenses,
-      usedLicenses: used,
-      freeLicenses: free,
-      source: "api_sync",
+  const now = new Date();
+  const saved = await prisma.$transaction(
+    async (tx) => {
+      const r = await tx.adminAccount.updateMany({
+        where: stillRunAs,
+        data: {
+          licenseSyncedAt: now,
+          accessStatus: "ok",
+          accessCheckedAt: now,
+          accessError: null,
+          workspaceUserCount: counted.otherUsers,
+        },
+      });
+      if (r.count === 0) return false;
+      await tx.licenseSnapshot.create({
+        data: {
+          adminAccountId: adminId,
+          totalLicenses: admin.totalLicenses,
+          usedLicenses: used,
+          freeLicenses: free,
+          source: "api_sync",
+        },
+      });
+      return true;
     },
-  });
+    { maxWait: 10_000, timeout: 30_000 },
+  );
+  if (!saved) return "moved";
 
   // Refresh the materialized view so subsequent dashboard reads see fresh data.
   // We await this so the API response only returns once the dashboard will
@@ -92,18 +155,6 @@ export async function syncAdminLicense(adminId: string): Promise<{
   await refreshLicenseStatusView().catch((err) =>
     logger.warn({ err }, "license view refresh failed after single sync"),
   );
-
-  const now = new Date();
-  await prisma.adminAccount.update({
-    where: { id: adminId },
-    data: {
-      licenseSyncedAt: now,
-      accessStatus: "ok",
-      accessCheckedAt: now,
-      accessError: null,
-      workspaceUserCount: counted.otherUsers,
-    },
-  });
 
   if (free <= config.LOW_LICENSE_THRESHOLD) {
     await notificationQueue.add("low-license", {

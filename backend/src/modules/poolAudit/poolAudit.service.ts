@@ -1,13 +1,17 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/database.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
-import { NotFoundError } from "../../lib/errors.js";
+import { ConflictError, NotFoundError } from "../../lib/errors.js";
+import { logger } from "../../lib/logger.js";
 import { poolAuditQueue } from "../../lib/queues.js";
 import { recordPoolEvent } from "../admins/poolEvent.service.js";
+import { READY_FOR_NEW_CLIENT_SQL } from "../admins/poolSql.js";
 import {
   ACCESS_PROBLEMS,
   classifyAccessError,
+  isDeletedOperatorEntry,
   isOurAccount,
+  POOL_CHANGED_HANDS,
   type AccessStatus,
 } from "../admins/poolOperator.js";
 
@@ -28,9 +32,9 @@ export interface PoolAuditResult {
   adminAccountId: string;
   accessStatus: AccessStatus;
   accessError: string | null;
-  /** users other than our operator admin */
+  /** users other than ours (see isOurAccount): the client's users */
   userCount: number | null;
-  /** super-admins other than our operator admin */
+  /** the client's super-admins (ours left out) */
   adminCount: number | null;
   domains: WorkspaceDomain[];
 }
@@ -47,11 +51,28 @@ function toDate(v: string | null | undefined): Date | null {
  * Audit one pool. On success the stored user list is replaced. On failure the
  * previous list is kept (it shows who was there last time) and only the access
  * status changes.
+ *
+ * What was read through an account the pool no longer runs through is never saved: a
+ * hand-over or a hand-back switches the pool's account and then deletes the old one, so
+ * an audit that read through it would otherwise write "admin missing" (and journal a
+ * lost access) on a working pool, or a user list from before the switch. The pool is
+ * then read again, once, through its new account.
  */
 export async function auditPool(adminAccountId: string): Promise<PoolAuditResult> {
+  for (let attempt = 0; ; attempt++) {
+    const result = await auditThroughRunAs(adminAccountId);
+    if (result !== "moved") return result;
+    if (attempt >= 1) throw new ConflictError(POOL_CHANGED_HANDS);
+    logger.info({ adminAccountId }, "pool audit: the pool changed hands while it was read; reading it again");
+  }
+}
+
+async function auditThroughRunAs(adminAccountId: string): Promise<PoolAuditResult | "moved"> {
   const admin = await prisma.adminAccount.findUnique({ where: { id: adminAccountId } });
   if (!admin) throw new NotFoundError("Admin account");
   const imp = admin.impersonationEmail;
+  // Writes below happen only while the pool still runs through the account that read it.
+  const stillRunAs = { id: adminAccountId, impersonationEmail: imp };
   const customer = admin.customerId ?? "my_customer";
   const now = new Date();
 
@@ -69,6 +90,8 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
       );
       for (const u of res.data.users ?? []) {
         if (!u.primaryEmail) continue;
+        // our operator a hand-over deleted a moment ago: Google's list can still show it
+        if (isDeletedOperatorEntry(admin, u.id)) continue;
         const email = u.primaryEmail.toLowerCase();
         rows.push({
           adminAccountId,
@@ -77,8 +100,11 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
           googleUserId: u.id ?? null,
           isAdmin: u.isAdmin === true,
           isDelegatedAdmin: u.isDelegatedAdmin === true,
-          // ours, not a client's: the operator, or a legacy idle-pool placeholder admin
-          isOperator: isOurAccount(admin, email),
+          // ours, not a client's: on a recycled pool our operator only, with its Google
+          // id (any other account, on the sub-domain or at our deleted operator's old
+          // address too, is the client's), on a legacy pool the operator or a legacy
+          // idle-pool placeholder admin
+          isOperator: isOurAccount(admin, email, u.id),
           suspended: u.suspended === true,
           orgUnitPath: u.orgUnitPath ?? null,
           googleCreatedAt: toDate(u.creationTime),
@@ -100,10 +126,11 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
       }));
   } catch (e) {
     const { status, message } = classifyAccessError(e);
-    await prisma.adminAccount.update({
-      where: { id: adminAccountId },
+    const saved = await prisma.adminAccount.updateMany({
+      where: stillRunAs,
       data: { accessStatus: status, accessCheckedAt: now, accessError: message },
     });
+    if (saved.count === 0) return "moved";
     await noteAccessChange(adminAccountId, admin.accessStatus, status, message);
     return {
       adminAccountId,
@@ -118,21 +145,27 @@ export async function auditPool(adminAccountId: string): Promise<PoolAuditResult
   const userCount = rows.filter((r) => !r.isOperator).length;
   const adminCount = rows.filter((r) => !r.isOperator && r.isAdmin).length;
 
-  await prisma.$transaction([
-    prisma.poolWorkspaceUser.deleteMany({ where: { adminAccountId } }),
-    prisma.poolWorkspaceUser.createMany({ data: rows, skipDuplicates: true }),
-    prisma.adminAccount.update({
-      where: { id: adminAccountId },
-      data: {
-        accessStatus: "ok",
-        accessCheckedAt: now,
-        accessError: null,
-        workspaceUserCount: userCount,
-        workspaceAdminCount: adminCount,
-        workspaceDomains: domains as unknown as Prisma.InputJsonValue,
-      },
-    }),
-  ]);
+  const saved = await prisma.$transaction(
+    async (tx) => {
+      const r = await tx.adminAccount.updateMany({
+        where: stillRunAs,
+        data: {
+          accessStatus: "ok",
+          accessCheckedAt: now,
+          accessError: null,
+          workspaceUserCount: userCount,
+          workspaceAdminCount: adminCount,
+          workspaceDomains: domains as unknown as Prisma.InputJsonValue,
+        },
+      });
+      if (r.count === 0) return false;
+      await tx.poolWorkspaceUser.deleteMany({ where: { adminAccountId } });
+      await tx.poolWorkspaceUser.createMany({ data: rows, skipDuplicates: true });
+      return true;
+    },
+    { maxWait: 10_000, timeout: 60_000 },
+  );
+  if (!saved) return "moved";
   await noteAccessChange(adminAccountId, admin.accessStatus, "ok", null);
   return { adminAccountId, accessStatus: "ok", accessError: null, userCount, adminCount, domains };
 }
@@ -235,9 +268,10 @@ export async function getAuditSummary() {
   const byStatus: Record<string, number> = {};
   for (const g of groups) byStatus[g.accessStatus ?? "unchecked"] = g._count._all;
 
-  const empty = await prisma.adminAccount.count({
-    where: { status: "active", accessStatus: "ok", workspaceUserCount: 0 },
-  });
+  // ready for a new client, as the pools list's "empty" filter counts it (poolSql.ts)
+  const [{ count: empty }] = await prisma.$queryRaw<[{ count: number }]>`
+    SELECT COUNT(*)::int AS count FROM admin_accounts a WHERE COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false)
+  `;
   const last = await prisma.adminAccount.aggregate({ _max: { accessCheckedAt: true } });
   const counts = await poolAuditQueue.getJobCounts("waiting", "active", "delayed", "prioritized");
 

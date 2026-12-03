@@ -2,8 +2,10 @@ import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { upsertProjectByName } from "../projects/project.repo.js";
+import { liveOrderDomainsForSeats } from "../licenses/license.service.js";
 import { listPoolCandidates } from "./poolEligibility.js";
-import { ACCESS_PROBLEMS, isOurAccount, operatorOnSubdomain } from "./poolOperator.js";
+import { ACCESS_PROBLEMS, countSeats, isDeletedOperatorEntry, isOurAccount, runsAsClientAdmin } from "./poolOperator.js";
+import { READY_FOR_NEW_CLIENT_SQL } from "./poolSql.js";
 import type { WorkspaceDomain } from "../poolAudit/poolAudit.service.js";
 import { Prisma, type AdminAccountStatus } from "@prisma/client";
 
@@ -181,7 +183,11 @@ export interface WorkspaceUser {
   fullName: string | null;
   suspended: boolean;
   isAdmin: boolean;
-  /** our operator admin (or a legacy placeholder admin), not a client user */
+  /**
+   * one of our accounts, not a client user: on a recycled pool our operator only (any
+   * other account, the client's admin the system runs through included, is the
+   * client's), on a legacy pool the operator admin or a legacy placeholder admin
+   */
   isOurAdmin: boolean;
   lastLoginTime: string | null;
   creationTime: string | null;
@@ -191,7 +197,10 @@ export interface WorkspaceUsersResult {
   ok: true;
   /** every user in Google, our admin included */
   total: number;
-  /** seats used, counted like the license sync (our admin's seat is free on a recycled pool) */
+  /**
+   * seats used, counted like the license sync: every account but a seat for sale (a
+   * legacy placeholder admin; our operator on an idle recycled pool of 2 or more seats)
+   */
   used: number;
   totalLicenses: number;
   free: number;
@@ -216,12 +225,15 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
       placeholderDomain: true,
       customerId: true,
       totalLicenses: true,
+      operatorGoogleId: true,
+      operatorRemovalPending: true,
     },
   });
   if (!admin) throw new NotFoundError("Admin account");
 
   const customer = admin.customerId ?? "my_customer";
   const users: WorkspaceUser[] = [];
+  const ids: Array<string | null> = [];
   let pageToken: string | undefined;
   let pages = 0;
 
@@ -230,23 +242,29 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
       directory.users.list({ customer, maxResults: 500, orderBy: "email", pageToken }),
     );
     for (const gu of res.data.users ?? []) {
+      // our operator a hand-over deleted a moment ago: Google's list can still show it
+      if (isDeletedOperatorEntry(admin, gu.id)) continue;
       users.push({
         primaryEmail: gu.primaryEmail ?? "",
         fullName: gu.name?.fullName ?? null,
         suspended: gu.suspended === true,
         isAdmin: gu.isAdmin === true,
-        isOurAdmin: isOurAccount(admin, gu.primaryEmail),
+        isOurAdmin: isOurAccount(admin, gu.primaryEmail, gu.id),
         lastLoginTime: gu.lastLoginTime ?? null,
         creationTime: gu.creationTime ?? null,
       });
+      ids.push(gu.id ?? null);
     }
     pageToken = res.data.nextPageToken ?? undefined;
     pages++;
   } while (pageToken && pages < 30); // safety cap (~15k users) vs proxy timeout
 
   // Same rule as syncAdminLicense, so this tab and the Admin pools list agree.
-  const ourSeatIsFree = admin.isPlaceholder || operatorOnSubdomain(admin);
-  const used = ourSeatIsFree && users.length > 0 ? users.length - 1 : users.length;
+  const { used } = countSeats(
+    admin,
+    users.map((u, i) => ({ email: u.primaryEmail, id: ids[i] })),
+    await liveOrderDomainsForSeats(admin),
+  );
   return {
     ok: true,
     total: users.length,
@@ -260,7 +278,8 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
 
 /**
  * Pool filter by the last access check (sync or audit):
- *   ok | problem (no access) | unchecked | empty (reachable, no users besides our admin)
+ *   ok | problem (no access) | unchecked | empty (ready for a new client: reachable, no
+ *   users besides our admin, and a recycled pool marked available with 2 or more seats)
  *   | in_use (reachable and not empty: the "In use" part of the Pool access bar)
  *   or one exact status (admin_missing, dwd_missing, not_admin, suspended, error)
  */
@@ -294,13 +313,13 @@ function accessCondition(access: AccessFilter): Prisma.Sql {
     case "unchecked":
       return Prisma.sql`a.access_status IS NULL`;
     case "empty":
-      // ready for a new client: active, reachable, no users besides our admin
-      return Prisma.sql`a.status::text = 'active' AND a.access_status = 'ok' AND a.workspace_user_count = 0`;
+      // ready for a new client (poolSql.ts), counted like the audit summary's emptyPools
+      return Prisma.sql`COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false)`;
     case "in_use":
       // reachable and not empty, counted like the audit summary (ok minus empty,
       // decommissioned pools left out); a pool whose users were never counted stays in
       return Prisma.sql`a.status::text <> 'decommissioned' AND a.access_status = 'ok'
-        AND NOT (a.status::text = 'active' AND COALESCE(a.workspace_user_count, -1) = 0)`;
+        AND NOT COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false)`;
     default:
       return Prisma.sql`a.access_status = ${access}`;
   }
@@ -343,6 +362,7 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
     workspace_user_count: number | null;
     workspace_admin_count: number | null;
     client_users: number | null;
+    ready_for_new_client: boolean;
   }>>`
     SELECT
       a.id,
@@ -366,7 +386,9 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
       a.workspace_user_count,
       a.workspace_admin_count,
       -- users in Google besides our admin (same number as workspace_user_count)
-      a.workspace_user_count AS client_users
+      a.workspace_user_count AS client_users,
+      -- the "Empty, ready for a new client" rule of the access filter (poolSql.ts)
+      COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false) AS ready_for_new_client
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
     ${where}
@@ -518,6 +540,13 @@ export interface PoolGoogleState {
   clientUsers: number | null;
   /** 1 when our operator admin takes one of the used seats, 0 when it doesn't */
   ourAdminSeat: 0 | 1 | null;
+  /**
+   * True while a client holds a recycled pool: our own admin is removed and the system
+   * works through the client's super-admin (runsAs) until the client is cancelled.
+   */
+  runsAsClientAdmin: boolean;
+  /** the account the system acts through in this workspace (impersonationEmail) */
+  runsAs: string;
   accessStatus: string | null;
   accessCheckedAt: Date | null;
   primaryDomain: string | null;
@@ -602,6 +631,11 @@ export async function getAdminUsage(adminIds: string[]) {
         accessCheckedAt: true,
         workspaceUserCount: true,
         workspaceDomains: true,
+        // who "our" accounts are (google.runsAsClientAdmin); not returned in `admin`
+        consoleEmail: true,
+        isPlaceholder: true,
+        placeholderEmail: true,
+        placeholderDomain: true,
       },
     }),
     // Same source as the Admin pools list, so both show the same numbers.
@@ -619,7 +653,19 @@ export async function getAdminUsage(adminIds: string[]) {
   const licenseOf = new Map(licenses.map((l) => [l.admin_account_id, l]));
 
   // Group by adminId
-  return admins.map(({ accessStatus, accessCheckedAt, workspaceUserCount, workspaceDomains, ...a }) => {
+  return admins.map((row) => {
+    const {
+      accessStatus,
+      accessCheckedAt,
+      workspaceUserCount,
+      workspaceDomains,
+      consoleEmail,
+      isPlaceholder,
+      placeholderEmail,
+      placeholderDomain,
+      ...a
+    } = row;
+    const identity = { impersonationEmail: a.impersonationEmail, consoleEmail, isPlaceholder, placeholderEmail, placeholderDomain };
     const myDomains = domains.filter((d) => d.adminAccountId === a.id);
     const myUsers = users.filter((u) => u.adminAccountId === a.id);
 
@@ -633,12 +679,18 @@ export async function getAdminUsage(adminIds: string[]) {
       freeLicenses: license ? Number(license.free_licenses) : null,
       syncedAt: license?.snapshot_time ?? null,
       clientUsers,
-      // used counts our operator unless it sits on the pool's system sub-domain
-      // (a recycled pool), so used minus the client users is our admin's seat
+      // used counts our operator whenever its seat is not for sale (a legacy pool's
+      // operator always; a recycled pool's unless the pool is idle with 2 or more
+      // seats: while a client is placed or cancelled, when a hand-over could not delete
+      // it, and on a 1-seat pool), so used minus the client users is our admin's seat.
+      // On an idle recycled pool of 2 or more seats its seat is for sale, and while a
+      // client holds the pool our operator is deleted: 0.
       ourAdminSeat:
         usedLicenses !== null && clientUsers !== null
           ? (Math.max(0, Math.min(1, usedLicenses - clientUsers)) as 0 | 1)
           : null,
+      runsAsClientAdmin: runsAsClientAdmin(identity),
+      runsAs: a.impersonationEmail,
       accessStatus,
       accessCheckedAt,
       primaryDomain: googleDomains.find((d) => d.isPrimary)?.domain ?? null,

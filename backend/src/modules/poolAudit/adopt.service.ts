@@ -4,6 +4,7 @@ import { logger } from "../../lib/logger.js";
 import { nextOrderNumber, POOL_PLACEMENT_LOCK } from "../orders/order.service.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { recordPoolEvent } from "../admins/poolEvent.service.js";
+import { operatorOnSubdomain, recycledSubdomain } from "../admins/poolOperator.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Adopt existing clients. The imported pools hold clients the app has no record
@@ -147,6 +148,11 @@ export async function adoptPoolsWithDetail(input: {
       projectId: true,
       projectName: true,
       adminCreatedAt: true,
+      // who "our" accounts are (recycledSubdomain)
+      impersonationEmail: true,
+      consoleEmail: true,
+      isPlaceholder: true,
+      placeholderEmail: true,
       placeholderDomain: true,
     },
     orderBy: { displayName: "asc" },
@@ -237,9 +243,10 @@ export async function adoptPoolsWithDetail(input: {
     }
 
     const byDomain = new Map<string, PlannedDomain>();
+    const sub = recycledSubdomain(p);
     for (const u of poolUsers) {
       const domain = u.email.split("@")[1]!.toLowerCase();
-      if (p.placeholderDomain && domain === p.placeholderDomain.toLowerCase()) {
+      if (sub && domain === sub) {
         skipped.push({ pool: p.displayName, reason: `${u.email} is on our system sub-domain` });
         continue;
       }
@@ -461,6 +468,44 @@ async function createAdoptedOrder(g: PlannedGroup, today: string): Promise<{ cli
             errorMessage: u.suspended ? "Suspended in Google at import time." : null,
           };
         }),
+      });
+    }
+
+    // A client holds these pools now: a recycled pool our operator runs is no longer
+    // idle, as when a placement reclaims it (records only, nothing in Google). A legacy
+    // "Reset to available" pool is not one (operatorOnSubdomain is false there) and keeps
+    // its markers: its placeholder admin is removed in Google only by the next placement,
+    // and without the markers our legacy operator would read as the client's admin.
+    //
+    // Nor is such a pool handed to the imported client's admin on its own: the sweep hands
+    // a pool over by itself only once a placement or a cancel of this system recorded our
+    // operator's Google id (sweepRecycledPools), so the import clears it. Staff hand the
+    // pool over with Retry on the imported order; that placement records the id again.
+    const run = (
+      await tx.adminAccount.findMany({
+        where: { id: { in: poolIds } },
+        select: {
+          id: true,
+          impersonationEmail: true,
+          consoleEmail: true,
+          isPlaceholder: true,
+          idleSince: true,
+          placeholderEmail: true,
+          placeholderDomain: true,
+        },
+      })
+    ).filter((p) => operatorOnSubdomain(p));
+    const reclaimed = run.filter((p) => p.isPlaceholder || p.idleSince !== null).map((p) => p.id);
+    if (reclaimed.length > 0) {
+      await tx.adminAccount.updateMany({
+        where: { id: { in: reclaimed } },
+        data: { isPlaceholder: false, idleSince: null },
+      });
+    }
+    if (run.length > 0) {
+      await tx.adminAccount.updateMany({
+        where: { id: { in: run.map((p) => p.id) }, operatorRemovalPending: false },
+        data: { operatorGoogleId: null },
       });
     }
   }, { maxWait: 10_000, timeout: 60_000 });

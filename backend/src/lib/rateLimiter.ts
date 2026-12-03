@@ -11,14 +11,16 @@ export class RateLimiter {
   ) {}
 
   async acquire(key: string): Promise<void> {
-    const now = Date.now();
     const bucketKey = `ratelimit:${key}`;
     const lastRefillKey = `ratelimit:${key}:refill`;
 
     while (true) {
+      // Read the clock on every pass: a wait must count towards the refill, or an
+      // empty bucket never refills until its keys expire.
+      const now = Date.now();
       const tokens = parseFloat((await redis.get(bucketKey)) ?? String(this.capacity));
       const lastRefill = parseInt((await redis.get(lastRefillKey)) ?? String(now), 10);
-      const elapsed = (now - lastRefill) / 1000;
+      const elapsed = Math.max(0, now - lastRefill) / 1000;
       const newTokens = Math.min(this.capacity, tokens + elapsed * this.refillPerSecond);
 
       if (newTokens >= 1) {

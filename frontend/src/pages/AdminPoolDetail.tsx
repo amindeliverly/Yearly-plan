@@ -3,7 +3,10 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { admins, poolAudit } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
+import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
 import { formatCount, formatDate, formatDateTime, formatTimeAgo, plural } from "../lib/format";
+import { eventLabel } from "../lib/poolEvents";
+import { isRecycledPool, operatorSeatForSale } from "../lib/poolIdentity";
 import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
 import PageHeader from "../components/PageHeader";
@@ -16,6 +19,7 @@ import type {
   DomainVerifyStatus,
   OrderDomainStatus,
   OrderUserStatus,
+  PoolCandidate,
   PoolGoogleFacts,
   PoolWorkspace,
   SaveLiveReport,
@@ -28,6 +32,7 @@ const DOMAIN_STATUS: Record<OrderDomainStatus, StatusView> = {
   pending_provision: { label: "Pending provision", tone: "neutral" },
   provisioning: { label: "Provisioning", tone: "brand" },
   active: { label: "Active", tone: "success" },
+  cancelling: { label: "Cancelling", tone: "warning" },
   failed: { label: "Failed", tone: "danger" },
   cancelled: { label: "Cancelled", tone: "neutral" },
 };
@@ -114,12 +119,6 @@ const NAME_LINK =
 const ID_LINK =
   "font-mono text-[13px] text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary";
 
-/** "client_assigned" → "Client assigned" */
-function eventLabel(type: string): string {
-  const s = type.replace(/_/g, " ");
-  return s.charAt(0).toUpperCase() + s.slice(1);
-}
-
 type Tab = "active" | "cancelled" | "all";
 type View = "domains" | "users" | "workspace";
 /** Where "save Google's data as our records" was started, for the button's spinner. */
@@ -135,6 +134,12 @@ export default function AdminPoolDetail() {
     queryKey: ["admin-usage", id],
     queryFn: () => admins.usage(id!),
   });
+  // The stored pool record (same key as the edit page): whether it is a recycled pool,
+  // and whether it is idle, decide the seat line's words and the "Reset to available" button.
+  const record = useQuery({
+    queryKey: ["admin-pool", id],
+    queryFn: () => admins.get(id!),
+  });
   // Real Google Workspace users — fetched lazily only when that tab is opened.
   const workspace = useQuery({
     queryKey: ["admin-workspace-users", id],
@@ -144,7 +149,10 @@ export default function AdminPoolDetail() {
   });
   const sync = useMutation({
     mutationFn: () => admins.verifyAndSync(id!),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["admin-usage", id] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ["admin-usage", id] });
+      qc.invalidateQueries({ queryKey: ["admin-pool", id] });
+    },
     // A sync also records whether the stored admin still works (pass or fail).
     onSettled: () => qc.invalidateQueries({ queryKey: auditKey(id) }),
   });
@@ -161,11 +169,14 @@ export default function AdminPoolDetail() {
     queryKey: ["admin-events", id],
     queryFn: () => admins.events(id!),
   });
+  // "Reset to available" (legacy pools only: the backend refuses a recycled pool, which
+  // becomes available by itself when its client is cancelled). Its refusal is shown.
   const rotate = useMutation({
     mutationFn: () => admins.rotatePlaceholder(id!),
-    onSuccess: () => {
+    onSettled: () => {
       qc.invalidateQueries({ queryKey: ["admin-usage", id] });
       qc.invalidateQueries({ queryKey: ["admin-events", id] });
+      qc.invalidateQueries({ queryKey: ["admin-pool", id] });
     },
   });
 
@@ -208,12 +219,17 @@ export default function AdminPoolDetail() {
     saveLivePlan.reset();
     saveLiveApply.reset();
   };
-  // A plan belongs to one pool: drop it when this page moves to another pool (the
-  // route keeps the page mounted). reset is stable, so only the id matters.
+  // A plan, an action's outcome and a revealed password belong to one pool: drop them when
+  // this page moves to another pool (the route keeps the page mounted). reset is stable,
+  // so only the id matters.
   useEffect(() => {
     setSaveLiveOpen(false);
     saveLivePlan.reset();
     saveLiveApply.reset();
+    rotate.reset();
+    sync.reset();
+    reveal.reset();
+    setRevealed(null);
   }, [id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (usage.isLoading) {
@@ -239,6 +255,12 @@ export default function AdminPoolDetail() {
   // Seats come from Google (the last license sync), as on the Admin pools list; the
   // domain and user tables below are our own records.
   const g = u.google;
+  // A recycled pool (it has a permanent system sub-domain, or a client's admin runs it)
+  // can't be reset: it becomes available by itself when its client is cancelled.
+  const recycled = g?.runsAsClientAdmin === true || (record.data ? isRecycledPool(record.data) : false);
+  const canReset = perm.isAdmin && !record.isLoading && !recycled;
+  // An idle recycled pool counts our admin's seat as free (see SeatLine).
+  const seatForSale = record.data ? operatorSeatForSale(record.data) : false;
   const primaryDomain = g?.primaryDomain ?? null;
   const isPrimary = (domain: string) =>
     primaryDomain !== null && domain.toLowerCase() === primaryDomain.toLowerCase();
@@ -303,7 +325,7 @@ export default function AdminPoolDetail() {
               </span>
               Edit
             </Link>
-            {perm.isAdmin && (
+            {canReset && (
               <button
                 type="button"
                 className="btn-secondary"
@@ -325,11 +347,22 @@ export default function AdminPoolDetail() {
           </>
         }
       >
-        <SeatLine g={g} total={g?.totalLicenses ?? u.admin.totalLicenses} />
+        <SeatLine
+          g={g}
+          total={g?.totalLicenses ?? u.admin.totalLicenses}
+          recycled={recycled}
+          seatForSale={seatForSale}
+        />
         <dl className="mt-2 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-[13px]">
-          <Meta label="Admin">
-            <span className="font-mono">{u.admin.primaryEmail}</span>
-          </Meta>
+          {g?.runsAsClientAdmin ? (
+            <Meta label="Runs as" title={RUNS_AS_CLIENT_ADMIN}>
+              <span className="font-mono">{g.runsAs ?? u.admin.impersonationEmail}</span> <Dot /> client's admin
+            </Meta>
+          ) : (
+            <Meta label="Admin">
+              <span className="font-mono">{u.admin.primaryEmail}</span>
+            </Meta>
+          )}
           {u.admin.skuId && (
             <Meta label="SKU">
               <span className="font-mono">{u.admin.skuId}</span>
@@ -359,14 +392,21 @@ export default function AdminPoolDetail() {
                   {revealed}
                 </code>
               ) : (
-                <button
-                  type="button"
-                  onClick={() => reveal.mutate()}
-                  disabled={reveal.isPending}
-                  className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary disabled:opacity-50"
-                >
-                  {reveal.isPending ? "Revealing…" : "Reveal"}
-                </button>
+                <>
+                  <button
+                    type="button"
+                    onClick={() => reveal.mutate()}
+                    disabled={reveal.isPending}
+                    className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary disabled:opacity-50"
+                  >
+                    {reveal.isPending ? "Revealing…" : "Reveal"}
+                  </button>
+                  {reveal.isError && (
+                    <span role="alert" className="ml-2 text-status-failed-text">
+                      {apiErrorMessage(reveal.error)}
+                    </span>
+                  )}
+                </>
               )}
             </Meta>
           )}
@@ -374,6 +414,31 @@ export default function AdminPoolDetail() {
       </PageHeader>
 
       <div className="flex flex-col gap-6">
+        {rotate.isError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+          >
+            The pool was not reset to available: {apiErrorMessage(rotate.error)}
+          </div>
+        )}
+        {sync.isError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+          >
+            Sync did not finish: {apiErrorMessage(sync.error)}
+          </div>
+        )}
+        {rotate.data?.alreadyPlaceholder && (
+          <div
+            role="status"
+            className="rounded-lg border border-border-base bg-bg-surface px-4 py-3 text-body text-text-secondary"
+          >
+            This pool is already available, so nothing was changed
+          </div>
+        )}
+
         {unrecorded > 0 && (
           <div
             role="status"
@@ -423,8 +488,8 @@ export default function AdminPoolDetail() {
           pool={{ active: u.admin.status === "active", activeDomains: u.stats.activeDomains }}
         />
 
-        {/* Life journey — the pool's timeline: clients taken on, admins granted,
-            rotations to placeholder, reclaims. */}
+        {/* Life journey — the pool's timeline: clients placed and cancelled, hand-overs
+            to the client's admin and back, resets, access changes. */}
         <section
           className="rounded-xl border border-border-base bg-bg-surface"
           aria-labelledby="journey-title"
@@ -434,7 +499,7 @@ export default function AdminPoolDetail() {
               Life journey
             </h2>
             <p className="text-[13px] text-text-secondary">
-              Clients taken on, admins granted, rotations to placeholder and reclaims
+              Clients placed and cancelled, hand-overs to the client's admin and back, and access changes
             </p>
           </div>
           <div className="px-5 py-4">
@@ -718,8 +783,8 @@ export default function AdminPoolDetail() {
     }
     const d = workspace.data;
     if (!d) return null;
-    // Counted the way the header counts: client users, plus our admin's seat when it
-    // holds one (a recycled pool's admin lives on the system sub-domain and holds none).
+    // Counted the way the header counts: client users, plus our admin's seat when it is
+    // counted (an idle recycled pool counts it as free, although Google still counts it).
     // The API marks our own accounts (operator, console login, a legacy placeholder
     // admin) and counts the used seats like the license sync; an older API doesn't,
     // so fall back to the stored admin email and the last sync's split.
@@ -740,7 +805,14 @@ export default function AdminPoolDetail() {
           <Dot />
           <span
             className="tabular-nums text-text-secondary"
-            title={oursLive === 0 && clientsLive < d.users.length ? OUR_ADMIN_NO_SEAT : undefined}
+            title={ourSeatHover({
+              ours: oursLive,
+              total: d.totalLicenses,
+              recycled,
+              runsAsClientAdmin: g?.runsAsClientAdmin === true,
+              // an account of ours that the count leaves out: an idle recycled pool's admin
+              seatForSale: oursLive === 0 && clientsLive < d.users.length,
+            })}
           >
             {plural(clientsLive, "client user")}
             {oursLive === 1 && " + our admin"}
@@ -831,18 +903,67 @@ function durationText(n: number): string {
   return `${formatCount(n)} ${n === 1 ? "day" : "days"}`;
 }
 
-/** One label and value in the header's meta line. */
-function Meta({ label, children }: { label: string; children: ReactNode }) {
+/** One label and value in the header's meta line; `title` explains it on hover. */
+function Meta({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
   return (
-    <div className="flex items-baseline gap-1.5">
+    <div className={`flex items-baseline gap-1.5 ${title ? "cursor-help" : ""}`} title={title}>
       <dt className="text-text-muted">{label}</dt>
       <dd className="text-text-secondary">{children}</dd>
     </div>
   );
 }
 
-const OUR_ADMIN_NO_SEAT =
-  "Our admin holds none of the purchased seats here (a recycled pool's admin lives on its system sub-domain)";
+const RUNS_AS_CLIENT_ADMIN =
+  "While a client holds this pool, our own admin is removed and the system works through the client's super admin. Cancelling the client brings our admin back on the sub-domain.";
+
+const OUR_ADMIN_REMOVED =
+  "Our admin is removed while a client holds this pool, so every used seat is the client's";
+
+/** A recycled pool whose own admin is still in the workspace (a client is being placed). */
+const OUR_ADMIN_HOLDS_SEAT =
+  "Our admin holds one of these seats while it is in the workspace. Once the pool is handed to the client's admin, our admin is removed and that seat goes to the client.";
+
+/** Handed over, but our admin could not be removed yet. */
+const OUR_ADMIN_LEFT_BEHIND =
+  "The pool is handed to the client's admin, but our admin is still in the workspace and holds one of these seats. The system keeps trying to remove it, which frees that seat.";
+
+/**
+ * Why an idle recycled pool shows our admin's seat as free. Google still counts it (automatic
+ * licensing gives every account a seat); it is freed when the next client is handed the pool.
+ * A 1-seat pool can't be handed over: the client's admin needs a seat before ours is removed.
+ */
+const OUR_ADMIN_SEAT_FOR_SALE =
+  "Our admin still holds one of these seats in Google. It is counted as free here because our admin is removed when the next client is handed this pool, which frees that seat.";
+const OUR_ADMIN_ONLY_SEAT =
+  "Our admin holds this pool's only seat in Google, so no client can be placed here: the client's admin needs a seat of its own before our admin can be removed. Add a seat in Google first.";
+
+/**
+ * The hover on "N client users": where our admin's seat is. Only a recycled pool needs
+ * one; a legacy pool's admin always holds a seat and is never removed.
+ */
+function ourSeatHover({
+  ours,
+  total,
+  recycled,
+  runsAsClientAdmin,
+  seatForSale,
+}: {
+  /** our admin's seat among the used ones (0 or 1), null when unknown */
+  ours: number | null;
+  total: number;
+  recycled: boolean;
+  runsAsClientAdmin: boolean;
+  /** an idle recycled pool: our admin's seat is counted as free */
+  seatForSale: boolean;
+}): string | undefined {
+  if (runsAsClientAdmin) return ours === 1 ? OUR_ADMIN_LEFT_BEHIND : ours === 0 ? OUR_ADMIN_REMOVED : undefined;
+  if (!recycled && !seatForSale) return undefined;
+  // our admin runs this recycled pool: it is idle, or a client is being placed
+  if (total < 2) return OUR_ADMIN_ONLY_SEAT;
+  if (ours === 1) return OUR_ADMIN_HOLDS_SEAT;
+  if (ours === 0 && seatForSale) return OUR_ADMIN_SEAT_FOR_SALE;
+  return undefined;
+}
 
 /** The "·" between the parts of a line. */
 function Dot() {
@@ -856,9 +977,21 @@ function Dot() {
 /**
  * The header's seat line, from Google's count at the last license sync: the same
  * numbers as the Admin pools list. Filled slots are client users, the blue slot is
- * our admin, hollow slots are free.
+ * our admin, hollow slots are free. On a recycled pool a hover on the client users says
+ * where our admin's seat is: held while our admin is in the workspace, gone with it once
+ * a client holds the pool, or counted as free while the pool is idle (`seatForSale`).
  */
-function SeatLine({ g, total }: { g: PoolGoogleFacts | undefined; total: number }) {
+function SeatLine({
+  g,
+  total,
+  recycled,
+  seatForSale,
+}: {
+  g: PoolGoogleFacts | undefined;
+  total: number;
+  recycled: boolean;
+  seatForSale: boolean;
+}) {
   const used = g?.usedLicenses ?? null;
   if (used === null) {
     // Why nothing is counted: the system can't get in, or no sync has run yet.
@@ -890,7 +1023,16 @@ function SeatLine({ g, total }: { g: PoolGoogleFacts | undefined; total: number 
       {clients !== null && (
         <>
           <Dot />
-          <span className="tabular-nums text-text-secondary" title={ours === 0 ? OUR_ADMIN_NO_SEAT : undefined}>
+          <span
+            className="tabular-nums text-text-secondary"
+            title={ourSeatHover({
+              ours,
+              total,
+              recycled,
+              runsAsClientAdmin: g?.runsAsClientAdmin === true,
+              seatForSale,
+            })}
+          >
             {plural(clients, "client user")}
             {ours === 1 && " + our admin"}
           </span>
@@ -962,10 +1104,10 @@ function SaveLiveModal({
         open
         title="Couldn't read Google"
         message={
-          planError && isTimeout(planError)
+          planError && isTimeoutError(planError)
             ? "Google is taking longer than usual to answer. Try again in a minute."
             : planError
-              ? apiError(planError)
+              ? apiErrorMessage(planError)
               : "No answer from the server. Try again."
         }
         hideConfirm
@@ -1004,9 +1146,9 @@ function SaveLiveModal({
       busy={applying}
       errorMessage={
         applyError
-          ? isTimeout(applyError)
+          ? isTimeoutError(applyError)
             ? "This is taking longer than usual and may still finish. Close this and reload the page in a minute."
-            : `Could not save: ${apiError(applyError)}`
+            : `Could not save: ${apiErrorMessage(applyError)}`
           : null
       }
       onConfirm={onApply}
@@ -1205,28 +1347,19 @@ function SegmentBtn({ label, active, onClick }: { label: string; active: boolean
 // ── Google Workspace audit ───────────────────────────────────────────────────
 
 type PoolFacts = { active: boolean; activeDomains: number };
-type ApiErr = {
-  code?: string;
-  message?: string;
-  response?: { data?: { message?: string; error?: string } };
-};
-
-function apiError(err: unknown): string {
-  const e = err as ApiErr | null;
-  return e?.response?.data?.message ?? e?.response?.data?.error ?? e?.message ?? "Unknown error";
-}
-
-function isTimeout(err: unknown): boolean {
-  const code = (err as ApiErr | null)?.code;
-  return code === "ECONNABORTED" || code === "ETIMEDOUT";
-}
 
 /**
  * Why this pool is or is not offered to new clients. Follows the backend's rules
- * (one pool holds one client; new clients only go into empty, working pools); the
- * backend stays the final word when an order is placed.
+ * (one pool holds one client; new clients only go into empty, working pools), and once
+ * the backend's own answer for this pool is loaded (`candidate`, the pool picker's), its
+ * reason: e.g. a recycled pool with 1 seat, or one whose last client's cancel has not
+ * finished securing our admin. The backend stays the final word when an order is placed.
  */
-function newClientNote(ws: PoolWorkspace, pool: PoolFacts): { ok: boolean; text: string } {
+function newClientNote(
+  ws: PoolWorkspace,
+  pool: PoolFacts,
+  candidate?: PoolCandidate | null,
+): { ok: boolean; text: string } {
   if (!pool.active) return { ok: false, text: "Not offered to new clients: this pool is not active" };
   if (ws.accessStatus === null) {
     return { ok: false, text: "Not offered to new clients until the pool has been checked" };
@@ -1251,6 +1384,9 @@ function newClientNote(ws: PoolWorkspace, pool: PoolFacts): { ok: boolean; text:
       ok: false,
       text: `Not offered to new clients: ${plural(ws.workspaceUserCount, "user")} besides our admin. New clients only go into empty pools.`,
     };
+  }
+  if (candidate && !candidate.eligible && candidate.reason) {
+    return { ok: false, text: `Not offered to new clients: ${candidate.reason}` };
   }
   return { ok: true, text: "Empty and working, so a new client can be placed here" };
 }
@@ -1293,6 +1429,13 @@ function PoolAuditCard({
 
   const ws = audit.data;
   const neverChecked = !!ws && ws.accessStatus === null && ws.users.length === 0;
+  // The pool picker's own answer for this pool (eligible for a new client, or why not).
+  // Under the "admins" key, so an audit's refresh reloads it.
+  const candidate = useQuery({
+    queryKey: ["admins", "candidate", poolId],
+    queryFn: () => admins.candidates(undefined, poolId),
+    select: (items) => items.find((c) => c.id === poolId) ?? null,
+  });
 
   const runButton = (primary: boolean) => (
     <button
@@ -1334,9 +1477,9 @@ function PoolAuditCard({
       )}
       {run.isError && (
         <div className="mx-5 mt-4 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text">
-          {isTimeout(run.error)
+          {isTimeoutError(run.error)
             ? "The audit is taking longer than usual. It may still finish, so reload this page in a minute."
-            : `The audit could not run: ${apiError(run.error)}`}
+            : `The audit could not run: ${apiErrorMessage(run.error)}`}
         </div>
       )}
 
@@ -1344,7 +1487,7 @@ function PoolAuditCard({
         <div className="px-5 py-4 text-[13px] text-text-muted">Loading the saved audit…</div>
       ) : !ws ? (
         <div className="m-5 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text">
-          Could not load the saved audit: {apiError(audit.error)}
+          Could not load the saved audit: {apiErrorMessage(audit.error)}
         </div>
       ) : neverChecked ? (
         <div className="flex flex-col items-center gap-2 px-5 py-12 text-center">
@@ -1362,13 +1505,21 @@ function PoolAuditCard({
           )}
         </div>
       ) : (
-        <AuditDetails ws={ws} pool={pool} />
+        <AuditDetails ws={ws} pool={pool} candidate={candidate.data} />
       )}
     </section>
   );
 }
 
-function AuditDetails({ ws, pool }: { ws: PoolWorkspace; pool: PoolFacts }) {
+function AuditDetails({
+  ws,
+  pool,
+  candidate,
+}: {
+  ws: PoolWorkspace;
+  pool: PoolFacts;
+  candidate?: PoolCandidate | null;
+}) {
   const [filter, setFilter] = useState("");
 
   const meta = ACCESS[ws.accessStatus ?? "unchecked"] ?? {
@@ -1377,13 +1528,19 @@ function AuditDetails({ ws, pool }: { ws: PoolWorkspace; pool: PoolFacts }) {
     meaning: "",
   };
   // A working, active pool with no users is "Empty" (yellow), as on the pools list, but only
-  // while it holds no client's live domains: then it really is offered to new clients.
+  // while it holds no client's live domains and the pool picker takes it (a recycled pool
+  // with 1 seat, or one not marked available yet, is not): then it really is offered to
+  // new clients.
   const empty =
-    ws.accessStatus === "ok" && ws.workspaceUserCount === 0 && pool.active && pool.activeDomains === 0;
+    ws.accessStatus === "ok" &&
+    ws.workspaceUserCount === 0 &&
+    pool.active &&
+    pool.activeDomains === 0 &&
+    (candidate ? candidate.eligible : true);
   const dot = empty ? { label: "Empty", tone: "yellow" as DotTone } : meta;
   const problem = ws.accessStatus !== null && ws.accessStatus !== "ok";
   const hasList = ws.users.length > 0 || ws.workspaceDomains.length > 0;
-  const note = newClientNote(ws, pool);
+  const note = newClientNote(ws, pool, candidate);
   // Every user row saved by one audit carries that audit's time.
   const savedAt = ws.users.reduce<string | null>(
     (latest, x) => (!latest || x.auditedAt > latest ? x.auditedAt : latest),

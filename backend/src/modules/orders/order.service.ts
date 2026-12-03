@@ -1,6 +1,8 @@
 import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError, CapacityError } from "../../lib/errors.js";
 import { listPoolCandidates, type PoolCandidate } from "../admins/poolEligibility.js";
+import { poolCancelUnfinished } from "./orderCancellation.service.js";
+import { operatorOnSubdomain } from "../admins/poolOperator.js";
 import type {
   OrderStatus,
   BillingCycle,
@@ -451,7 +453,45 @@ export async function getOrder(id: string) {
     },
   });
   if (!order) throw new NotFoundError("Order");
-  return order;
+  // A cancelled domain whose recycled pool's cancel did not finish (the pool is not
+  // offered to new clients yet): its page offers Finish cancel (cancelUnfinished).
+  const removedOn = [
+    ...new Set(order.domains.filter((d) => d.status === "cancelled" && d.removedAt && d.adminAccountId).map((d) => d.adminAccountId!)),
+  ];
+  const unfinished = new Set<string>();
+  for (const poolId of removedOn) {
+    const pool = await prisma.adminAccount.findUnique({ where: { id: poolId } });
+    if (pool && (await poolCancelUnfinished(pool))) unfinished.add(poolId);
+  }
+  // A live domain of this open order on a recycled pool our operator still runs: the pool
+  // was not handed to the client's admin yet (a placement still waiting, or an import,
+  // which never hands a pool over on its own). Retry on the order does that (its page
+  // offers it then).
+  let handOverWaiting = false;
+  if (!["cancelled", "deleted"].includes(order.status)) {
+    const livePools = [
+      ...new Set(
+        order.domains
+          .filter((d) => d.adminAccountId && d.removedAt === null && d.status !== "cancelled" && d.status !== "cancelling")
+          .map((d) => d.adminAccountId!),
+      ),
+    ];
+    for (const poolId of livePools) {
+      const pool = await prisma.adminAccount.findUnique({ where: { id: poolId } });
+      if (pool && pool.status === "active" && operatorOnSubdomain(pool) && !pool.isPlaceholder) {
+        handOverWaiting = true;
+        break;
+      }
+    }
+  }
+  return {
+    ...order,
+    handOverWaiting,
+    domains: order.domains.map((d) => ({
+      ...d,
+      cancelUnfinished: d.status === "cancelled" && !!d.removedAt && !!d.adminAccountId && unfinished.has(d.adminAccountId),
+    })),
+  };
 }
 
 /**

@@ -158,6 +158,9 @@ export async function verifyOrderDomain(orderDomainId: string, actorEmail?: stri
     ok: true as const,
     usersProvisioned: provisionResult.ok,
     usersFailed: provisionResult.failed,
+    // users left pending (the pool's hand-over, a seat, a cancel running on the pool)
+    usersHeld: provisionResult.held,
+    ...(provisionResult.note ? { note: provisionResult.note } : {}),
   };
 }
 

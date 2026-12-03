@@ -4,22 +4,40 @@ import { getMigrationConcurrency } from "../settings/settings.service.js";
 import {
   resolveSystemSubdomain,
   isDomainPrimary,
+  isDomainPrimaryStrict,
   ensureSubdomainAddedAndTxt,
   migrateOperatorAdmin,
 } from "../admins/adminRotation.service.js";
 import { verifyAndMakePrimaryForAdmin } from "../admins/primaryDomainAutomation.service.js";
-import { finalizeClientDomainRemoval } from "../orders/orderCancellation.service.js";
+import { restoreOperator } from "../admins/poolHandover.service.js";
+import { operatorOnSubdomain, runsAsClientAdmin } from "../admins/poolOperator.js";
+import { demoteCancelledClientAdmins, noteRestoredPasswordTrusted } from "../admins/poolSecure.service.js";
+import { finalizeClientDomainRemoval, removeDomainUsersForCancel } from "../orders/orderCancellation.service.js";
 import { pickProxyForAdmin } from "../proxies/proxy.service.js";
+import {
+  OLDER_VERSION_GUARD,
+  TASK_STEPS,
+  isGuardStep,
+  taskKindOf,
+  visibleSteps,
+  type MigrationTaskKind,
+} from "./migrationKinds.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Migration runner — recycles a pool's PRIMARY domain onto its system sub-domain
-// (browser automation), fully async + retryable, with per-step observability.
+// Migration runner — the async, retryable work behind a cancel, with per-step
+// observability. Two kinds of task (migrationKinds.ts):
+//   primary_swap     recycles a pool's PRIMARY domain onto its system sub-domain
+//                    (browser automation)
+//   client_handback  brings our admin back on a recycled pool the client holds,
+//                    then removes the client's users and domain
 //
-// Each MigrationTask is a resumable state machine over these steps. The DB row IS
-// the queue: a claim-based sweep runs up to `migration_concurrency` tasks at once
-// (tunable live from the dashboard). Steps that need to wait (sub-domain not yet
-// verified, primary swap still propagating) return "waiting" and are retried; only
-// genuine errors count against the attempt budget.
+// Each MigrationTask is a resumable state machine over its own stored steps. The DB
+// row IS the queue: a claim-based sweep runs up to `migration_concurrency` tasks at
+// once (tunable live from the dashboard). Steps that need to wait (sub-domain not yet
+// verified, primary swap still propagating, a new admin Google is still setting up)
+// return "waiting" and are retried; only genuine errors count against the attempt
+// budget. A hand-back also stores done guard entries that keep older versions of the
+// system from running it as a primary swap (migrationKinds.ts); they never run here.
 // ─────────────────────────────────────────────────────────────────────────────
 
 type StepStatus = "pending" | "running" | "done" | "failed" | "waiting";
@@ -30,27 +48,28 @@ export interface TaskStep {
   message?: string;
   at?: string;
   shots?: string[];
+  /** what a step keeps between its runs (a hand-back: the account it created for our admin) */
+  data?: Record<string, unknown>;
+  /** a done entry only older versions read (migrationKinds.ts); never run or shown */
+  guard?: true;
 }
-
-const STEP_DEFS: { key: string; label: string }[] = [
-  { key: "prepare", label: "Add sub-domain + DNS TXT" },
-  { key: "verify_swap", label: "Verify + change primary (browser)" },
-  { key: "migrate_admin", label: "Move operator admin onto sub-domain" },
-  { key: "remove_domain", label: "Remove client domain + finalize cancel" },
-];
 
 const MAX_ATTEMPTS = 6; // genuine-error retries before a task hard-fails
 const RETRY_MS = 2 * 60 * 1000; // wait between retry sweeps
 const STALE_RUNNING_MS = 15 * 60 * 1000; // a "running" task older than this is presumed crashed
 
-function initialSteps(): TaskStep[] {
-  return STEP_DEFS.map((d) => ({ key: d.key, label: d.label, status: "pending" }));
+/** A new task's steps; a hand-back also carries the done guard entries for older versions. */
+function initialSteps(kind: MigrationTaskKind = "primary_swap"): TaskStep[] {
+  const steps: TaskStep[] = TASK_STEPS[kind].map((d) => ({ key: d.key, label: d.label, status: "pending" }));
+  return kind === "client_handback" ? [...steps, ...OLDER_VERSION_GUARD.map((g) => ({ ...g }))] : steps;
 }
 
 // ── run/task creation ────────────────────────────────────────────────────────
 
 export async function createMigrationRun(input: {
   label: string;
+  /** what the run's tasks do; a project-wide cancel can mix kinds and keeps the default */
+  kind?: MigrationTaskKind;
   projectName?: string | null;
   actorId?: string;
   actorEmail?: string;
@@ -58,6 +77,7 @@ export async function createMigrationRun(input: {
   return prisma.migrationRun.create({
     data: {
       label: input.label,
+      ...(input.kind ? { kind: input.kind } : {}),
       projectName: input.projectName ?? null,
       createdById: input.actorId ?? null,
       createdByEmail: input.actorEmail ?? null,
@@ -71,6 +91,7 @@ export async function enqueueMigrationTask(input: {
   orderDomainId?: string | null;
   clientDomain: string;
   targetSubdomain?: string | null;
+  kind?: MigrationTaskKind;
 }) {
   const task = await prisma.migrationTask.create({
     data: {
@@ -79,7 +100,7 @@ export async function enqueueMigrationTask(input: {
       orderDomainId: input.orderDomainId ?? null,
       clientDomain: input.clientDomain,
       targetSubdomain: input.targetSubdomain ?? null,
-      steps: initialSteps() as unknown as object,
+      steps: initialSteps(input.kind) as unknown as object,
     },
   });
   await prisma.migrationRun.update({
@@ -113,12 +134,96 @@ export async function enqueueSoloMigration(input: {
 
 // ── step handlers ────────────────────────────────────────────────────────────
 
-type StepResult = { status: "done" | "waiting" | "failed"; message?: string; shots?: string[] };
+type StepResult = {
+  status: "done" | "waiting" | "failed";
+  message?: string;
+  shots?: string[];
+  data?: Record<string, unknown>;
+};
 
-async function runStep(
-  key: string,
-  ctx: { taskId: string; adminAccountId: string; clientDomain: string; orderDomainId: string | null; sub: string },
-): Promise<StepResult> {
+interface StepContext {
+  taskId: string;
+  kind: MigrationTaskKind;
+  adminAccountId: string;
+  clientDomain: string;
+  orderDomainId: string | null;
+  sub: string;
+  /** who started the run (for the audit of user deletions) */
+  actor: { actorId?: string; actorEmail?: string };
+  /** what this step kept from its earlier runs */
+  stepData?: Record<string, unknown>;
+}
+
+/**
+ * The client made its own domain the workspace primary while it held the pool: Google
+ * won't remove a primary domain, and nothing but a person can change it back. Our admin
+ * runs the pool by then and the client's super admins have lost their rights, so staff
+ * do it signed in as our admin (`operator`). `demotion`: what remove_users did to them.
+ */
+function clientDomainIsPrimary(
+  domain: string,
+  sub: string,
+  usersDeleted: boolean,
+  operator: string,
+  demotion?: { demoted: string[]; errors: string[] },
+  seatFreed = false,
+): string {
+  const demoted =
+    demotion && demotion.demoted.length > 0
+      ? ` Meanwhile the client's super admins were made regular users (${demotion.demoted.join(", ")}), so they can't change our admin.`
+      : "";
+  const refused =
+    demotion && demotion.errors.length > 0
+      ? ` Google refused to take super admin rights from ${demotion.errors.join("; ")}; the system tries again.`
+      : "";
+  return (
+    `${domain} is the workspace's primary domain: the client made it primary while it held the pool, so Google won't remove it. ` +
+    `Sign in to this workspace's Google Admin console as our admin ${operator} and make ${sub} the primary domain again (Account > Domains > Manage domains), then press Retry on this task.` +
+    (usersDeleted ? "" : nothingDeletedYet(seatFreed)) +
+    demoted +
+    refused
+  ).slice(0, 1000);
+}
+
+/**
+ * " Nothing was deleted yet." for a hand-back's message, unless bringing our admin back
+ * deleted one user to free a seat for it (seatFreedThisHandback).
+ */
+function nothingDeletedYet(seatFreed: boolean): string {
+  return seatFreed
+    ? " Only the user deleted to free a seat for our admin (see the pool history) was deleted so far."
+    : " Nothing was deleted yet.";
+}
+
+/** True when this hand-back deleted a user to free a seat for our admin: seat_freed since the pool's newest hand-over. */
+async function seatFreedThisHandback(adminAccountId: string): Promise<boolean> {
+  const start = await prisma.adminPoolEvent.findFirst({
+    where: { adminAccountId, eventType: "operator_handed_over" },
+    orderBy: { createdAt: "desc" },
+    select: { createdAt: true },
+  });
+  const freed = await prisma.adminPoolEvent.findFirst({
+    where: { adminAccountId, eventType: "seat_freed", ...(start ? { createdAt: { gt: start.createdAt } } : {}) },
+    select: { id: true },
+  });
+  return freed !== null;
+}
+
+/**
+ * One step. In a hand-back, an error thrown inside a step is a failed attempt (retried).
+ * A primary swap keeps its behaviour from before: the error fails the task at once
+ * (executeTask's catch).
+ */
+async function runStep(key: string, ctx: StepContext): Promise<StepResult> {
+  if (ctx.kind !== "client_handback") return runStepUnsafe(key, ctx);
+  try {
+    return await runStepUnsafe(key, ctx);
+  } catch (e) {
+    return { status: "failed", message: (e as Error)?.message ?? String(e), data: ctx.stepData };
+  }
+}
+
+async function runStepUnsafe(key: string, ctx: StepContext): Promise<StepResult> {
   const admin = await prisma.adminAccount.findUnique({ where: { id: ctx.adminAccountId } });
   if (!admin) return { status: "failed", message: "admin not found" };
 
@@ -154,14 +259,73 @@ async function runStep(
         return { status: "failed", message: (e as Error).message };
       }
     }
-    case "remove_domain": {
-      // never delete a domain the API still reports primary (swap still propagating)
+    case "restore_operator": {
+      // client_handback: our admin back on the sub-domain, acting as the client's admin
+      return restoreOperator(admin.id, { taskId: ctx.taskId, clientDomain: ctx.clientDomain, data: ctx.stepData });
+    }
+    case "remove_users": {
+      // client_handback: the client's users go only once our admin runs the pool again
+      if (!ctx.orderDomainId) return { status: "done", message: "no order domain to clear" };
+      // Before anything is deleted, and even when deleting has to wait for staff, the
+      // cancelled client's super admins lose their rights (acting as our admin), so
+      // none of them can change our admin meanwhile.
+      let demotion = { demoted: [] as string[], errors: [] as string[], everyone: false };
+      if (operatorOnSubdomain(admin)) {
+        try {
+          demotion = await demoteCancelledClientAdmins(admin, ctx.clientDomain);
+        } catch (e) {
+          const nothing = nothingDeletedYet(await seatFreedThisHandback(admin.id)).trim().replace(/\.$/, "");
+          return {
+            status: "failed",
+            message: `Google could not be read through our admin ${admin.impersonationEmail} to take admin rights from the client's super admins (${(e as Error)?.message ?? String(e)}). ${nothing}; the system tries again.`.slice(0, 1000),
+          };
+        }
+        // No other account kept super admin rights right after the switch gave our admin
+        // its password: only the system knows it (used if Google later refuses our admin
+        // changing its own password; poolSecure.service.ts).
+        if (ctx.kind === "client_handback" && demotion.everyone && demotion.errors.length === 0) {
+          await noteRestoredPasswordTrusted(admin);
+        }
+      }
+      if (!runsAsClientAdmin(admin) && ctx.clientDomain && (await isDomainPrimaryStrict(admin, ctx.clientDomain))) {
+        const seatFreed = ctx.kind === "client_handback" && (await seatFreedThisHandback(admin.id));
+        return {
+          status: "failed",
+          message: clientDomainIsPrimary(ctx.clientDomain, ctx.sub, false, admin.impersonationEmail, demotion, seatFreed),
+        };
+      }
+      const r = await removeDomainUsersForCancel(ctx.orderDomainId, ctx.actor);
+      const counts = `${r.usersDeleted} user(s) deleted, ${r.otherUsersDeleted} not in our records`;
+      if (r.errors.length > 0) {
+        return { status: "failed", message: `${counts}; still left: ${r.errors.join("; ")}`.slice(0, 1000) };
+      }
+      return { status: "done", message: counts };
+    }
+    case "remove_domain":
+    case "remove_client_domain": {
+      // never finalize while a client's admin runs the pool: the pool would go idle
+      // without an admin of ours
+      if (runsAsClientAdmin(admin)) {
+        return { status: "failed", message: `our admin does not run this pool yet (it runs through ${admin.impersonationEmail})` };
+      }
+      // never delete a domain the API still reports primary: after a primary swap it
+      // is still propagating; on a hand-back the client made it primary (no swap runs)
       if (ctx.clientDomain && (await isDomainPrimary(admin, ctx.clientDomain))) {
+        if (ctx.kind === "client_handback") {
+          return { status: "failed", message: clientDomainIsPrimary(ctx.clientDomain, ctx.sub, true, admin.impersonationEmail) };
+        }
         return { status: "waiting", message: "primary-swap still propagating" };
       }
       if (ctx.orderDomainId) {
-        const removal = await finalizeClientDomainRemoval(ctx.orderDomainId);
+        // a hand-back secures our admin before the pool goes back to available (under
+        // the pool's lock); a primary swap keeps its behaviour from before
+        const handback = ctx.kind === "client_handback";
+        const removal = await finalizeClientDomainRemoval(ctx.orderDomainId, { secureOperator: handback, lockPool: handback, ...(handback ? { actor: ctx.actor } : {}) });
         if (!removal.removed) return { status: "failed", message: removal.error ?? "domain removal failed" };
+        if (removal.busy) {
+          return { status: "waiting", message: "Domain removed; another job is changing who runs this pool right now, so making it available is tried again shortly" };
+        }
+        if (removal.notIdle) return { status: "failed", message: removal.notIdle.slice(0, 1000) };
       }
       return { status: "done", message: "client domain removed; pool available" };
     }
@@ -180,6 +344,7 @@ export async function executeTask(taskId: string): Promise<ExecOutcome> {
   if (inFlight.has(taskId)) return "running";
   inFlight.add(taskId);
   const log = logger.child({ svc: "migration.executeTask", taskId });
+  let kind: MigrationTaskKind | null = null;
   try {
     const task = await prisma.migrationTask.findUnique({ where: { id: taskId } });
     if (!task || task.status === "succeeded" || task.status === "failed") return (task?.status as ExecOutcome) ?? "failed";
@@ -200,36 +365,49 @@ export async function executeTask(taskId: string): Promise<ExecOutcome> {
       await prisma.migrationTask.update({ where: { id: taskId }, data: { targetSubdomain: sub } });
     }
 
-    const steps = (task.steps as unknown as TaskStep[]) ?? initialSteps();
+    // A task runs its own stored steps, in order (a primary swap's, or a hand-back's).
+    const stored = task.steps as unknown as TaskStep[] | null;
+    const steps = Array.isArray(stored) && stored.length > 0 ? stored : initialSteps();
+    kind = taskKindOf(steps);
 
-    for (const def of STEP_DEFS) {
-      const step = steps.find((s) => s.key === def.key) ?? { key: def.key, label: def.label, status: "pending" as StepStatus };
-      if (step.status === "done") continue;
+    const run = await prisma.migrationRun.findUnique({
+      where: { id: task.migrationRunId },
+      select: { createdById: true, createdByEmail: true },
+    });
+    const actor = { actorId: run?.createdById ?? undefined, actorEmail: run?.createdByEmail ?? undefined };
+
+    for (const step of steps) {
+      if (step.status === "done" || isGuardStep(step)) continue;
 
       step.status = "running";
-      await persist(taskId, steps, { currentStep: def.label });
+      await persist(taskId, steps, { currentStep: step.label });
 
-      const res = await runStep(def.key, {
+      const res = await runStep(step.key, {
         taskId,
+        kind,
         adminAccountId: task.adminAccountId,
         clientDomain: task.clientDomain,
         orderDomainId: task.orderDomainId,
         sub,
+        actor,
+        stepData: step.data,
       });
 
       step.message = res.message;
       step.at = new Date().toISOString();
       if (res.shots?.length) step.shots = res.shots;
+      if (res.data !== undefined) step.data = res.data;
+      else if ("data" in res) delete step.data;
 
       if (res.status === "waiting") {
         step.status = "waiting";
         await persist(taskId, steps, {
           status: "waiting",
           nextAttemptAt: new Date(Date.now() + RETRY_MS),
-          currentStep: def.label,
+          currentStep: step.label,
           claimToken: null,
         });
-        log.info({ step: def.key }, "task waiting");
+        log.info({ step: step.key }, "task waiting");
         return "waiting";
       }
 
@@ -240,12 +418,12 @@ export async function executeTask(taskId: string): Promise<ExecOutcome> {
           await persist(taskId, steps, {
             status: "failed",
             attempts,
-            errorMessage: `${def.key}: ${res.message ?? "failed"}`,
+            errorMessage: `${step.key}: ${res.message ?? "failed"}`,
             finishedAt: new Date(),
             claimToken: null,
           });
           await recomputeRunStatus(task.migrationRunId);
-          log.warn({ step: def.key, attempts, msg: res.message }, "task failed (attempts exhausted)");
+          log.warn({ step: step.key, attempts, msg: res.message }, "task failed (attempts exhausted)");
           return "failed";
         }
         step.status = "waiting"; // re-run this step next sweep
@@ -253,11 +431,11 @@ export async function executeTask(taskId: string): Promise<ExecOutcome> {
           status: "waiting",
           attempts,
           nextAttemptAt: new Date(Date.now() + RETRY_MS),
-          errorMessage: `${def.key}: ${res.message ?? "failed"}`,
-          currentStep: def.label,
+          errorMessage: `${step.key}: ${res.message ?? "failed"}`,
+          currentStep: step.label,
           claimToken: null,
         });
-        log.warn({ step: def.key, attempts, msg: res.message }, "task step failed — will retry");
+        log.warn({ step: step.key, attempts, msg: res.message }, "task step failed — will retry");
         return "waiting";
       }
 
@@ -277,11 +455,53 @@ export async function executeTask(taskId: string): Promise<ExecOutcome> {
     return "succeeded";
   } catch (e) {
     log.error({ err: e }, "executeTask crashed");
-    await failTask(taskId, (e as Error).message).catch(() => {});
-    return "failed";
+    const message = (e as Error)?.message ?? String(e);
+    // A primary swap fails at once, as it always has. A hand-back (whose step errors
+    // are results, so this is e.g. a busy database) tries again later, counting it
+    // against the attempt budget.
+    if ((kind ?? (await storedKind(taskId))) !== "client_handback") {
+      await failTask(taskId, message).catch(() => {});
+      return "failed";
+    }
+    return retryLater(taskId, message).catch(() => "failed" as const);
   } finally {
     inFlight.delete(taskId);
   }
+}
+
+/** A task's kind read again from the database (null when it can't be read). */
+async function storedKind(taskId: string): Promise<MigrationTaskKind | null> {
+  try {
+    const t = await prisma.migrationTask.findUnique({ where: { id: taskId }, select: { steps: true } });
+    return t ? taskKindOf(t.steps) : null;
+  } catch {
+    return null;
+  }
+}
+
+async function retryLater(taskId: string, message: string): Promise<"waiting" | "failed"> {
+  const task = await prisma.migrationTask.findUnique({ where: { id: taskId }, select: { attempts: true } });
+  const attempts = (task?.attempts ?? 0) + 1;
+  if (attempts >= MAX_ATTEMPTS) {
+    await prisma.migrationTask.update({
+      where: { id: taskId },
+      data: { status: "failed", attempts, errorMessage: message, finishedAt: new Date(), claimToken: null },
+    });
+    const t = await prisma.migrationTask.findUnique({ where: { id: taskId }, select: { migrationRunId: true } });
+    if (t) await recomputeRunStatus(t.migrationRunId);
+    return "failed";
+  }
+  await prisma.migrationTask.update({
+    where: { id: taskId },
+    data: {
+      status: "waiting",
+      attempts,
+      errorMessage: message,
+      nextAttemptAt: new Date(Date.now() + RETRY_MS),
+      claimToken: null,
+    },
+  });
+  return "waiting";
 }
 
 async function persist(taskId: string, steps: TaskStep[], extra: Record<string, unknown>): Promise<void> {
@@ -363,7 +583,7 @@ export async function listMigrationRuns(limit = 50) {
 }
 
 export async function getMigrationRun(id: string) {
-  return prisma.migrationRun.findUnique({
+  const run = await prisma.migrationRun.findUnique({
     where: { id },
     include: {
       tasks: {
@@ -376,6 +596,48 @@ export async function getMigrationRun(id: string) {
       },
     },
   });
+  // staff see the steps a task runs, not the guard entries kept for older versions, and
+  // what kind of task it is (a primary-domain recycle, or a cancel on a client-held pool)
+  return (
+    run && {
+      ...run,
+      tasks: run.tasks.map((t) => ({ ...t, kind: taskKindOf(t.steps), steps: visibleSteps(t.steps) as unknown as typeof t.steps })),
+    }
+  );
+}
+
+/**
+ * Hand-back tasks an older version of the system marked succeeded without running
+ * them (it skips them: see migrationKinds.ts), after this version runs again: failed,
+ * with a plain message, so staff press Retry and the task resumes where it stopped.
+ * Touches nothing in Google. Run when the migration worker starts.
+ */
+export async function reviveHandbacksSkippedByOlderVersion(): Promise<string[]> {
+  const candidates = await prisma.migrationTask.findMany({
+    where: { status: "succeeded", steps: { array_contains: [{ guard: true }] } },
+    select: { id: true, steps: true, migrationRunId: true },
+  });
+  const skipped = candidates.filter(
+    (t) => taskKindOf(t.steps) === "client_handback" && visibleSteps<TaskStep>(t.steps).some((s) => s.status !== "done"),
+  );
+  for (const t of skipped) {
+    await prisma.migrationTask.updateMany({
+      where: { id: t.id, status: "succeeded" },
+      data: {
+        status: "failed",
+        errorMessage:
+          "An older version of the system was running and stopped this cancel before it finished (it changed nothing in Google). Press Retry to finish the cancel.",
+        finishedAt: new Date(),
+        nextAttemptAt: null,
+        claimToken: null,
+      },
+    });
+  }
+  for (const runId of new Set(skipped.map((t) => t.migrationRunId))) await recomputeRunStatus(runId);
+  if (skipped.length > 0) {
+    logger.warn({ tasks: skipped.map((t) => t.id) }, "hand-back tasks an older version skipped are failed again; press Retry");
+  }
+  return skipped.map((t) => t.id);
 }
 
 /** Requeue a task (e.g. a failed one) for another attempt. */

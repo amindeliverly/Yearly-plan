@@ -34,6 +34,21 @@ import type {
   WorkspaceUsersResult,
 } from "./types";
 
+/**
+ * Cancels wait for recycled pools that are busy (8 s in all per request on the backend)
+ * and then delete users and domains in Google one after another, so a whole-order or
+ * project cancel can run for over a minute. Their calls wait longer than the default 30 s,
+ * so staff get the backend's real answer (for example a 409 naming the domains that could
+ * not be cancelled). In production the console is served through Cloudflare, whose edge
+ * gives up on a request after 100 s (and nginx in front of the backend waits 120 s: see
+ * frontend/nginx.conf): so the browser gives up at 95 s, and staff read that the cancel
+ * may still be running on the server (isTimeoutError) rather than a gateway error.
+ */
+const CANCEL_TIMEOUT_MS = 95_000;
+
+/** Verify now also creates the domain's waiting users (and may hand a recycled pool over); see CANCEL_TIMEOUT_MS. */
+const VERIFY_TIMEOUT_MS = 95_000;
+
 export const auth = {
   me: () => api.get<{ user: User }>("/auth/me").then((r) => r.data.user),
 };
@@ -46,9 +61,11 @@ export const admins = {
    * Every active pool, marked eligible or not for this client (omit clientId for a
    * new client), eligible first. One pool holds one client.
    */
-  candidates: (clientId?: string) =>
+  candidates: (clientId?: string, poolId?: string) =>
     api
-      .get<{ items: PoolCandidate[] }>("/api/admins/candidates", { params: clientId ? { clientId } : {} })
+      .get<{ items: PoolCandidate[] }>("/api/admins/candidates", {
+        params: { ...(clientId ? { clientId } : {}), ...(poolId ? { poolId } : {}) },
+      })
       .then((r) => r.data.items),
   get: (id: string) =>
     api.get<AdminAccountRecord>(`/api/admins/${id}`).then((r) => r.data),
@@ -150,9 +167,18 @@ export const projects = {
     api.get<ProjectDetail>("/api/projects/detail", { params: { name } }).then((r) => r.data),
   cancel: (projectName: string) =>
     api
-      .post<{ ok: boolean; poolsInProject: number; domainsCancelled: number }>(
+      .post<{
+        ok: boolean;
+        poolsInProject: number;
+        domainsCancelled: number;
+        poolsNotAvailable?: string[];
+        /** domains of legacy pools Google did not remove (the project cancel goes on, as before) */
+        notCancelled?: Array<{ domain: string; error: string }>;
+        notes?: string[];
+      }>(
         "/api/projects/cancel",
         { projectName },
+        { timeout: CANCEL_TIMEOUT_MS },
       )
       .then((r) => r.data),
 };
@@ -391,8 +417,19 @@ export const billing = {
     api.post(`/api/billing/orders/${orderId}/suspend`).then((r) => r.data),
   reactivate: (orderId: string) =>
     api.post(`/api/billing/orders/${orderId}/reactivate`).then((r) => r.data),
+  /** Cancel the order's users and domains in Google, then mark the order deleted. */
   lifecycleDelete: (orderId: string) =>
-    api.post(`/api/billing/orders/${orderId}/lifecycle-delete`).then((r) => r.data),
+    api
+      .post<{
+        ok?: boolean;
+        message?: string;
+        poolsNotAvailable?: string[];
+        notCancelled?: Array<{ domain: string; error: string }>;
+        notes?: string[];
+      }>(`/api/billing/orders/${orderId}/lifecycle-delete`, undefined, {
+        timeout: CANCEL_TIMEOUT_MS,
+      })
+      .then((r) => r.data),
   dashboardCounts: () =>
     api
       .get<{ pendingBills: number; failedPayments: number; suspendedAccounts: number }>(
@@ -412,6 +449,16 @@ export const audit = {
     api.get<ListResult<AuditLog>>("/api/audit", { params }).then((r) => r.data),
 };
 
+/**
+ * POST /api/orders/domains/:id/verify. ok:false: Google could not verify the domain yet
+ * (error says why). ok:true: verified, and the domain's waiting users were created; those
+ * still waiting (usersHeld: for the pool's hand-over, a seat, or a cancel running on the
+ * pool) stay pending, and note says why.
+ */
+export type VerifyDomainResult =
+  | { ok: false; error: string }
+  | { ok: true; usersProvisioned: number; usersFailed: number; usersHeld?: number; note?: string };
+
 export const orders = {
   list: (params?: Record<string, string | number>) =>
     api.get<ListResult<OrderRow>>("/api/orders", { params }).then((r) => r.data),
@@ -424,25 +471,54 @@ export const orders = {
   retry: (id: string) =>
     api.post<{ jobId: string }>(`/api/orders/${id}/retry`).then((r) => r.data),
   verifyDomain: (domainId: string) =>
-    api.post<{ ok: boolean; error?: string }>(
-      `/api/orders/domains/${domainId}/verify`,
-    ).then((r) => r.data),
+    api
+      .post<VerifyDomainResult>(`/api/orders/domains/${domainId}/verify`, undefined, {
+        timeout: VERIFY_TIMEOUT_MS,
+      })
+      .then((r) => r.data),
   regenerateToken: (domainId: string) =>
     api.post<{ token: string }>(
       `/api/orders/domains/${domainId}/regenerate-token`,
     ).then((r) => r.data),
+  /**
+   * notCancelled: domains of legacy pools Google did not remove (the order is cancelled
+   * anyway, as before); poolsNotAvailable: recycled pools not offered to new clients yet;
+   * notes: what a domain's cancel says (e.g. a domain without a pool: nothing removed in Google).
+   */
   cancelOrder: (id: string) =>
-    api.post<{ ok: boolean; domainsCancelled: number }>(
-      `/api/orders/${id}/cancel`,
-    ).then((r) => r.data),
+    api
+      .post<{
+        ok: boolean;
+        domainsCancelled: number;
+        removedNow?: number;
+        queued?: number;
+        poolsNotAvailable?: string[];
+        notCancelled?: Array<{ domain: string; error: string }>;
+        notes?: string[];
+      }>(`/api/orders/${id}/cancel`, undefined, { timeout: CANCEL_TIMEOUT_MS })
+      .then((r) => r.data),
+  /**
+   * deferred: a task (a hand-back or a primary-domain recycle) finishes the cancel.
+   * finished: a cancelled domain whose cancel had not finished (Finish cancel) is finished now.
+   * note: what staff should know (e.g. a domain without a pool: nothing was removed in Google).
+   */
   cancelDomain: (domainId: string) =>
-    api.post<{ ok: boolean; usersCancelled: number }>(
-      `/api/orders/domains/${domainId}/cancel`,
-    ).then((r) => r.data),
+    api
+      .post<{
+        ok: boolean;
+        usersCancelled: number;
+        deferred?: boolean;
+        migrationTaskId?: string;
+        finished?: boolean;
+        note?: string;
+      }>(`/api/orders/domains/${domainId}/cancel`, undefined, { timeout: CANCEL_TIMEOUT_MS })
+      .then((r) => r.data),
   cancelUser: (userId: string) =>
-    api.post<{ ok: boolean; errors: string[] }>(
-      `/api/orders/users/${userId}/cancel`,
-    ).then((r) => r.data),
+    api
+      .post<{ ok: boolean; errors: string[] }>(`/api/orders/users/${userId}/cancel`, undefined, {
+        timeout: CANCEL_TIMEOUT_MS,
+      })
+      .then((r) => r.data),
   latestForClient: (clientId: string) =>
     api
       .get<{

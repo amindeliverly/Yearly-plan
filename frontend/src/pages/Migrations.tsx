@@ -53,7 +53,7 @@ export default function Migrations() {
     <div>
       <PageHeader
         title="Migrations"
-        subtitle="Primary-domain recycles; open a run to follow each pool step by step"
+        subtitle="Primary-domain recycles, and cancels on recycled pools a client holds; open a run to follow each pool step by step"
       />
 
       <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">

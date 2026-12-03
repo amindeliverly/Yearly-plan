@@ -13,7 +13,8 @@ interface Props {
   onConfirm: () => void;
   onClose: () => void;
   busy?: boolean;
-  errorMessage?: string | null;
+  /** shown in a red box under the message: the backend's refusal, or a list of them */
+  errorMessage?: React.ReactNode;
 }
 
 // A quiet panel over a neutral scrim. The solid red button is only for
@@ -74,7 +75,10 @@ export default function ConfirmModal({
         )}
 
         {errorMessage && (
-          <div className="mt-4 rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5 text-body text-status-failed-text">
+          <div
+            role="alert"
+            className="mt-4 max-h-[40vh] overflow-y-auto break-words rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5 text-body text-status-failed-text"
+          >
             {errorMessage}
           </div>
         )}

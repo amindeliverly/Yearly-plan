@@ -10,6 +10,7 @@ import { getStripe, stripeConfigured } from "./stripe.client.js";
 import {
   getBillingDashboardCounts,
   lifecycleDeleteOrder,
+  lifecycleDeleteStops,
   reactivateOrder,
   suspendOrder,
 } from "./billing-lifecycle.service.js";
@@ -146,11 +147,11 @@ export async function lifecycleDeleteOrderController(
   res: Response,
 ): Promise<void> {
   const orderId = req.params.orderId!;
-  await lifecycleDeleteOrder(orderId, {
+  const result = await lifecycleDeleteOrder(orderId, {
     actorEmail: req.user?.email,
     actorId: req.user?.sub,
   });
-  res.json({ ok: true });
+  res.json({ ok: true, ...result });
 }
 
 export async function billingDashboardCountsController(
@@ -206,12 +207,15 @@ export async function listSuspendedAccountsController(
   _req: Request,
   res: Response,
 ): Promise<void> {
-  const items = await prisma.order.findMany({
+  const orders = await prisma.order.findMany({
     where: { status: { in: ["suspended", "pending_delete"] } },
     include: orderInclude,
     orderBy: { suspendedAt: "desc" },
     take: 200,
   });
+  // a deletion that stopped (nothing retries it): when and why, so the row says it
+  const stops = await lifecycleDeleteStops(orders);
+  const items = orders.map((o) => ({ ...o, deleteStopped: stops.get(o.id) ?? null }));
   res.json({ items });
 }
 

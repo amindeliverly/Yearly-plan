@@ -60,6 +60,11 @@ export interface AdminAccount {
   client_users?: number | null;
   /** super-admins in Google other than our operator admin */
   workspace_admin_count?: number | null;
+  /**
+   * "Empty, ready for a new client", as the access filter counts it: reachable, no users
+   * besides our admin, and a recycled pool marked available with 2 or more seats
+   */
+  ready_for_new_client?: boolean;
 }
 
 /**
@@ -101,6 +106,16 @@ export interface AdminAccountRecord {
   updatedAt: string;
   passwordSet: boolean;
   consolePasswordSet: boolean;
+  /**
+   * Who "our" admin is (see lib/poolIdentity.ts). isPlaceholder marks an idle pool;
+   * placeholderDomain is a recycled pool's permanent system sub-domain (or a legacy
+   * "Reset to available" placeholder's domain); placeholderEmail is our operator's
+   * address on that sub-domain (or the legacy placeholder admin). Absent from an older API.
+   */
+  isPlaceholder?: boolean;
+  placeholderEmail?: string | null;
+  placeholderDomain?: string | null;
+  idleSince?: string | null;
 }
 
 export type AccessStatus = "ok" | "admin_missing" | "dwd_missing" | "not_admin" | "suspended" | "error";
@@ -187,13 +202,28 @@ export interface PoolGoogleFacts {
   syncedAt: string | null;
   /** users in Google besides our admin (workspaceUserCount) */
   clientUsers: number | null;
-  /** 1 when our admin holds one of the used seats, 0 when it doesn't, null when unknown */
+  /**
+   * 1 when our admin's seat is counted among the used ones, 0 when it isn't, null when
+   * unknown. 0 on a recycled pool a client holds (our admin is removed), and on an idle
+   * recycled pool with 2 or more seats (no client domain live on it, no account but ours
+   * in Google), where Google still counts our admin's seat but it is shown as free
+   * because our admin is removed when the next client is handed the pool. A 1-seat
+   * recycled pool always counts it: the client's admin needs a seat of its own first.
+   */
   ourAdminSeat: 0 | 1 | null;
   accessStatus: AccessStatus | null;
   accessCheckedAt: string | null;
   /** the workspace's primary domain, from the last audit */
   primaryDomain: string | null;
   workspaceDomains: WorkspaceDomain[];
+  /**
+   * True while a client holds a recycled pool: our own admin is removed and the
+   * system works through the client's super admin (runsAs) until the client is
+   * cancelled. Absent from an older API.
+   */
+  runsAsClientAdmin?: boolean;
+  /** the account the system acts through in this workspace; absent from an older API */
+  runsAs?: string;
 }
 
 /**
@@ -252,8 +282,8 @@ export interface WorkspaceUsersResult {
   /** every user in Google, our admin included */
   total: number;
   /**
-   * seats used, counted like the license sync (our admin holds none on a recycled
-   * pool); absent from an older API
+   * seats used, counted like the license sync (on an idle recycled pool our admin's
+   * seat is counted as free, although Google still counts it); absent from an older API
    */
   used?: number;
   totalLicenses: number;
@@ -396,10 +426,15 @@ export type DomainVerifyStatus =
   | "verified"
   | "failed";
 
+/**
+ * "cancelling": the domain is being removed. A queued task (a hand-back or a primary-domain
+ * recycle) is on it, or Google refused the removal and the domain waits for a new cancel.
+ */
 export type OrderDomainStatus =
   | "pending_provision"
   | "provisioning"
   | "active"
+  | "cancelling"
   | "failed"
   | "cancelled";
 
@@ -459,6 +494,12 @@ export interface OrderDomainRow {
   verificationToken: string | null;
   verifyLastError: string | null;
   verifiedAt: string | null;
+  removedAt?: string | null;
+  /**
+   * A cancelled domain whose cancel did not finish: its recycled pool is not offered to
+   * new clients until our admin is secured (Finish cancel, or the sweep, finishes it).
+   */
+  cancelUnfinished?: boolean;
   adminAccount: {
     id: string;
     displayName: string;
@@ -511,6 +552,17 @@ export interface OrderRow {
   };
   domains: OrderDomainRow[];
   _count?: { users: number };
+  /**
+   * (Billing > Suspended accounts) The order's deletion stopped and nothing retries it:
+   * when, and why (the newest failed deletion). Staff deal with that, then press Delete now.
+   */
+  deleteStopped?: { at: string; reason: string } | null;
+  /**
+   * (order page) A recycled pool this order is on is still run by our admin, not yet
+   * handed to the client's admin: Retry hands it over (after an import the system never
+   * does that on its own).
+   */
+  handOverWaiting?: boolean;
 }
 
 export interface AdminUsage {
@@ -674,6 +726,12 @@ export interface MigrationRunSummary {
 
 export interface MigrationTask {
   id: string;
+  /**
+   * primary_swap: a primary-domain recycle (the client domain is swapped to the sub-domain);
+   * client_handback: a cancel on a recycled pool the client holds (our admin is brought
+   * back on the sub-domain, then the client's users and domain are removed)
+   */
+  kind?: "primary_swap" | "client_handback";
   migrationRunId: string;
   adminAccountId: string;
   orderDomainId: string | null;

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/database.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
@@ -6,7 +7,15 @@ import {
   ensureGoogleVerificationTxt,
   isCloudflareConfigured,
 } from "../../lib/cloudflare.js";
-import { provisionUsersForDomain } from "./orderProvisioningEngine.js";
+import {
+  BILLING_HOLD_STATUSES,
+  CLOSED_ORDER_STATUSES,
+  insertOpenOrderDomain,
+  provisionUsersForDomain,
+  sweepRecycledPools,
+} from "./orderProvisioningEngine.js";
+import { isRecycledPool } from "../admins/poolOperator.js";
+import { finishUnfinishedCancels } from "./orderCancellation.service.js";
 
 /**
  * The DIRECTORY verified flag = the real truth (what the Admin console shows).
@@ -28,48 +37,53 @@ async function directoryVerified(
   }
 }
 
-type AdvanceResult = "provisioned" | "waiting" | "no_cloudflare" | "error";
+type AdvanceResult = "provisioned" | "waiting" | "no_cloudflare" | "error" | "closed";
+
+/** Write to an order domain only while no cancel has taken it (false: nothing written). */
+async function setOpen(orderDomainId: string, data: Prisma.OrderDomainUpdateManyMutationInput): Promise<boolean> {
+  const r = await prisma.orderDomain.updateMany({
+    where: { id: orderDomainId, status: { notIn: ["cancelling", "cancelled"] }, removedAt: null },
+    data,
+  });
+  return r.count > 0;
+}
 
 /**
  * One attempt to move an OrderDomain toward "verified + provisioned", fully
  * headless:
- *   1. ensure the domain is added to the workspace
+ *   1. ensure the domain is added to the workspace (insertOpenOrderDomain: never a
+ *      domain a cancel took meanwhile; on a recycled pool under the pool's lock)
  *   2. ensure a token + a LIVE Cloudflare TXT record
  *   3. run siteVerification (idempotent, NO owners — DWD caller is owner)
  *   4. read the Directory verified flag (the real truth)
  *   5. when verified, provision the pending users
- * The worker calls this repeatedly until it returns "provisioned".
+ * The worker calls this repeatedly until it returns "provisioned". "closed": the domain
+ * is being or has been cancelled (read again here: the sweep listed it earlier), so
+ * nothing was done.
  */
 export async function advanceDomainVerification(orderDomainId: string): Promise<AdvanceResult> {
   const od = await prisma.orderDomain.findUnique({
     where: { id: orderDomainId },
-    include: { adminAccount: true },
+    include: { adminAccount: true, order: { select: { status: true } } },
   });
   if (!od || !od.adminAccount) return "error";
+  if (od.status === "cancelling" || od.status === "cancelled" || od.removedAt || CLOSED_ORDER_STATUSES.includes(od.order.status)) {
+    return "closed";
+  }
   const imp = od.adminAccount.impersonationEmail;
   const cust = od.adminAccount.customerId;
 
   try {
-    // 1. ensure the domain is on the workspace (idempotent — 409 = already there)
-    await callGoogleApi(imp, async ({ directory }) =>
-      directory.domains.insert({
-        customer: cust ?? "my_customer",
-        requestBody: { domainName: od.domain },
-      }),
-    ).catch((e: unknown) => {
-      const err = e as { code?: number; status?: number; httpStatus?: number; message?: string };
-      const s = err.httpStatus ?? err.code ?? err.status;
-      if (s !== 409 && !/exists/i.test(err.message ?? "")) throw e;
-    });
+    // 1. ensure the domain is on the workspace (idempotent — already there is fine)
+    const added = await insertOpenOrderDomain(od.id);
+    if (added === "closed") return "closed";
+    if (added === "busy") return "waiting";
 
     // 2. verification token
     let token = od.verificationToken;
     if (!token) {
       token = await generateVerificationToken(imp, od.domain);
-      await prisma.orderDomain.update({
-        where: { id: od.id },
-        data: { verificationToken: token, verificationStatus: "pending_dns" },
-      });
+      if (!(await setOpen(od.id, { verificationToken: token, verificationStatus: "pending_dns" }))) return "closed";
     }
 
     // 3. Cloudflare TXT (must stay live)
@@ -82,18 +96,14 @@ export async function advanceDomainVerification(orderDomainId: string): Promise<
     // 5. Directory truth
     const verified = await directoryVerified(imp, cust, od.domain);
     if (!verified) {
-      await prisma.orderDomain.update({
-        where: { id: od.id },
-        data: { verificationStatus: "verifying" },
-      });
+      if (!(await setOpen(od.id, { verificationStatus: "verifying" }))) return "closed";
       return "waiting";
     }
 
     // 6. verified → provision users
-    await prisma.orderDomain.update({
-      where: { id: od.id },
-      data: { verificationStatus: "verified", verifiedAt: new Date(), verifyLastError: null },
-    });
+    if (!(await setOpen(od.id, { verificationStatus: "verified", verifiedAt: new Date(), verifyLastError: null }))) {
+      return "closed";
+    }
     await provisionUsersForDomain(od.id);
     return "provisioned";
   } catch (e) {
@@ -106,21 +116,45 @@ export async function advanceDomainVerification(orderDomainId: string): Promise<
   }
 }
 
+/** How far back the sweep looks: an old stuck domain is left to staff instead of retried forever. */
+const SWEEP_WINDOW_MS = 3 * 24 * 3600 * 1000;
+
 /**
- * Worker sweep — advance every OrderDomain still awaiting verification. Bounded
- * to recently-created domains so an old stuck one doesn't get hammered forever.
+ * Worker sweep, every few minutes:
+ *   1. advance every OrderDomain still awaiting verification
+ *   2. recycled pools (sweepRecycledPools): delete our operator a hand-over left
+ *      behind, place the users still pending on them (however old), and finish a
+ *      hand-over that waits for the client's admin
+ *   3. resume the other verified domains of recycled pools whose users still wait (a
+ *      placement stopped before the pool was reclaimed, which step 2 does not see)
+ *   4. finish the cancels that emptied a recycled pool but did not secure our admin and
+ *      mark the pool available (finishUnfinishedCancels: a cancel that stopped, or whose
+ *      securing failed); until then the pool is not offered to new clients
+ * Steps 1 and 3 look only at recently created domains, so an old stuck one doesn't get
+ * hammered forever. Domains of a cancelled order are never touched.
+ *
+ * Step 3 never touches a legacy pool: its placement holds nobody back, so a verified
+ * domain there with users still pending or failed waits for staff (Retry or Verify Now),
+ * as it always has. Nor does it place users of a suspended (unpaid) order.
  */
 export async function sweepPendingVerifications(): Promise<{
   checked: number;
   provisioned: number;
   waiting: number;
+  resumed: number;
+  handedOver: number;
+  operatorsRemoved: number;
+  cancelsFinished: number;
 }> {
+  const since = new Date(Date.now() - SWEEP_WINDOW_MS);
+  const openOrder = { status: { notIn: CLOSED_ORDER_STATUSES } };
   const pending = await prisma.orderDomain.findMany({
     where: {
       adminAccountId: { not: null },
       status: { in: ["pending_provision", "provisioning"] },
       verificationStatus: { in: ["pending_dns", "verifying"] },
-      createdAt: { gte: new Date(Date.now() - 3 * 24 * 3600 * 1000) },
+      createdAt: { gte: since },
+      order: openOrder,
     },
     select: { id: true },
     take: 100,
@@ -133,5 +167,69 @@ export async function sweepPendingVerifications(): Promise<{
     if (r === "provisioned") provisioned++;
     else if (r === "waiting") waiting++;
   }
-  return { checked: pending.length, provisioned, waiting };
+
+  let pools = { handedOver: 0, operatorsRemoved: 0, resumed: [] as string[] };
+  try {
+    // the domains step 1 just worked on (placed, when verified) are not placed again in
+    // this sweep: Google's list of accounts can lag the accounts step 1 created
+    pools = await sweepRecycledPools({ skipDomainIds: pending.map((d) => d.id) });
+  } catch (e) {
+    logger.warn({ err: e }, "recycled pool sweep failed");
+  }
+
+  const held = await prisma.orderDomain.findMany({
+    where: {
+      adminAccountId: { not: null },
+      // recycled pools only (a legacy "Reset to available" pool stores one too: checked below)
+      adminAccount: { placeholderDomain: { not: null } },
+      status: { in: ["pending_provision", "provisioning"] },
+      verificationStatus: "verified",
+      users: { some: { status: "pending" } },
+      createdAt: { gte: since },
+      order: { status: { notIn: [...CLOSED_ORDER_STATUSES, ...BILLING_HOLD_STATUSES] } },
+      // placed a moment ago in this sweep
+      id: { notIn: [...pending.map((d) => d.id), ...pools.resumed] },
+    },
+    select: {
+      id: true,
+      adminAccount: {
+        select: {
+          impersonationEmail: true,
+          consoleEmail: true,
+          isPlaceholder: true,
+          placeholderEmail: true,
+          placeholderDomain: true,
+        },
+      },
+    },
+    orderBy: { createdAt: "asc" },
+    take: 100,
+  });
+  let resumed = pools.resumed.length;
+  for (const d of held) {
+    if (!d.adminAccount || !isRecycledPool(d.adminAccount)) continue;
+    try {
+      await provisionUsersForDomain(d.id);
+      resumed++;
+    } catch (e) {
+      logger.warn({ err: e, orderDomainId: d.id }, "resuming pending users failed");
+    }
+  }
+
+  let cancelsFinished = 0;
+  try {
+    cancelsFinished = await finishUnfinishedCancels();
+  } catch (e) {
+    logger.warn({ err: e }, "finishing unfinished cancels failed");
+  }
+
+  return {
+    checked: pending.length,
+    provisioned,
+    waiting,
+    resumed,
+    handedOver: pools.handedOver,
+    operatorsRemoved: pools.operatorsRemoved,
+    cancelsFinished,
+  };
 }

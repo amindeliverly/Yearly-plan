@@ -5,13 +5,15 @@ import { Link, useParams } from "react-router-dom";
 import { billing, orders } from "../api/endpoints";
 import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
+import PoolNotAvailableNotice, { cancelNotices, type CancelNotice } from "../components/PoolNotAvailableNotice";
 import CopyButton from "../components/CopyButton";
 import PageHeader from "../components/PageHeader";
 import StatusDot, { type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
+import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
 import { formatDate, formatDateTime, formatPrice, plural } from "../lib/format";
 import type { DomainVerifyStatus, OrderDomainStatus, OrderStatus, OrderUserStatus } from "../api/types";
-import type { OrderBilling } from "../api/endpoints";
+import type { OrderBilling, VerifyDomainResult } from "../api/endpoints";
 
 // A status is a small dot and a plain word: [dot tone, label].
 type StatusLook = [DotTone, string];
@@ -32,9 +34,53 @@ const DOMAIN_STATUS: Record<OrderDomainStatus, StatusLook> = {
   pending_provision: ["neutral", "Pending"],
   provisioning: ["brand", "Provisioning"],
   active: ["success", "Active"],
+  cancelling: ["warning", "Cancelling"],
   failed: ["danger", "Failed"],
   cancelled: ["neutral", "Cancelled"],
 };
+
+/** Orders nothing changes any more: the backend refuses a retry, and a cancel has nothing left to do. */
+const CLOSED_ORDER: OrderStatus[] = ["cancelled", "deleted"];
+
+const CANCEL_TIMEOUT_TEXT =
+  "No answer in time. The cancel may still be running on the server, so this page reloads the order now. Check it again in a minute before you try again.";
+
+/** What staff read when a cancel call failed: the backend's reason, or that it may still be running. */
+function cancelErrorText(err: unknown): string {
+  return isTimeoutError(err) ? CANCEL_TIMEOUT_TEXT : apiErrorMessage(err);
+}
+
+/** The backend's refusal of a domain that is cancelled already: an earlier try finished it. */
+function alreadyCancelled(err: unknown): boolean {
+  const e = err as { response?: { status?: number; data?: { message?: unknown } } } | null;
+  return e?.response?.status === 409 && e.response.data?.message === "Domain already cancelled";
+}
+
+/**
+ * What happened on one domain, shown under its header: after Verify now (users still
+ * waiting and why, or why it failed), after a cancel the backend has something to say
+ * about, or after Finish cancel.
+ */
+type DomainNote = { kind: "held" | "error" | "done"; title: string; text?: string };
+
+/** The note for a domain cancel's answer (Cancel domain, bulk cancel, Finish cancel), or null. */
+function cancelNote(r: { finished?: boolean; note?: string }): DomainNote | null {
+  if (!r.note) return null;
+  return r.finished ? { kind: "done", title: "Cancel finished", text: r.note } : { kind: "held", title: "Domain cancelled", text: r.note };
+}
+
+/** The note for a Verify now answer, or null when every user was created. */
+function verifyNote(r: VerifyDomainResult): DomainNote | null {
+  if (!r.ok) return null; // the page shows Google's reason as the domain's last attempt
+  const held = r.usersHeld ?? 0;
+  if (held === 0 && !r.note) return null;
+  const parts = [
+    r.usersProvisioned > 0 ? `${plural(r.usersProvisioned, "user")} created` : null,
+    r.usersFailed > 0 ? `${r.usersFailed.toLocaleString()} failed` : null,
+    held > 0 ? `${plural(held, "user")} waiting` : null,
+  ].filter((x): x is string => x !== null);
+  return { kind: "held", title: `Domain verified${parts.length > 0 ? `: ${parts.join(", ")}` : ""}`, text: r.note };
+}
 
 const USER_STATUS: Record<OrderUserStatus, StatusLook> = {
   pending: ["neutral", "Pending"],
@@ -88,14 +134,36 @@ export default function OrderDetail() {
     queryKey: ["order", id],
     queryFn: () => orders.get(id!),
     refetchInterval: (q) => {
-      const status = (q.state.data as { status?: string } | undefined)?.status;
-      return status === "provisioning" ? 3000 : false;
+      const data = q.state.data as { status?: string; domains?: Array<{ status?: string }> } | undefined;
+      if (data?.status === "provisioning") return 3000;
+      // a queued cancel (a hand-back or a primary-domain recycle) finishes in the background
+      return data?.domains?.some((d) => d.status === "cancelling") ? 10_000 : false;
     },
   });
+  const refreshOrder = () => qc.invalidateQueries({ queryKey: ["order", id] });
+
+  const [domainNotes, setDomainNotes] = useState<Record<string, DomainNote>>({});
+  const setDomainNote = (domainId: string, note: DomainNote | null) =>
+    setDomainNotes((prev) => {
+      const next = { ...prev };
+      if (note) next[domainId] = note;
+      else delete next[domainId];
+      return next;
+    });
 
   const verify = useMutation({
     mutationFn: (domainId: string) => orders.verifyDomain(domainId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["order", id] }),
+    onMutate: (domainId) => setDomainNote(domainId, null),
+    onSuccess: (r, domainId) => setDomainNote(domainId, verifyNote(r)),
+    onError: (err, domainId) =>
+      setDomainNote(domainId, {
+        kind: "error",
+        title: "Verify now did not finish",
+        text: isTimeoutError(err)
+          ? "No answer in time. Google may still be verifying the domain and its users may still be created; this page reloads the order."
+          : apiErrorMessage(err),
+      }),
+    onSettled: refreshOrder,
   });
 
   const regenerate = useMutation({
@@ -105,17 +173,22 @@ export default function OrderDetail() {
 
   const retry = useMutation({
     mutationFn: () => orders.retry(id!),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["order", id] }),
+    onSettled: refreshOrder,
   });
 
   const [cancelKind, setCancelKind] = useState<
     | { kind: "order" }
     | { kind: "domain"; id: string; domain: string; userCount: number }
-    | { kind: "domains-bulk"; ids: string[]; count: number }
+    | { kind: "domains-bulk"; targets: Array<{ id: string; domain: string }> }
     | { kind: "user"; id: string; email: string }
     | null
   >(null);
-  const [cancelError, setCancelError] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<ReactNode>(null);
+  // what a whole-order cancel says beyond "done": a pool it emptied that is not offered to
+  // new clients yet, a legacy domain Google did not remove, a domain without a pool
+  const [notices, setNotices] = useState<CancelNotice[]>([]);
+  // the bulk cancel's progress: which domain it is on
+  const [bulkAt, setBulkAt] = useState<{ index: number; total: number; domain: string } | null>(null);
   const [selectedDomainIds, setSelectedDomainIds] = useState<Set<string>>(new Set());
   const toggleDomain = (domainId: string) =>
     setSelectedDomainIds((prev) => {
@@ -125,51 +198,110 @@ export default function OrderDetail() {
       return next;
     });
 
+  // A failed cancel can still have done part of the work (a whole-order cancel cancels
+  // what it can before it answers 409), so the order is reloaded either way.
   const cancelOrder = useMutation({
     mutationFn: () => orders.cancelOrder(id!),
-    onSuccess: () => {
-      setCancelKind(null);
-      qc.invalidateQueries({ queryKey: ["order", id] });
+    onMutate: () => {
+      setCancelError(null);
+      setNotices([]);
     },
-    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
-      setCancelError(err.response?.data?.message ?? err.message),
+    onSuccess: (r) => {
+      setCancelKind(null);
+      setNotices(cancelNotices("order", r));
+    },
+    onError: (err) => setCancelError(cancelErrorText(err)),
+    onSettled: refreshOrder,
   });
   const cancelDomain = useMutation({
     mutationFn: (domainId: string) => orders.cancelDomain(domainId),
-    onSuccess: () => {
-      setCancelKind(null);
-      qc.invalidateQueries({ queryKey: ["order", id] });
+    onMutate: (domainId) => {
+      setCancelError(null);
+      setDomainNote(domainId, null);
     },
-    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
-      setCancelError(err.response?.data?.message ?? err.message),
+    onSuccess: (r, domainId) => {
+      setCancelKind(null);
+      setDomainNote(domainId, cancelNote(r));
+    },
+    onError: (err) => setCancelError(cancelErrorText(err)),
+    onSettled: refreshOrder,
+  });
+  // A cancelled domain whose cancel did not finish (its recycled pool is not offered to
+  // new clients yet): the same cancel call secures our admin and marks the pool available,
+  // or says again why it can't and what to do.
+  const finishCancel = useMutation({
+    mutationFn: (domainId: string) => orders.cancelDomain(domainId),
+    onMutate: (domainId) => setDomainNote(domainId, null),
+    onSuccess: (r, domainId) =>
+      setDomainNote(domainId, cancelNote(r) ?? { kind: "done", title: "Cancel finished" }),
+    onError: (err, domainId) =>
+      setDomainNote(domainId, { kind: "error", title: "The cancel is still not finished", text: cancelErrorText(err) }),
+    onSettled: refreshOrder,
   });
   const cancelSelectedDomains = useMutation({
-    mutationFn: async (ids: string[]) => {
-      const results = await Promise.allSettled(ids.map((did) => orders.cancelDomain(did)));
-      const failed = results.filter((r) => r.status === "rejected").length;
-      if (failed > 0) throw new Error(`${failed} of ${ids.length} domain(s) failed to cancel.`);
+    // One domain at a time: the domains of one recycled pool share its lock, so cancels sent
+    // together would queue on it and the later ones would be refused as busy because of
+    // this page's own first cancel. Each refusal is kept with its own reason.
+    mutationFn: async (targets: Array<{ id: string; domain: string }>) => {
+      const failures: Array<{ id: string; domain: string; message: string }> = [];
+      const notes: Array<{ id: string; note: DomainNote }> = [];
+      for (const [index, t] of targets.entries()) {
+        setBulkAt({ index, total: targets.length, domain: t.domain });
+        try {
+          const note = cancelNote(await orders.cancelDomain(t.id));
+          if (note) notes.push({ id: t.id, note });
+        } catch (err) {
+          if (alreadyCancelled(err)) continue;
+          failures.push({ ...t, message: cancelErrorText(err) });
+          if (isTimeoutError(err)) {
+            // That cancel may still be running on the server: the next domain (often of
+            // the same pool) would only be refused as busy meanwhile, so the rest is not
+            // sent now.
+            for (const rest of targets.slice(index + 1)) {
+              failures.push({
+                ...rest,
+                message: `Not sent: the cancel of ${t.domain} got no answer in time and may still be running on the server. Check this order in a minute, then cancel this domain again.`,
+              });
+            }
+            break;
+          }
+        }
+      }
+      return { failures, total: targets.length, notes };
     },
-    onSuccess: () => {
-      setCancelKind(null);
-      setSelectedDomainIds(new Set());
-      qc.invalidateQueries({ queryKey: ["order", id] });
+    onMutate: () => setCancelError(null),
+    onSuccess: ({ failures, total, notes }) => {
+      for (const n of notes) setDomainNote(n.id, n.note);
+      if (failures.length === 0) {
+        setCancelKind(null);
+        setSelectedDomainIds(new Set());
+        return;
+      }
+      // Keep only the refused domains selected, so confirming again retries just those.
+      setSelectedDomainIds(new Set(failures.map((f) => f.id)));
+      setCancelKind({ kind: "domains-bulk", targets: failures.map(({ id: did, domain }) => ({ id: did, domain })) });
+      setCancelError(<BulkCancelFailures failures={failures} total={total} />);
     },
-    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
-      setCancelError(err.response?.data?.message ?? err.message),
+    onError: (err) => setCancelError(cancelErrorText(err)),
+    onSettled: () => {
+      setBulkAt(null);
+      refreshOrder();
+    },
   });
   const cancelUser = useMutation({
     mutationFn: (userId: string) => orders.cancelUser(userId),
-    onSuccess: () => {
-      setCancelKind(null);
-      qc.invalidateQueries({ queryKey: ["order", id] });
-    },
-    onError: (err: { response?: { data?: { message?: string } }; message: string }) =>
-      setCancelError(err.response?.data?.message ?? err.message),
+    onMutate: () => setCancelError(null),
+    onSuccess: () => setCancelKind(null),
+    onError: (err) => setCancelError(cancelErrorText(err)),
+    onSettled: refreshOrder,
   });
 
   if (order.isLoading) return <div className="text-body text-text-muted">Loading order…</div>;
   if (!order.data) return <div className="text-body text-text-muted">Order not found</div>;
   const o = order.data;
+  // A cancelled or deleted order offers no cancel (and no retry: that is only offered while
+  // the order is partially active).
+  const closed = CLOSED_ORDER.includes(o.status);
 
   return (
     <div>
@@ -192,15 +324,24 @@ export default function OrderDetail() {
         }
         actions={
           <>
-            {perm.isAdmin && o.status === "partially_active" && (
-              <button className="btn-secondary" onClick={() => retry.mutate()} disabled={retry.isPending}>
+            {perm.isAdmin && (o.status === "partially_active" || (o.handOverWaiting && !closed)) && (
+              <button
+                className="btn-secondary"
+                onClick={() => retry.mutate()}
+                disabled={retry.isPending}
+                title={
+                  o.handOverWaiting
+                    ? "Our admin still runs this client's pool. Retry creates any waiting users and hands the pool to the client's admin (our admin is then removed, freeing its seat)."
+                    : undefined
+                }
+              >
                 {retry.isPending && (
                   <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
                 )}
-                {retry.isPending ? "Retrying…" : "Retry failed users"}
+                {retry.isPending ? "Retrying…" : o.status === "partially_active" ? "Retry failed users" : "Retry"}
               </button>
             )}
-            {perm.isAdmin && o.status !== "cancelled" && (
+            {perm.isAdmin && !closed && (
               <button
                 className="btn-danger"
                 onClick={() => {
@@ -216,6 +357,23 @@ export default function OrderDetail() {
       />
 
       <div className="flex flex-col gap-6">
+        {notices.map((n, i) => (
+          <PoolNotAvailableNotice
+            key={`${i}-${n.title}`}
+            title={n.title}
+            messages={n.messages}
+            onDismiss={() => setNotices((prev) => prev.filter((_, j) => j !== i))}
+          />
+        ))}
+        {retry.isError && (
+          <div
+            role="alert"
+            className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+          >
+            Could not retry: {apiErrorMessage(retry.error)}
+          </div>
+        )}
+
         <section className="card">
           <h2 className="text-h3 text-text-primary">Order info</h2>
           <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-5 lg:grid-cols-4">
@@ -285,8 +443,9 @@ export default function OrderDetail() {
                     setCancelError(null);
                     setCancelKind({
                       kind: "domains-bulk",
-                      ids: [...selectedDomainIds],
-                      count: selectedDomainIds.size,
+                      targets: o.domains
+                        .filter((d) => selectedDomainIds.has(d.id))
+                        .map((d) => ({ id: d.id, domain: d.domain })),
                     });
                   }}
                 >
@@ -332,7 +491,34 @@ export default function OrderDetail() {
                       Cancel domain
                     </button>
                   )}
+                  {perm.isAdmin && d.status === "cancelled" && d.cancelUnfinished && (
+                    <button
+                      className="btn-secondary"
+                      onClick={() => finishCancel.mutate(d.id)}
+                      disabled={finishCancel.isPending}
+                    >
+                      {finishCancel.isPending && finishCancel.variables === d.id && (
+                        <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
+                      )}
+                      {finishCancel.isPending && finishCancel.variables === d.id ? "Finishing…" : "Finish cancel"}
+                    </button>
+                  )}
                 </div>
+
+                {d.status === "cancelled" && d.cancelUnfinished && (
+                  <p className="mx-6 -mt-2 mb-4 text-caption text-status-warning-text">
+                    This cancel did not finish: the domain is removed, but its pool is not offered to new clients until
+                    our admin there is secured. Finish cancel finishes it now, or says what stops it.
+                  </p>
+                )}
+
+                {d.status === "cancelling" && d.verifyLastError && (
+                  <p className="mx-6 -mt-2 mb-4 text-caption text-status-failed-text">
+                    Last attempt: {d.verifyLastError}
+                  </p>
+                )}
+
+                {domainNotes[d.id] && <DomainNoteBox note={domainNotes[d.id]!} />}
 
                 {d.verificationStatus !== "verified" && d.verificationToken && (
                   <div className="mx-6 mb-4 rounded-lg border border-border-base bg-bg-app p-4">
@@ -349,7 +535,7 @@ export default function OrderDetail() {
                       <dt className="text-text-muted">Value</dt>
                       <dd className="select-all break-all font-mono text-text-primary">{d.verificationToken}</dd>
                     </dl>
-                    {d.verifyLastError && (
+                    {d.verifyLastError && d.status !== "cancelling" && (
                       <p className="mt-2 text-caption text-status-failed-text">Last attempt: {d.verifyLastError}</p>
                     )}
                     <div className="mt-3 flex flex-wrap gap-2">
@@ -532,24 +718,33 @@ export default function OrderDetail() {
 
       <ConfirmModal
         open={cancelKind?.kind === "domains-bulk"}
-        title={cancelKind?.kind === "domains-bulk" ? `Cancel ${plural(cancelKind.count, "domain")}?` : ""}
+        title={cancelKind?.kind === "domains-bulk" ? `Cancel ${plural(cancelKind.targets.length, "domain")}?` : ""}
         message={
           cancelKind?.kind === "domains-bulk" && (
-            <p>
-              All active users on the{" "}
-              <span className="font-medium text-text-primary">
-                {cancelKind.count.toLocaleString()} selected domain{cancelKind.count === 1 ? "" : "s"}
-              </span>{" "}
-              will be deleted from Google, their licenses freed, and each domain removed from its admin pool. This
-              cannot be undone.
-            </p>
+            <>
+              <p>
+                All active users on the{" "}
+                <span className="font-medium text-text-primary">
+                  {cancelKind.targets.length.toLocaleString()} selected domain
+                  {cancelKind.targets.length === 1 ? "" : "s"}
+                </span>{" "}
+                will be deleted from Google, their licenses freed, and each domain removed from its admin pool. This
+                cannot be undone.
+              </p>
+              {bulkAt && (
+                <p className="mt-2 tabular-nums" role="status">
+                  Cancelling {(bulkAt.index + 1).toLocaleString()} of {bulkAt.total.toLocaleString()}:{" "}
+                  <span className="font-mono text-text-primary">{bulkAt.domain}</span>
+                </p>
+              )}
+            </>
           )
         }
         confirmLabel="Cancel selected domains"
         busy={cancelSelectedDomains.isPending}
         errorMessage={cancelError}
         onConfirm={() => {
-          if (cancelKind?.kind === "domains-bulk") cancelSelectedDomains.mutate(cancelKind.ids);
+          if (cancelKind?.kind === "domains-bulk") cancelSelectedDomains.mutate(cancelKind.targets);
         }}
         onClose={() => setCancelKind(null)}
       />
@@ -573,6 +768,56 @@ export default function OrderDetail() {
         }}
         onClose={() => setCancelKind(null)}
       />
+    </div>
+  );
+}
+
+/** The domains a bulk cancel could not cancel, each with the backend's reason. */
+function BulkCancelFailures({
+  failures,
+  total,
+}: {
+  failures: Array<{ id: string; domain: string; message: string }>;
+  total: number;
+}) {
+  const done = total - failures.length;
+  return (
+    <>
+      <p>
+        {failures.length.toLocaleString()} of {plural(total, "domain")} could not be cancelled
+        {done > 0 ? `; the other ${done.toLocaleString()} ${done === 1 ? "was" : "were"} cancelled or queued` : ""}.
+        Confirm again to retry {failures.length === 1 ? "it" : "them"}.
+      </p>
+      <ul className="mt-2 flex flex-col gap-1.5">
+        {failures.map((f) => (
+          <li key={f.id}>
+            <span className="font-mono">{f.domain}</span>: {f.message}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+/** What happened on a domain: users still waiting and why, a cancel's note, or why it failed. */
+function DomainNoteBox({ note }: { note: DomainNote }) {
+  if (note.kind === "error") {
+    return (
+      <div
+        role="alert"
+        className="mx-6 mb-4 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+      >
+        <div className="font-medium">{note.title}</div>
+        {note.text && <p className="mt-1 text-caption">{note.text}</p>}
+      </div>
+    );
+  }
+  return (
+    <div role="status" className="mx-6 mb-4 rounded-lg border border-border-base bg-bg-app px-4 py-3">
+      <StatusDot tone={note.kind === "done" ? "success" : "warning"} className="font-medium text-text-primary">
+        {note.title}
+      </StatusDot>
+      {note.text && <p className="mt-1 text-caption text-text-secondary">{note.text}</p>}
     </div>
   );
 }

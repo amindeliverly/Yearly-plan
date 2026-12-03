@@ -13,9 +13,10 @@ const FREE_SLOT = "border border-text-primary/25";
 
 /**
  * Our admin's seat among the used ones, from a license count and the users in
- * Google besides our admin: 1 when our admin holds a seat, 0 when it doesn't (a
- * recycled pool's admin lives on the system sub-domain and holds none), null
- * when either count is unknown.
+ * Google besides our admin: 1 when our admin's seat is counted, 0 when it isn't (a
+ * client holds a recycled pool and our admin is removed, or the recycled pool is idle,
+ * has 2 or more seats, and our admin's seat is counted as free although Google still
+ * counts it), null when either count is unknown.
  */
 export function ourAdminSeat(
   used: number | null | undefined,

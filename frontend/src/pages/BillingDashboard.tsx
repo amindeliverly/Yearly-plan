@@ -1,11 +1,13 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { billing } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
 import type { OrderRow, OrderStatus } from "../api/types";
 import PageHeader from "../components/PageHeader";
+import PoolNotAvailableNotice, { cancelNotices, type CancelNotice } from "../components/PoolNotAvailableNotice";
 import StatusDot, { type DotTone } from "../components/StatusDot";
+import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
 import { formatMoney } from "../lib/format";
 
 type Tab = "pending-bills" | "failed-payments" | "suspended";
@@ -46,7 +48,8 @@ const TAB_CONFIG: Record<
   },
   suspended: {
     title: "Suspended accounts",
-    subtitle: "Stripe orders delete themselves when the countdown ends; manual ones wait for staff",
+    subtitle:
+      "Stripe orders delete themselves when the countdown ends, unless the deletion could not finish (the row says why); manual ones wait for staff",
     empty: "No suspended orders",
     fetch: billing.suspended,
     showActions: ["reactivate", "delete"],
@@ -83,6 +86,20 @@ function timeUntil(iso: string | null): string {
   return "<1h";
 }
 
+/** One row's action: the order it acts on, named in the message when it fails. */
+interface RowAction {
+  orderId: string;
+  orderNumber: string;
+}
+
+/** What each action was meant to do, for "Order X was not deleted: …". */
+const NOT_DONE: Record<"delete" | "reactivate" | "suspend" | "markPaid", string> = {
+  delete: "was not deleted",
+  reactivate: "was not reactivated",
+  suspend: "was not suspended",
+  markPaid: "was not marked paid",
+};
+
 const TH = "whitespace-nowrap px-4 py-2.5 font-medium";
 const TD = "px-4 py-2.5";
 const ACTION = "text-[13px] font-medium transition-colors duration-150 ease-out disabled:pointer-events-none disabled:opacity-50";
@@ -98,21 +115,59 @@ export default function BillingDashboard({ tab }: Props) {
     refetchInterval: 30_000,
   });
 
+  // The backend's refusal of a row action, kept on screen with the order it was about: a
+  // failed delete can still move the order to another tab, so the row may be gone.
+  const [failure, setFailure] = useState<
+    (RowAction & { action: keyof typeof NOT_DONE; text: string }) | null
+  >(null);
+  // what a delete said beyond "done": a domain Google did not remove, a recycled pool it
+  // emptied that is not offered to new clients yet, a note
+  const [notices, setNotices] = useState<CancelNotice[]>([]);
+  // Every action reloads the lists, whether it worked or not: a refused delete may have
+  // cancelled part of the order already.
+  const actionHandlers = (action: keyof typeof NOT_DONE) => ({
+    onMutate: () => {
+      setFailure(null);
+      setNotices([]);
+    },
+    onError: (err: unknown, v: RowAction) =>
+      setFailure({
+        ...v,
+        action,
+        text: isTimeoutError(err)
+          ? "No answer in time. It may still be running on the server, so this list reloads now. Check the order in a minute before you try again."
+          : apiErrorMessage(err),
+      }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["billing-tab"] });
+      qc.invalidateQueries({ queryKey: ["billing-counts"] });
+    },
+  });
+
   const reactivate = useMutation({
-    mutationFn: (orderId: string) => billing.reactivate(orderId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["billing-tab"] }),
+    mutationFn: (v: RowAction) => billing.reactivate(v.orderId),
+    ...actionHandlers("reactivate"),
   });
   const suspend = useMutation({
-    mutationFn: (orderId: string) => billing.suspend(orderId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["billing-tab"] }),
+    mutationFn: (v: RowAction) => billing.suspend(v.orderId),
+    ...actionHandlers("suspend"),
   });
   const lifecycleDelete = useMutation({
-    mutationFn: (orderId: string) => billing.lifecycleDelete(orderId),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["billing-tab"] }),
+    mutationFn: async (v: RowAction) => {
+      const r = await billing.lifecycleDelete(v.orderId);
+      // a refusal reported in the answer instead of as an HTTP error
+      if (r?.ok === false) throw new Error(r.message ?? "The backend did not delete the order");
+      return r;
+    },
+    ...actionHandlers("delete"),
+    onSuccess: (
+      r: { poolsNotAvailable?: string[]; notCancelled?: Array<{ domain: string; error: string }>; notes?: string[] },
+      v: RowAction,
+    ) => setNotices(cancelNotices("order", r ?? {}, `Order ${v.orderNumber} was deleted`)),
   });
   const markPaid = useMutation({
-    mutationFn: (orderId: string) => billing.markManuallyPaid(orderId, true),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["billing-tab"] }),
+    mutationFn: (v: RowAction) => billing.markManuallyPaid(v.orderId, true),
+    ...actionHandlers("markPaid"),
   });
 
   const items = useMemo(() => list.data?.items ?? [], [list.data]);
@@ -120,6 +175,41 @@ export default function BillingDashboard({ tab }: Props) {
   return (
     <div>
       <PageHeader title={cfg.title} subtitle={cfg.subtitle} />
+
+      {failure && (
+        <div
+          role="alert"
+          className="mb-4 flex items-start justify-between gap-4 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+        >
+          <p className="min-w-0 break-words">
+            Order{" "}
+            <Link to={`/orders/${failure.orderId}`} className="font-mono font-medium underline underline-offset-2">
+              {failure.orderNumber}
+            </Link>{" "}
+            {NOT_DONE[failure.action]}: {failure.text}
+          </p>
+          <button
+            type="button"
+            className="shrink-0 text-[13px] font-medium transition-colors duration-150 ease-out hover:text-danger"
+            onClick={() => setFailure(null)}
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {notices.length > 0 && (
+        <div className="mb-4 flex flex-col gap-2">
+          {notices.map((n, i) => (
+            <PoolNotAvailableNotice
+              key={i}
+              title={n.title}
+              messages={n.messages}
+              onDismiss={() => setNotices((all) => all.filter((_, k) => k !== i))}
+            />
+          ))}
+        </div>
+      )}
 
       <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
         <div className="overflow-x-auto">
@@ -176,8 +266,19 @@ export default function BillingDashboard({ tab }: Props) {
                       <StatusDot tone={ORDER_TONE[o.status] ?? "neutral"}>{humanize(o.status)}</StatusDot>
                     </td>
                     {cfg.countdownColumn && (
-                      <td className={`${TD} whitespace-nowrap`}>
-                        {o.paymentMethod === "stripe" ? (
+                      <td className={`${TD} ${o.deleteStopped ? "max-w-[22rem]" : "whitespace-nowrap"}`}>
+                        {o.deleteStopped ? (
+                          // nothing retries a deletion that stopped: the row says why
+                          <div className="text-[13px]" title={o.deleteStopped.reason}>
+                            <span className="font-medium text-status-failed-text">Deletion stopped</span>
+                            <div className="mt-0.5 line-clamp-3 break-words text-caption text-text-muted">
+                              {o.deleteStopped.reason}
+                            </div>
+                            <div className="mt-0.5 text-caption text-text-secondary">
+                              Deal with that, then press Delete now (or Reactivate if the client paid).
+                            </div>
+                          </div>
+                        ) : o.paymentMethod === "stripe" ? (
                           <span
                             className={`text-[13px] tabular-nums ${
                               o.scheduledDeleteAt &&
@@ -208,7 +309,7 @@ export default function BillingDashboard({ tab }: Props) {
                             perm.isSupport && (
                               <button
                                 className={`${ACTION} text-text-primary hover:text-brand-primary`}
-                                onClick={() => markPaid.mutate(o.id)}
+                                onClick={() => markPaid.mutate({ orderId: o.id, orderNumber: o.orderNumber })}
                                 disabled={markPaid.isPending}
                               >
                                 Mark paid
@@ -217,7 +318,7 @@ export default function BillingDashboard({ tab }: Props) {
                           {cfg.showActions.includes("reactivate") && perm.isAdmin && (
                             <button
                               className={`${ACTION} text-text-primary hover:text-brand-primary`}
-                              onClick={() => reactivate.mutate(o.id)}
+                              onClick={() => reactivate.mutate({ orderId: o.id, orderNumber: o.orderNumber })}
                               disabled={reactivate.isPending}
                             >
                               Reactivate
@@ -228,7 +329,7 @@ export default function BillingDashboard({ tab }: Props) {
                             perm.isAdmin && (
                               <button
                                 className={`${ACTION} text-text-primary hover:text-brand-primary`}
-                                onClick={() => suspend.mutate(o.id)}
+                                onClick={() => suspend.mutate({ orderId: o.id, orderNumber: o.orderNumber })}
                                 disabled={suspend.isPending}
                               >
                                 Suspend
@@ -243,12 +344,14 @@ export default function BillingDashboard({ tab }: Props) {
                                     `Delete order ${o.orderNumber} for good? Its users and domains are removed from Google.`,
                                   )
                                 ) {
-                                  lifecycleDelete.mutate(o.id);
+                                  lifecycleDelete.mutate({ orderId: o.id, orderNumber: o.orderNumber });
                                 }
                               }}
                               disabled={lifecycleDelete.isPending}
                             >
-                              Delete now
+                              {lifecycleDelete.isPending && lifecycleDelete.variables?.orderId === o.id
+                                ? "Deleting…"
+                                : "Delete now"}
                             </button>
                           )}
                         </div>

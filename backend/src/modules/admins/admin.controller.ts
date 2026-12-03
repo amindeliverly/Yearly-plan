@@ -22,6 +22,7 @@ import { listPoolEvents } from "./poolEvent.service.js";
 import { rotatePoolToPlaceholder } from "./adminRotation.service.js";
 import { listPoolCandidates } from "./poolEligibility.js";
 import { googleStatus } from "./poolOperator.js";
+import { noteStaffSetOperatorPassword } from "./poolSecure.service.js";
 import { enqueueAuditAndImport } from "../poolAudit/poolAudit.service.js";
 
 // "" -> undefined so blank optional form fields don't fail url/date validation.
@@ -32,12 +33,14 @@ const optionalDate = z.preprocess(blankToUndef, z.coerce.date().optional());
 
 const candidatesSchema = z.object({
   clientId: z.preprocess(blankToUndef, z.string().uuid().optional()),
+  /** only this pool (its pool page shows whether, and why not, it takes a new client) */
+  poolId: z.preprocess(blankToUndef, z.string().min(1).max(100).optional()),
 });
 
 /** Pools for the New Order picker: each marked eligible or not for this client, with the reason. */
 export async function listPoolCandidatesController(req: Request, res: Response): Promise<void> {
-  const { clientId } = candidatesSchema.parse(req.query);
-  res.json({ items: await listPoolCandidates({ clientId: clientId ?? null }) });
+  const { clientId, poolId } = candidatesSchema.parse(req.query);
+  res.json({ items: await listPoolCandidates({ clientId: clientId ?? null, poolId }) });
 }
 
 export async function listPoolEventsController(req: Request, res: Response): Promise<void> {
@@ -139,6 +142,9 @@ export async function updateAdminController(req: Request, res: Response): Promis
   const data = updateSchema.parse(req.body);
   const admin = await updateAdmin(req.params.id!, data);
   const { password, consolePassword, ...auditData } = data;
+  // A new password for our operator of a recycled pool, which staff set in Google: from
+  // now on only the system and staff know it (see poolSecure.service.ts).
+  if (password) await noteStaffSetOperatorPassword(admin, req.user?.email);
   await writeAudit({
     eventType: "admin_account.updated",
     actorType: "staff",

@@ -42,6 +42,15 @@ async function getJwtClient(impersonationEmail: string): Promise<JWT> {
   return jwt;
 }
 
+/**
+ * Drop the cached token of an account, so the next call signs in afresh. Used when an
+ * account is deleted, created again under the same address, or just made an admin.
+ */
+export function forgetGoogleClient(impersonationEmail: string): void {
+  clientCache.delete(impersonationEmail);
+  clientCache.delete(impersonationEmail.trim().toLowerCase());
+}
+
 export interface AdminClients {
   directory: admin_directory_v1.Admin;
   licensing: licensing_v1.Licensing;
@@ -83,6 +92,12 @@ export async function callGoogleApi<T>(
       lastError = err;
       const status = (err as { code?: number; status?: number })?.code ??
         (err as { code?: number; status?: number })?.status;
+      // A cached token can outlive its account (deleted, or deleted and created again
+      // under the same address by another process): sign in afresh once.
+      if (status === 401 && attempt === 0) {
+        forgetGoogleClient(impersonationEmail);
+        continue;
+      }
       const isRetryable = status === 429 || status === 500 || status === 502 || status === 503;
       if (!isRetryable || attempt === maxRetries) {
         break;

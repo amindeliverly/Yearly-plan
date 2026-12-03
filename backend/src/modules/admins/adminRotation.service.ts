@@ -1,11 +1,18 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../lib/database.js";
-import { callGoogleApi, skuFor } from "../../lib/googleApiClient.js";
-import { NotFoundError } from "../../lib/errors.js";
+import { callGoogleApi } from "../../lib/googleApiClient.js";
+import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import { generateTemporaryPassword } from "../../lib/passwords.js";
 import { pickActiveSystemDomain } from "../systemDomains/systemDomain.service.js";
 import { recordPoolEvent } from "./poolEvent.service.js";
-import { googleStatus, isOperatorEmail, operatorOnSubdomain } from "./poolOperator.js";
+import {
+  googleStatus,
+  isRecycledPool,
+  isRunAsEmail,
+  legacyPlaceholderEmail,
+  operatorOnSubdomain,
+} from "./poolOperator.js";
 import { generateVerificationToken, verifyDomain } from "../orders/domainVerify.service.js";
 import { ensureGoogleVerificationTxt, isCloudflareConfigured } from "../../lib/cloudflare.js";
 
@@ -15,17 +22,44 @@ interface Actor {
 }
 
 /**
- * True when a pool has no active client footprint left — no active order
- * domains and no un-removed client domains. Such a pool is "available".
+ * A live order domain: one that is still in its pool's workspace, whatever happened to
+ * its users. A 'failed' domain is live (it was added to Google, and the users that did
+ * get created are the client's); only a cancel that removed it ends it. The same rule
+ * as the pool picker's (poolEligibility.ts: status <> 'cancelled' AND removed_at IS NULL).
+ */
+export const LIVE_ORDER_DOMAIN = {
+  status: { not: "cancelled" },
+  removedAt: null,
+} as const satisfies Prisma.OrderDomainWhereInput;
+
+/**
+ * True when a pool has no client footprint left. Such a pool is "available".
+ *   recycled pool: no live order domain (a 'failed' one included), no order user the
+ *     records still show in Google on a domain that was not removed from it, and no
+ *     un-removed client domain
+ *   legacy pool: as before (I5): no order domain that is not cancelled or failed, and no
+ *     un-removed client domain
  */
 export async function isPoolEmpty(adminAccountId: string): Promise<boolean> {
-  const [activeOrderDomains, activeClientDomains] = await Promise.all([
-    prisma.orderDomain.count({
-      where: { adminAccountId, status: { notIn: ["cancelled", "failed"] } },
+  const pool = await prisma.adminAccount.findUnique({
+    where: { id: adminAccountId },
+    select: { impersonationEmail: true, consoleEmail: true, isPlaceholder: true, placeholderEmail: true, placeholderDomain: true },
+  });
+  if (pool && !isRecycledPool(pool)) {
+    const [activeOrderDomains, activeClientDomains] = await Promise.all([
+      prisma.orderDomain.count({ where: { adminAccountId, status: { notIn: ["cancelled", "failed"] } } }),
+      prisma.clientDomain.count({ where: { adminAccountId, removedAt: null } }),
+    ]);
+    return activeOrderDomains === 0 && activeClientDomains === 0;
+  }
+  const [liveOrderDomains, liveUsers, activeClientDomains] = await Promise.all([
+    prisma.orderDomain.count({ where: { adminAccountId, ...LIVE_ORDER_DOMAIN } }),
+    prisma.orderUser.count({
+      where: { adminAccountId, status: { in: ["active", "pending"] }, orderDomain: { removedAt: null } },
     }),
     prisma.clientDomain.count({ where: { adminAccountId, removedAt: null } }),
   ]);
-  return activeOrderDomains === 0 && activeClientDomains === 0;
+  return liveOrderDomains === 0 && liveUsers === 0 && activeClientDomains === 0;
 }
 
 /**
@@ -40,12 +74,13 @@ export async function markPoolIdleIfEmpty(adminAccountId: string, _actor: Actor 
 
   const admin = await prisma.adminAccount.findUnique({ where: { id: adminAccountId } });
   if (!admin) return;
-  if (admin.idleSince) return; // already marked idle
+  // already marked idle (a recycled pool our operator runs also carries isPlaceholder)
+  if (admin.idleSince && (admin.isPlaceholder || !operatorOnSubdomain(admin))) return;
 
   await prisma.adminAccount.update({
     where: { id: adminAccountId },
     data: {
-      idleSince: new Date(),
+      idleSince: admin.idleSince ?? new Date(),
       projectId: null,
       projectName: null,
       // A recycled pool is free again with only our operator left on its sub-domain.
@@ -61,29 +96,41 @@ export async function markPoolIdleIfEmpty(adminAccountId: string, _actor: Actor 
 }
 
 /**
- * A new client is landing on this pool (called before its users are created).
+ * A new client is landing on this pool (called before its users are created): clear
+ * the idle markers.
  *
- * Our operator admin is never deleted: the system runs the pool through it. On a
- * recycled pool (operator on the permanent sub-domain) only the operator's license is
- * taken back, so the client can use every seat; the operator stays a super-admin. The
- * sub-domain stays the workspace primary, so placeholderDomain is kept and the
- * sub-domain never has to be added or verified again.
- *
- * A legacy "Reset to available" placeholder is a separate account; that one is deleted.
+ * A legacy "Reset to available" placeholder is a separate account; that one is
+ * deleted. On a recycled pool nothing happens to our operator here: once the client's
+ * admin works, the placement hands the pool over to it and deletes our operator (see
+ * poolHandover.service.ts). The sub-domain stays the workspace primary, so
+ * placeholderDomain is kept and never has to be added or verified again.
  */
 export async function reclaimPoolForOrder(adminAccountId: string): Promise<void> {
   const admin = await prisma.adminAccount.findUnique({ where: { id: adminAccountId } });
   if (!admin) return;
 
-  const separatePlaceholder =
-    admin.isPlaceholder && !!admin.placeholderEmail && !isOperatorEmail(admin, admin.placeholderEmail);
+  const separatePlaceholder = legacyPlaceholderEmail(admin);
   if (separatePlaceholder) {
-    await callGoogleApi(admin.impersonationEmail, async ({ directory }) => {
-      await directory.users.delete({ userKey: admin.placeholderEmail! });
-    }).catch((e) => logger.warn({ err: e }, "placeholder delete on reclaim skipped"));
+    // The placeholder is a super-admin, and Google refuses to delete one: demote it first.
+    try {
+      await callGoogleApi(admin.impersonationEmail, async ({ directory }) => {
+        await directory.users.makeAdmin({ userKey: separatePlaceholder, requestBody: { status: false } });
+      });
+      await callGoogleApi(admin.impersonationEmail, async ({ directory }) => {
+        await directory.users.delete({ userKey: separatePlaceholder });
+      });
+    } catch (e) {
+      if (googleStatus(e) !== 404) {
+        logger.warn({ err: e }, "placeholder delete on reclaim failed");
+        await recordPoolEvent({
+          adminAccountId,
+          eventType: "placeholder_remove_failed",
+          adminEmail: separatePlaceholder,
+          detail: `The idle-pool placeholder admin ${separatePlaceholder} could not be deleted when the pool was reused (${(e as Error).message}); delete it in the Google Admin console.`.slice(0, 1000),
+        });
+      }
+    }
   }
-
-  const license = operatorOnSubdomain(admin) ? await releaseOperatorLicense(admin) : null;
 
   if (admin.isPlaceholder || admin.idleSince) {
     await prisma.adminAccount.update({
@@ -99,42 +146,10 @@ export async function reclaimPoolForOrder(adminAccountId: string): Promise<void>
     await recordPoolEvent({
       adminAccountId,
       eventType: "pool_reclaimed",
-      detail: ["Pool reused by a new order.", license?.note].filter(Boolean).join(" "),
+      detail: operatorOnSubdomain(admin)
+        ? "Pool reused by a new order. Once the client's admin works, the pool is handed over to it and our admin is removed, freeing its seat."
+        : "Pool reused by a new order.",
     });
-  } else if (license && !license.ok) {
-    await recordPoolEvent({
-      adminAccountId,
-      eventType: "operator_license_release_failed",
-      detail: license.note,
-    });
-  }
-}
-
-/**
- * Take the operator admin's license back. The account stays a super-admin, so API
- * access (DWD) and Admin console sign-in are kept; only the seat goes to the client.
- */
-async function releaseOperatorLicense(admin: AdminRow): Promise<{ ok: boolean; note: string }> {
-  const sku = skuFor(admin);
-  try {
-    await callGoogleApi(admin.impersonationEmail, async ({ licensing }) => {
-      await licensing.licenseAssignments.delete({
-        productId: sku.productId,
-        skuId: sku.skuId,
-        userId: admin.impersonationEmail,
-      });
-    });
-    return { ok: true, note: "Operator admin's license released, so the client can use every seat." };
-  } catch (e) {
-    const msg = (e as Error).message ?? "unknown error";
-    if (googleStatus(e) === 404 || /does not have|not assigned|not found/i.test(msg)) {
-      return { ok: true, note: "Operator admin already holds no license." };
-    }
-    logger.warn({ err: e, adminAccountId: admin.id }, "operator license release failed");
-    return {
-      ok: false,
-      note: `Could not release the operator admin's license (${msg}); it still takes one seat.`,
-    };
   }
 }
 
@@ -158,6 +173,13 @@ export async function rotatePoolToPlaceholder(adminAccountId: string, _actor: Ac
   if (!admin) throw new NotFoundError("Admin account");
   if (admin.isPlaceholder) {
     return { ok: true, alreadyPlaceholder: true, placeholderEmail: admin.placeholderEmail };
+  }
+  // A recycled pool returns to available by itself when its client is cancelled, and
+  // a placeholder here would overwrite the sub-domain and our operator's address.
+  if (isRecycledPool(admin)) {
+    throw new ConflictError(
+      "This pool already has its system sub-domain: it becomes available by itself when its client is cancelled.",
+    );
   }
 
   const sys = await pickActiveSystemDomain();
@@ -275,7 +297,9 @@ export async function isDomainPrimaryStrict(admin: AdminRow, domain: string): Pr
  * Delete every user whose primary address is on `domain`, including users the client
  * created themselves, then strip our operator's aliases on that domain (renaming the
  * operator leaves its old address behind as an alias). Super-admins are demoted first
- * because Google refuses to delete them. The operator admin itself is never touched.
+ * because Google refuses to delete them. The account the system acts through (our
+ * operator, or on a recycled pool the client's admin while the client holds it) is
+ * never touched.
  *
  * Google removes a domain only once nothing uses it, so this runs before every removal.
  * Groups on the domain are not covered: the delegation has no group scope.
@@ -310,7 +334,7 @@ export async function purgeDomainUsers(
   }
 
   for (const u of users) {
-    if (isOperatorEmail(admin, u.email)) continue;
+    if (isRunAsEmail(admin, u.email)) continue;
     try {
       if (u.isAdmin) {
         await callGoogleApi(imp, async ({ directory }) =>
