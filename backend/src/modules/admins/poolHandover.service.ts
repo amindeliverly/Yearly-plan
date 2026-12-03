@@ -260,7 +260,7 @@ async function deleteAccount(
   actAs: string,
   email: string,
   opts: { demote?: boolean } = {},
-): Promise<{ ok: boolean; error?: string; missing?: boolean }> {
+): Promise<{ ok: boolean; error?: string; missing?: boolean; status?: number }> {
   if (opts.demote !== false) {
     try {
       await callGoogleApi(actAs, ({ directory }) =>
@@ -275,7 +275,7 @@ async function deleteAccount(
     await callGoogleApi(actAs, ({ directory }) => directory.users.delete({ userKey: email }));
   } catch (e) {
     if (googleStatus(e) === 404) return { ok: true, missing: true };
-    return { ok: false, error: `delete: ${errMessage(e)}` };
+    return { ok: false, error: `delete: ${errMessage(e)}`, status: googleStatus(e) };
   }
   return { ok: true };
 }
@@ -1146,6 +1146,19 @@ async function createFreshOperator(
     return failed(`Could not read this pool's history before bringing our admin back (${errMessage(e)}); trying again`);
   }
 
+  // A user an earlier try deleted to free a seat, whose record that try never finished (it
+  // stopped, or Google's answer was lost): finish it now (order user deleted, seat_freed),
+  // even if Google has released the seat by itself meanwhile, so the cancel's journal says
+  // that user went before our admin was back. Best effort: the cancel's user removal
+  // settles that record anyway.
+  if (marks.freeing.length > 0 && marks.freed.length === 0) {
+    try {
+      await seatFreedEarlier(pool, actor, marks);
+    } catch (e) {
+      logger.warn({ err: e, adminAccountId: pool.id }, "could not finish an earlier seat-freeing deletion's record");
+    }
+  }
+
   // 1. An account an earlier try of this hand-back created.
   const own = await adoptOwnOperator(pool, actor, marks);
   if (own.kind === "error") return failed(own.message);
@@ -1470,6 +1483,15 @@ async function seatFreedEarlier(
 }
 
 /**
+ * A delete Google clearly refused (a 4xx such as a legal hold), as opposed to an error
+ * that may pass (a timeout, a 5xx, a rate limit) and after which the same user is tried again.
+ */
+function isClearRefusal(status: number | undefined, error: string | undefined): boolean {
+  if (status === undefined || status < 400 || status >= 500 || status === 408 || status === 429) return false;
+  return !/rate limit|quota|backend error|try again/i.test(error ?? "");
+}
+
+/**
  * The workspace is full: delete ONE user of a domain being cancelled (the hand-back's own
  * domain first), acting as `actor`, so our operator gets its seat. Only a user without
  * admin rights is ever picked; never the account the system works through, the actor or
@@ -1538,6 +1560,36 @@ async function freeSeatForOperator(
     await assertPoolLockHeld(pool.id);
     const gone = await deleteAccount(actor, c.email, { demote: false });
     if (!gone.ok) {
+      // Google may have deleted the user although its answer was an error (a timeout, a
+      // 5xx). Look it up before anything else: a second user is never deleted before our
+      // admin is back (I3).
+      let still: admin_directory_v1.Schema$User | null;
+      try {
+        still = await getUserOrNull(actor, c.email);
+      } catch (e) {
+        problems.push(
+          `Google did not confirm whether it deleted ${c.email} (${gone.error}; then ${errMessage(e)}); the system checks again on the next try`,
+        );
+        break;
+      }
+      if (!still) {
+        forgetGoogleClient(c.email);
+        const freed = await settleFreedUser(
+          pool,
+          c.email,
+          c.domain,
+          new Date(),
+          `Google had no free seat for our admin, so ${c.email}, a user of the cancelled ${c.domain}, was deleted first (acting as ${actor}).`,
+        );
+        marks.freed.push(freed);
+        return { freed };
+      }
+      // Still there. Only a clear refusal (a legal hold, say) moves on to the next user;
+      // any other error is tried again on the next run, with this same user first.
+      if (!isClearRefusal(gone.status, gone.error)) {
+        problems.push(`Google did not delete ${c.email} (${gone.error}); the system tries again on the next try`);
+        break;
+      }
       logger.warn({ email: c.email, error: gone.error }, "could not delete a user to free a seat for our admin");
       refused.push(`${c.email} (${gone.error})`);
       continue;

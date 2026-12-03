@@ -24,10 +24,31 @@ export const prisma = new PrismaClient({
 prisma.$on("warn", (e) => logger.warn({ prisma: e }, "prisma warning"));
 prisma.$on("error", (e) => logger.error({ prisma: e }, "prisma error"));
 
-export async function refreshLicenseStatusView(): Promise<void> {
-  await prisma.$executeRawUnsafe(
-    `REFRESH MATERIALIZED VIEW CONCURRENTLY current_license_status`,
-  );
+// One refresh of the license view at a time per process. Every license sync asks for
+// one, and the worker runs 10 syncs at once (about 1,600 pools every 30 minutes), so the
+// refreshes used to queue up in Postgres, each holding a connection. A caller that asks
+// while a refresh runs shares the one run right after it. That refresh starts after the
+// caller asked, so the view then includes what the caller wrote.
+let refreshRunning: Promise<void> | null = null;
+let refreshNext: Promise<void> | null = null;
+
+export function refreshLicenseStatusView(): Promise<void> {
+  if (!refreshRunning) {
+    refreshRunning = prisma
+      .$executeRawUnsafe(`REFRESH MATERIALIZED VIEW CONCURRENTLY current_license_status`)
+      .then(() => undefined)
+      .finally(() => {
+        refreshRunning = null;
+      });
+    return refreshRunning;
+  }
+  refreshNext ??= refreshRunning
+    .catch(() => undefined)
+    .then(() => {
+      refreshNext = null;
+      return refreshLicenseStatusView();
+    });
+  return refreshNext;
 }
 
 export type CurrentLicenseStatusRow = {

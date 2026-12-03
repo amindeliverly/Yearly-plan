@@ -56,6 +56,9 @@ export interface TaskStep {
 
 const MAX_ATTEMPTS = 6; // genuine-error retries before a task hard-fails
 const RETRY_MS = 2 * 60 * 1000; // wait between retry sweeps
+// How long a domain removal waits for Google to stop counting the users deleted just
+// before it, before the refusal counts as a failed attempt.
+const USERS_SETTLING_MAX_MS = 60 * 60 * 1000;
 const STALE_RUNNING_MS = 15 * 60 * 1000; // a "running" task older than this is presumed crashed
 
 /** A new task's steps; a hand-back also carries the done guard entries for older versions. */
@@ -321,6 +324,19 @@ async function runStepUnsafe(key: string, ctx: StepContext): Promise<StepResult>
         // the pool's lock); a primary swap keeps its behaviour from before
         const handback = ctx.kind === "client_handback";
         const removal = await finalizeClientDomainRemoval(ctx.orderDomainId, { secureOperator: handback, lockPool: handback, ...(handback ? { actor: ctx.actor } : {}) });
+        if (!removal.removed && removal.usersSettling) {
+          // Google still counts the users deleted moments ago: wait, without using an
+          // attempt, for up to USERS_SETTLING_MAX_MS from the first such refusal.
+          const seen = typeof ctx.stepData?.usersSettlingSince === "string" ? Date.parse(ctx.stepData.usersSettlingSince) : NaN;
+          const since = Number.isFinite(seen) ? seen : Date.now();
+          if (Date.now() - since < USERS_SETTLING_MAX_MS) {
+            return {
+              status: "waiting",
+              message: `Google has not finished deleting the users of ${ctx.clientDomain ?? "the domain"} yet (this takes a few minutes after they are deleted), so it did not remove the domain; tried again shortly.`,
+              data: { ...(ctx.stepData ?? {}), usersSettlingSince: new Date(since).toISOString() },
+            };
+          }
+        }
         if (!removal.removed) return { status: "failed", message: removal.error ?? "domain removal failed" };
         if (removal.busy) {
           return { status: "waiting", message: "Domain removed; another job is changing who runs this pool right now, so making it available is tried again shortly" };

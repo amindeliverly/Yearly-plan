@@ -18,17 +18,19 @@ CREATE TRIGGER audit_logs_no_delete
   BEFORE DELETE ON audit_logs
   FOR EACH ROW EXECUTE FUNCTION prevent_audit_log_modification();
 
--- Materialized view: latest license snapshot per admin
+-- Materialized view: latest license snapshot per admin (one index entry per pool, not a
+-- sort of every snapshot; same definition as migration 20261203120000)
 DROP MATERIALIZED VIEW IF EXISTS current_license_status;
 CREATE MATERIALIZED VIEW current_license_status AS
-SELECT DISTINCT ON (admin_account_id)
-  admin_account_id,
-  snapshot_time,
-  total_licenses,
-  used_licenses,
-  free_licenses
-FROM license_snapshots
-ORDER BY admin_account_id, snapshot_time DESC;
+SELECT s.admin_account_id, s.snapshot_time, s.total_licenses, s.used_licenses, s.free_licenses
+FROM admin_accounts a
+CROSS JOIN LATERAL (
+  SELECT ls.admin_account_id, ls.snapshot_time, ls.total_licenses, ls.used_licenses, ls.free_licenses
+  FROM license_snapshots ls
+  WHERE ls.admin_account_id = a.id
+  ORDER BY ls.snapshot_time DESC
+  LIMIT 1
+) s;
 
 CREATE UNIQUE INDEX idx_current_license_status_admin
   ON current_license_status(admin_account_id);

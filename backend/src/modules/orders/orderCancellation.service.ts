@@ -43,6 +43,9 @@ interface ActorInfo {
   actorEmail?: string;
 }
 
+/** Google's refusal to remove a domain whose users were deleted moments ago (they still count for a few minutes). */
+const USERS_STILL_COUNTED = /user still exists in the domain/i;
+
 const POOL_BUSY =
   "Another job is working on this pool right now (users being placed, the pool being handed to or back from its client, or another cancel on it, maybe one this page sent a moment ago) and did not finish in time. Try again in a minute.";
 
@@ -688,7 +691,9 @@ async function cancelDomainNow(
   const removal = await finalizeClientDomainRemoval(od.id, { actor });
   if (!removal.removed) {
     throw new ConflictError(
-      `The users on ${od.domain} were removed, but Google did not remove the domain: ${removal.error}. Fix that in the Google Admin console, then cancel the domain again.`,
+      removal.usersSettling
+        ? `The users on ${od.domain} were removed, but Google has not finished deleting them yet (this takes a few minutes), so it did not remove the domain. Cancel ${od.domain} again in a few minutes.`
+        : `The users on ${od.domain} were removed, but Google did not remove the domain: ${removal.error}. Fix that in the Google Admin console, then cancel the domain again.`,
     );
   }
   // Removed, but the pool is kept off the market: securing our admin failed.
@@ -766,7 +771,7 @@ export async function removeDomainUsersForCancel(
 export async function finalizeClientDomainRemoval(
   orderDomainId: string,
   opts: SettleOptions = {},
-): Promise<{ removed: boolean; error?: string } & SettleResult> {
+): Promise<{ removed: boolean; error?: string; usersSettling?: boolean } & SettleResult> {
   const od = await prisma.orderDomain.findUnique({
     where: { id: orderDomainId },
     include: { adminAccount: true },
@@ -805,6 +810,10 @@ export async function finalizeClientDomainRemoval(
   } catch (err) {
     if (googleStatus(err) !== 404) {
       const error = [(err as Error).message ?? "domain delete failed", ...purge.errors].join("; ");
+      // Right after a domain's users are deleted, Google still counts them for a few
+      // minutes and refuses the removal ("A user still exists in the domain to be
+      // deleted"), although the purge found none left. That passes by itself.
+      const usersSettling = purge.errors.length === 0 && USERS_STILL_COUNTED.test((err as Error).message ?? "");
       logger.warn({ err, domain: od.domain }, "domain delete from admin failed");
       await prisma.orderDomain.update({
         where: { id: od.id },
@@ -817,7 +826,7 @@ export async function finalizeClientDomainRemoval(
         detail: error.slice(0, 300),
       });
       await refreshOrderStatus(od.orderId);
-      return { removed: false, error };
+      return { removed: false, error, ...(usersSettling ? { usersSettling: true } : {}) };
     }
   }
 

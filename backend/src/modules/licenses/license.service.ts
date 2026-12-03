@@ -150,8 +150,8 @@ async function syncThroughRunAs(adminId: string): Promise<SyncResult | "moved"> 
 
   // Refresh the materialized view so subsequent dashboard reads see fresh data.
   // We await this so the API response only returns once the dashboard will
-  // show updated values. It's fast (<100 ms) even at 1000 admins thanks to
-  // CONCURRENT refresh.
+  // show updated values. One index probe per pool (about 60 ms for 1,600 pools);
+  // syncs running at the same time share one refresh (refreshLicenseStatusView).
   await refreshLicenseStatusView().catch((err) =>
     logger.warn({ err }, "license view refresh failed after single sync"),
   );
