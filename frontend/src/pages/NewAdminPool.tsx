@@ -2,11 +2,49 @@ import { useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { admins } from "../api/endpoints";
+import type { PoolType, VerifyAdminResult } from "../api/types";
 import PageHeader from "../components/PageHeader";
-import StatusDot from "../components/StatusDot";
+import StatusDot, { DOT_CLASS } from "../components/StatusDot";
 
 const OPTIONAL = <span className="font-normal text-text-muted">(optional)</span>;
+/** A field a client's own workspace needs when its client cancels (the browser step). */
+const NEEDED_FOR_CANCEL = <span className="font-normal text-text-muted">(needed when the client cancels)</span>;
 const HELP = "mt-1.5 text-caption text-text-muted";
+
+/**
+ * The two pool types (lib/poolIdentity.ts), as staff choose one after Verify DWD: the
+ * title and one line on what the system then does with the pool.
+ */
+const POOL_TYPE_OPTIONS: Array<{ value: PoolType; name: string; title: string; detail: string }> = [
+  {
+    value: "ours",
+    name: "Ours",
+    title: "our own sub-domain, ready for a new client",
+    detail: "The workspace sits on one of our domains and holds only our admin.",
+  },
+  {
+    value: "client",
+    name: "Client A's workspace",
+    title: "bought on the client's own domain",
+    detail:
+      "The admin is the client's and the system works through it. The client's users, its admin included, and its domain are recorded under the pool's project.",
+  },
+];
+
+/** What Verify DWD answered, for the super-admin email it was asked about. */
+type VerifyState =
+  | (Pick<VerifyAdminResult, "customerId" | "customerDomain" | "detectedPoolType" | "poolTypeReason"> & {
+      ok: true;
+      email: string;
+    })
+  | { ok: false; email: string; error: string; hint?: string };
+
+/** Why picking against the detected type needs care: what each wrong pick would cause. */
+const AGAINST_DETECTED: Record<PoolType, string> = {
+  ours: "It was detected as a client's workspace. Pick Ours only if it sits on one of our domains and holds nothing of any client: an Ours pool is offered to new clients.",
+  client:
+    "It was detected as ours. Pick Client A's workspace only if it was bought on a client's own domain and this admin is the client's.",
+};
 
 export default function NewAdminPool() {
   const navigate = useNavigate();
@@ -23,29 +61,43 @@ export default function NewAdminPool() {
     recoveryEmail: "",
     totalLicenses: 20,
   });
-  const [verifyResult, setVerifyResult] = useState<
-    { ok: true; customerId?: string; customerDomain?: string }
-    | { ok: false; error: string; hint?: string }
-    | null
-  >(null);
+  const [verifyState, setVerifyState] = useState<VerifyState | null>(null);
+  // Chosen after Verify DWD, preselected from the detected type. null: not chosen, and the
+  // server decides from the admin's domain when the pool is created.
+  const [poolType, setPoolType] = useState<PoolType | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Only an answer about the email in the field counts: one that comes back after the email
+  // was changed is about another workspace, and so is its pool type.
+  const verifyResult = verifyState && verifyState.email === form.impersonationEmail ? verifyState : null;
+  const chosenType = verifyResult?.ok ? poolType : null;
 
   const verify = useMutation({
-    mutationFn: () => admins.verify(form.impersonationEmail),
-    onSuccess: (data) => {
-      setVerifyResult(data as never);
-      if (data.ok) {
-        // Auto-fill primary email + a default display name (domain is derived from the email)
-        setForm((f) => ({
-          ...f,
-          primaryEmail: f.primaryEmail || f.impersonationEmail,
-          displayName: f.displayName || `Pool — ${data.customerDomain ?? f.impersonationEmail}`,
-        }));
+    mutationFn: (email: string) => admins.verify(email),
+    onSuccess: (data, email) => {
+      if (!data.ok) {
+        setVerifyState({ ok: false, email, error: data.error ?? "Verification failed", hint: data.hint });
+        return;
       }
+      setVerifyState({
+        ok: true,
+        email,
+        customerId: data.customerId,
+        customerDomain: data.customerDomain,
+        detectedPoolType: data.detectedPoolType,
+        poolTypeReason: data.poolTypeReason,
+      });
+      setPoolType(data.detectedPoolType ?? null);
+      // Auto-fill primary email + a default display name (domain is derived from the email)
+      setForm((f) => ({
+        ...f,
+        primaryEmail: f.primaryEmail || email,
+        displayName: f.displayName || `Pool — ${data.customerDomain ?? email}`,
+      }));
     },
-    onError: (err: { response?: { data?: { error?: string; hint?: string } }; message: string }) => {
-      setVerifyResult({
+    onError: (err: { response?: { data?: { error?: string; hint?: string } }; message: string }, email) => {
+      setVerifyState({
         ok: false,
+        email,
         error: err.response?.data?.error ?? err.message,
         hint: err.response?.data?.hint,
       });
@@ -65,6 +117,8 @@ export default function NewAdminPool() {
         adminCreatedAt: form.adminCreatedAt || undefined,
         recoveryEmail: form.recoveryEmail.trim() || undefined,
         totalLicenses: Number(form.totalLicenses),
+        // Only a type chosen for the verified admin; left out, the server detects it.
+        ...(chosenType ? { poolType: chosenType } : {}),
       }),
     onSuccess: async (admin) => {
       try {
@@ -93,7 +147,7 @@ export default function NewAdminPool() {
       <PageHeader
         back={{ to: "/admin-pools", label: "Admin pools" }}
         title="Add admin pool"
-        subtitle="Verify the workspace's super admin first; the other fields fill in from Google"
+        subtitle="Verify the workspace's super admin first; its pool type and the other fields are filled in for you"
       />
 
       <form onSubmit={onSubmit} className="flex flex-col gap-4">
@@ -124,14 +178,16 @@ export default function NewAdminPool() {
                 value={form.impersonationEmail}
                 onChange={(e) => {
                   setForm({ ...form, impersonationEmail: e.target.value });
-                  setVerifyResult(null);
+                  // a type is chosen for the verified admin only
+                  setVerifyState(null);
+                  setPoolType(null);
                 }}
               />
               <button
                 type="button"
                 className="btn-secondary"
                 disabled={!form.impersonationEmail || verify.isPending}
-                onClick={() => verify.mutate()}
+                onClick={() => verify.mutate(form.impersonationEmail)}
               >
                 {verify.isPending ? "Verifying…" : "Verify DWD"}
               </button>
@@ -146,6 +202,14 @@ export default function NewAdminPool() {
                   . The fields below were filled in.
                 </div>
               </div>
+            )}
+            {verifyResult?.ok && (
+              <PoolTypeChoice
+                value={poolType}
+                detected={verifyResult.detectedPoolType ?? null}
+                reason={verifyResult.poolTypeReason ?? null}
+                onChange={setPoolType}
+              />
             )}
             {verifyResult && !verifyResult.ok && (
               <div className="mt-3 rounded-lg border border-danger/20 bg-danger-bg px-3 py-2.5">
@@ -256,8 +320,11 @@ export default function NewAdminPool() {
                 onChange={(e) => setForm({ ...form, totalLicenses: Number(e.target.value) })}
               />
               <p className={HELP}>
-                Seats bought for this workspace. After saving, the system reads it in Google and records
-                the users already in it; the rest are free.
+                {chosenType === "ours"
+                  ? "Seats bought for this workspace. Our admin's seat counts as free: it is freed when a client comes."
+                  : chosenType === "client"
+                    ? "Seats bought for this workspace. After saving, the system reads it in Google and records the client's users, its admin included; the rest are free."
+                    : "Seats bought for this workspace. After saving, the system reads it in Google and records the users already in it; the rest are free."}
               </p>
             </div>
             <div>
@@ -278,7 +345,7 @@ export default function NewAdminPool() {
           <div className="grid grid-cols-2 gap-4">
             <div>
               <label htmlFor="np-password" className="label">
-                Password {OPTIONAL}
+                Password {chosenType === "client" ? NEEDED_FOR_CANCEL : OPTIONAL}
               </label>
               <input
                 id="np-password"
@@ -289,11 +356,15 @@ export default function NewAdminPool() {
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
               />
-              <p className={HELP}>Stored for reference; only admins and super admins can reveal it</p>
+              <p className={HELP}>
+                {chosenType === "client"
+                  ? "The system signs in as this admin to make our sub-domain primary. Only admins and super admins can reveal it."
+                  : "Stored for reference; only admins and super admins can reveal it"}
+              </p>
             </div>
             <div>
               <label htmlFor="np-recovery" className="label">
-                Recovery email {OPTIONAL}
+                Recovery email {chosenType === "client" ? NEEDED_FOR_CANCEL : OPTIONAL}
               </label>
               <input
                 id="np-recovery"
@@ -305,7 +376,7 @@ export default function NewAdminPool() {
                 onChange={(e) => setForm({ ...form, recoveryEmail: e.target.value })}
               />
               <p className={HELP}>
-                Google may ask for it when our admin signs in during a primary-domain swap
+                Google may ask for it when the system signs in as this admin to change the primary domain
               </p>
             </div>
           </div>
@@ -322,5 +393,73 @@ export default function NewAdminPool() {
         </div>
       </form>
     </div>
+  );
+}
+
+/**
+ * "Pool type", shown once Verify DWD works: preselected from the type the server
+ * detected, with its reason as a hint. A pick against the detected type says what it causes.
+ */
+function PoolTypeChoice({
+  value,
+  detected,
+  reason,
+  onChange,
+}: {
+  value: PoolType | null;
+  detected: PoolType | null;
+  reason: string | null;
+  onChange: (next: PoolType) => void;
+}) {
+  const against = detected !== null && value !== null && value !== detected;
+  let hint: string;
+  if (detected === null) {
+    hint = "Not detected. Pick one, or leave it and the system decides from the admin's domain.";
+  } else if (reason) {
+    hint = `Detected: ${reason}`;
+  } else {
+    hint = `Detected as ${detected === "ours" ? "ours" : "a client's workspace"} from the admin's domain`;
+  }
+  return (
+    <fieldset className="mt-5">
+      <legend className="label">Pool type</legend>
+      <div className="grid gap-2 sm:grid-cols-2">
+        {POOL_TYPE_OPTIONS.map((o) => {
+          const checked = value === o.value;
+          return (
+            <label
+              key={o.value}
+              className={`flex cursor-pointer items-start gap-2.5 rounded-lg border px-3 py-2.5 transition-colors duration-150 ease-out ${
+                checked ? "border-brand-primary bg-brand-soft" : "border-border-base hover:border-border-strong"
+              }`}
+            >
+              <input
+                type="radio"
+                name="np-pool-type"
+                value={o.value}
+                checked={checked}
+                onChange={() => onChange(o.value)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-brand-primary"
+              />
+              <span className="min-w-0">
+                <span className="block text-body text-text-primary">
+                  <span className="font-medium">{o.name}</span>: {o.title}
+                </span>
+                <span className="mt-0.5 block text-caption text-text-muted">{o.detail}</span>
+              </span>
+            </label>
+          );
+        })}
+      </div>
+      <p className={`${HELP} break-words`}>{hint}</p>
+      {against && (
+        <p role="status" className="mt-1.5 flex items-start gap-2 text-caption text-status-warning-text">
+          <span className="flex h-4 shrink-0 items-center" aria-hidden>
+            <span className={`h-1.5 w-1.5 rounded-full ${DOT_CLASS.warning}`} />
+          </span>
+          {AGAINST_DETECTED[value]}
+        </p>
+      )}
+    </fieldset>
   );
 }

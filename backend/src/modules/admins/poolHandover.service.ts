@@ -14,6 +14,7 @@ import {
   classifyAccessError,
   googleStatus,
   isOnDomain,
+  isRecycledPool,
   isRunAsEmail,
   operatorOnSubdomain,
   recycledSubdomain,
@@ -43,6 +44,13 @@ import {
 // account staff made by hand after the system asked for one (Google's creationTime shows
 // it); a way-in is deleted once our operator is back, or only made a regular user while
 // the client keeps other domains on the pool.
+//
+// Recycle (the "bring_operator" step of a pool_recycle migration task, the cancel of a
+// client's own workspace): the same as the hand-back's first step, on the sub-domain the
+// task added and made primary, at <local part of the client's admin>@<sub>. The switch
+// also stores the sub-domain on the pool (placeholderDomain, and as its domain, with our
+// admin as its primary email): from then on it is a recycled pool of ours. Only then are
+// the client's users and domains removed.
 //
 // Every change of who runs a pool happens under a per-pool lock, so a placement, a
 // hand-back and a cancel never interleave on one pool.
@@ -111,13 +119,14 @@ export interface InFlightTask {
 /**
  * The migration task still working on this pool, or null: one queued, running or
  * waiting (preferred), else one that failed while its domain is still being cancelled
- * (staff retries it). No hand-over may happen meanwhile: a hand-back is bringing our
- * admin back, and a primary swap needs our admin in charge to finish.
+ * (staff retries it; a pool recycle: any domain it set out to remove, orderDomainIds).
+ * No hand-over may happen meanwhile: a hand-back is bringing our admin back, and a
+ * primary swap or a recycle needs our admin in charge to finish.
  */
 export async function migrationInFlightTask(adminAccountId: string): Promise<InFlightTask | null> {
   const tasks = await prisma.migrationTask.findMany({
     where: { adminAccountId, status: { in: ["pending", "running", "waiting", "failed"] } },
-    select: { id: true, status: true, steps: true, orderDomainId: true, clientDomain: true },
+    select: { id: true, status: true, steps: true, orderDomainId: true, orderDomainIds: true, clientDomain: true },
     orderBy: { createdAt: "asc" },
   });
   const view = (t: (typeof tasks)[number]): InFlightTask => ({
@@ -129,12 +138,13 @@ export async function migrationInFlightTask(adminAccountId: string): Promise<InF
   const open = tasks.find((t) => t.status !== "failed");
   if (open) return view(open);
   for (const t of tasks) {
-    if (!t.orderDomainId) continue;
-    const od = await prisma.orderDomain.findUnique({
-      where: { id: t.orderDomainId },
-      select: { status: true, removedAt: true },
+    const ids = [...new Set([...(t.orderDomainId ? [t.orderDomainId] : []), ...(t.orderDomainIds ?? [])])];
+    if (ids.length === 0) continue;
+    const cancelling = await prisma.orderDomain.findFirst({
+      where: { id: { in: ids }, status: "cancelling", removedAt: null },
+      select: { id: true },
     });
-    if (od && od.status === "cancelling" && !od.removedAt) return view(t);
+    if (cancelling) return view(t);
   }
   return null;
 }
@@ -256,7 +266,7 @@ async function googleIdAs(actAs: string, email: string): Promise<string | null> 
  * without admin rights is deleted straight away). An account already gone counts as
  * deleted (`missing`).
  */
-async function deleteAccount(
+export async function deleteAccount(
   actAs: string,
   email: string,
   opts: { demote?: boolean } = {},
@@ -291,8 +301,8 @@ async function deleteAccount(
  *     cleared once Google confirms the delete (or no longer has that account)
  *   a hand-over is due — our operator runs a pool the client holds (sweepRecycledPools)
  */
-export const HANDOVER_WAIT_EVENTS = ["client_admin_waiting", "operator_handed_over", "operator_restored", "handover_reverted", "pool_available"];
-export const LEFTOVER_EVENTS = ["operator_remove_failed", "operator_removed", "operator_handed_over", "operator_restored", "handover_reverted"];
+export const HANDOVER_WAIT_EVENTS = ["client_admin_waiting", "operator_handed_over", "operator_restored", "operator_created", "handover_reverted", "pool_available"];
+export const LEFTOVER_EVENTS = ["operator_remove_failed", "operator_removed", "operator_handed_over", "operator_restored", "operator_created", "handover_reverted"];
 
 /** Order statuses that end an order (CLOSED_ORDER_STATUSES in orderProvisioningEngine.ts). */
 const CLOSED_ORDERS = ["cancelled", "deleted"] as const;
@@ -744,12 +754,47 @@ export async function restoreOperator(adminAccountId: string, ctx: RestoreContex
   return locked.value;
 }
 
-async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext): Promise<HandbackStepResult> {
+/**
+ * The "bring_operator" step of a pool recycle (see the file header): a fresh admin of
+ * ours on `sub`, created acting as the client's admin, made super admin, and switched to
+ * once the system can act through it. "waiting" (no attempt used) while Google is still
+ * setting the account up (DWD refuses a new account for a few minutes), while Google has
+ * not released the seat of the user deleted to free one, or while another job works on
+ * the pool.
+ */
+export async function bringOperatorForRecycle(
+  adminAccountId: string,
+  ctx: RestoreContext & { sub: string },
+): Promise<HandbackStepResult> {
+  const kept = readKept(ctx.data);
+  const keep =
+    kept.operator || kept.stone
+      ? { ...(kept.operator ? { operator: kept.operator } : {}), ...(kept.stone ? { stone: kept.stone } : {}) }
+      : undefined;
+  const locked = await withPoolLock(adminAccountId, () => restoreOperatorLocked(adminAccountId, ctx, { sub: norm(ctx.sub) }));
+  if (!locked.acquired) {
+    return { status: "waiting", message: "Another job is changing who runs this pool right now; trying again shortly", data: keep };
+  }
+  return locked.value;
+}
+
+/** A pool recycle's step (bringOperatorForRecycle): our sub-domain, not on the pool row until the switch. */
+interface RecycleMode {
+  sub: string;
+}
+
+async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext, recycle?: RecycleMode): Promise<HandbackStepResult> {
   const pool = await prisma.adminAccount.findUnique({ where: { id: adminAccountId } });
   if (!pool) return { status: "failed", message: "Pool not found" };
-  const sub = recycledSubdomain(pool);
+  const sub = recycle ? recycle.sub : recycledSubdomain(pool);
   if (!sub) {
     return { status: "failed", message: "This pool has no system sub-domain, so there is no admin of ours to bring back" };
+  }
+  if (recycle && isRecycledPool(pool) && recycledSubdomain(pool) !== sub) {
+    return {
+      status: "failed",
+      message: `This pool already has another sub-domain of ours (${recycledSubdomain(pool)}), not ${sub}. Check the pool's history before pressing Retry.`,
+    };
   }
   const kept = readKept(ctx.data);
   const rec = kept.operator && isOnDomain(kept.operator.email, sub) ? kept.operator : null;
@@ -764,8 +809,14 @@ async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext
   }
 
   const clientAdmin = norm(pool.impersonationEmail);
-  const preferred =
-    pool.placeholderEmail && isOnDomain(pool.placeholderEmail, sub) ? norm(pool.placeholderEmail) : `admin@${sub}`;
+  // A recycle names our admin after the client's admin it replaces (admin@client.com ->
+  // admin@<sub>); a hand-back brings our operator back at its own address.
+  const preferred = recycle
+    ? `${clientAdmin.split("@")[0] || "admin"}@${sub}`
+    : pool.placeholderEmail && isOnDomain(pool.placeholderEmail, sub)
+      ? norm(pool.placeholderEmail)
+      : `admin@${sub}`;
+  const purpose = recycle ? "create our admin" : "bring our admin back";
 
   // 1. The account an earlier run of this hand-back created, once the system can act
   //    through it (and it is still that very account).
@@ -776,7 +827,7 @@ async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext
     } catch (e) {
       return { status: "waiting", message: errMessage(e), data: { operator: rec, ...(kept.stone ? { stone: kept.stone } : {}) } };
     }
-    if (recId === rec.googleUserId) return switchToOperator(pool, rec, kept.stone);
+    if (recId === rec.googleUserId) return switchToOperator(pool, rec, kept.stone, "", null, recycle);
   }
 
   // 2. Who the system acts through meanwhile: the client's admin; when Google says it can
@@ -790,7 +841,7 @@ async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext
   if (!client.ok) {
     if (!ACCESS_PROBLEMS.includes(client.status)) {
       // a call that failed says nothing about the client's admin: no way-in is looked for
-      return lostAccess(pool, clientAdmin, client, preferred, rec, kept.stone);
+      return lostAccess(pool, clientAdmin, client, preferred, rec, kept.stone, sub, purpose);
     }
     const other = await workingRecordedClientAdmin(pool, clientAdmin);
     if (other) {
@@ -799,7 +850,7 @@ async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext
       via = `The client's admin ${clientAdmin} no longer works (${LOST_ACCESS[client.status] ?? client.status}), so the system works through the client's other admin ${other}. `;
     } else {
       const found = await findStone(pool, [rec?.email, stone, ...wayInAddresses(preferred, sub)], rec);
-      if (!found) return lostAccess(pool, clientAdmin, client, preferred, rec, kept.stone);
+      if (!found) return lostAccess(pool, clientAdmin, client, preferred, rec, kept.stone, sub, purpose);
       actor = found;
       stone = found;
     }
@@ -820,7 +871,7 @@ async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext
   if (existing) {
     fresh = existing;
   } else {
-    const made = await createFreshOperator(pool, actor, stone, preferred, sub, ctx.clientDomain ?? null);
+    const made = await createFreshOperator(pool, actor, stone, preferred, sub, ctx.clientDomain ?? null, !!recycle);
     // "waiting": Google has not released the seat this hand-back freed yet (no attempt used)
     if (!made.ok) return { status: made.status, message: `${via}${made.message}`.slice(0, 1000), data: stone ? { stone } : undefined };
     fresh = made.account;
@@ -862,7 +913,7 @@ async function restoreOperatorLocked(adminAccountId: string, ctx: RestoreContext
   }
 
   // 6. Switch.
-  return switchToOperator(pool, fresh, stone, note, actor);
+  return switchToOperator(pool, fresh, stone, note, actor, recycle);
 }
 
 /**
@@ -972,6 +1023,8 @@ async function lostAccess(
   preferred: string,
   rec: OperatorRecord | null,
   stone: string | null = null,
+  sub: string | null = recycledSubdomain(pool),
+  purpose = "bring our admin back",
 ): Promise<HandbackStepResult> {
   const data = rec || stone ? { ...(rec ? { operator: rec } : {}), ...(stone ? { stone } : {}) } : undefined;
   if (!ACCESS_PROBLEMS.includes(client.status)) {
@@ -981,7 +1034,6 @@ async function lostAccess(
       data,
     };
   }
-  const sub = recycledSubdomain(pool);
   const alt = sub && norm(preferred) !== `admin@${sub}` ? ` (if an account is already there, use admin@${sub} instead)` : "";
   const fix =
     client.status === "dwd_missing"
@@ -989,7 +1041,7 @@ async function lostAccess(
       : `Fix it by hand: give the client's admin its super admin role back, or create ${preferred} as a new super admin in this workspace's Google Admin console${alt}; the system uses it once to create a fresh admin of its own, then deletes it. Only an account made after this message counts. Then press Retry on this task.`;
   const message =
     `The system can no longer act through the client's admin ${clientAdmin} ` +
-    `(${LOST_ACCESS[client.status] ?? client.status}: ${client.message}), so it can't bring our admin back. ${fix}`;
+    `(${LOST_ACCESS[client.status] ?? client.status}: ${client.message}), so it can't ${purpose}. ${fix}`;
   await recordPoolEventOnce({
     adminAccountId: pool.id,
     eventType: "operator_restore_failed",
@@ -1025,8 +1077,11 @@ function noFreeSeat(e: unknown): boolean {
 const OPERATOR_CREATING = "operator_creating";
 const SEAT_FREEING = "seat_freeing";
 const SEAT_FREED = "seat_freed";
-/** A client's tenure starts with a hand-over; its hand-back ends with a restore. */
-const TENURE_BOUNDARIES = ["operator_handed_over", "operator_restored"];
+/**
+ * A client's tenure starts with a hand-over; its hand-back ends with a restore, and a
+ * pool recycle ends a client's own workspace with our admin created (operator_created).
+ */
+const TENURE_BOUNDARIES = ["operator_handed_over", "operator_restored", "operator_created"];
 /** externalIds customType of the mark on an account a hand-back created. */
 const HANDBACK_MARK = "alms-handback";
 /** How long a hand-back waits for Google to release the seat of the user it deleted. */
@@ -1133,6 +1188,7 @@ async function createFreshOperator(
   preferred: string,
   sub: string,
   clientDomain: string | null,
+  recycle = false,
 ): Promise<FreshOperatorResult> {
   const failed = (message: string): FreshOperatorResult => ({
     ok: false,
@@ -1160,7 +1216,7 @@ async function createFreshOperator(
   }
 
   // 1. An account an earlier try of this hand-back created.
-  const own = await adoptOwnOperator(pool, actor, marks);
+  const own = await adoptOwnOperator(pool, actor, marks, recycle);
   if (own.kind === "error") return failed(own.message);
   if (own.kind === "found") return { ok: true, account: own.account, note: own.note + freedNote(marks) };
 
@@ -1207,7 +1263,7 @@ async function createFreshOperator(
       }
     }
     for (let attempt = 0; attempt < 2; attempt++) {
-      const made = await insertOperator(pool, actor, email, marks, leftAlone);
+      const made = await insertOperator(pool, actor, email, marks, leftAlone, recycle);
       if (made.kind === "created") {
         const moved =
           leftAlone.length > 0
@@ -1243,6 +1299,7 @@ async function adoptOwnOperator(
   pool: AdminAccount,
   actor: string,
   marks: HandbackMarks,
+  recycle = false,
 ): Promise<{ kind: "none" } | { kind: "found"; account: OperatorRecord; note: string } | { kind: "error"; message: string }> {
   for (const email of [...new Set(marks.creating.map((m) => m.email))].reverse()) {
     let account: admin_directory_v1.Schema$User | null;
@@ -1252,7 +1309,9 @@ async function adoptOwnOperator(
       return { kind: "error", message: `Could not look up ${email}: ${errMessage(e)}` };
     }
     if (!account?.id || !carriesOwnMark(account, email, marks.creating)) continue;
-    // its password was saved in the same write as its id; otherwise it is not known (the switch sets one)
+    // its password was saved in the same write as its id; otherwise it is not known (the switch sets one).
+    // A recycle keeps the pool's password (the client's admin's, which the browser signs
+    // in with) until the switch.
     const passwordSaved = pool.operatorGoogleId === account.id && norm(pool.placeholderEmail ?? "") === email;
     try {
       await prisma.adminAccount.update({
@@ -1261,7 +1320,7 @@ async function adoptOwnOperator(
           placeholderEmail: email,
           operatorGoogleId: account.id,
           operatorRemovalPending: false,
-          ...(passwordSaved ? {} : { password: null }),
+          ...(passwordSaved || recycle ? {} : { password: null }),
         },
       });
     } catch (e) {
@@ -1295,6 +1354,7 @@ async function insertOperator(
   email: string,
   marks: HandbackMarks,
   leftAlone: string[] = [],
+  recycle = false,
 ): Promise<InsertOutcome> {
   let mark = marks.creating.find((m) => m.email === email);
   if (!mark) {
@@ -1305,7 +1365,9 @@ async function insertOperator(
         OPERATOR_CREATING,
         email,
         null,
-        `Creating our admin ${email} (acting as ${actor}) to bring it back for the cancel${why}.`,
+        recycle
+          ? `Creating our admin ${email} (acting as ${actor}) to take over the client's workspace for the recycle${why}.`
+          : `Creating our admin ${email} (acting as ${actor}) to bring it back for the cancel${why}.`,
       );
     } catch (e) {
       return {
@@ -1373,11 +1435,18 @@ async function insertOperator(
   if (!googleUserId) {
     return { kind: "failed", message: `Google created ${email} but did not return its id; the system picks it up on the next try` };
   }
-  // Saved once Google has it, so the stored password always belongs to this account.
+  // Saved once Google has it, so the stored password always belongs to this account. A
+  // recycle keeps the pool's password (the client's admin's) until the switch, which
+  // gives our admin a new one anyway.
   try {
     await prisma.adminAccount.update({
       where: { id: pool.id },
-      data: { placeholderEmail: email, password: knownPassword, operatorGoogleId: googleUserId, operatorRemovalPending: false },
+      data: {
+        placeholderEmail: email,
+        ...(recycle ? {} : { password: knownPassword }),
+        operatorGoogleId: googleUserId,
+        operatorRemovalPending: false,
+      },
     });
   } catch (e) {
     return {
@@ -1713,6 +1782,7 @@ async function switchToOperator(
   stone: string | null,
   note = "",
   actor: string | null = null,
+  recycle?: RecycleMode,
 ): Promise<HandbackStepResult> {
   const data = { operator: fresh, ...(stone ? { stone } : {}) };
   const password = generateTemporaryPassword();
@@ -1756,6 +1826,19 @@ async function switchToOperator(
   }
   const extras = await removeOwnExtras(pool, fresh);
   const clientAdmin = pool.impersonationEmail;
+  // A recycle: the pool stops carrying the client's identity. Its domain and primary email
+  // become our sub-domain (the workspace primary now) and our admin, so the client's
+  // domain and admin are free to be added again as a new pool, and the domain is never
+  // taken for this pool's own. (Both are unique: kept as they are in the odd case another
+  // pool already holds one of them.)
+  const identity =
+    recycle &&
+    !(await prisma.adminAccount.findFirst({
+      where: { id: { not: pool.id }, OR: [{ domain: recycle.sub }, { primaryEmail: fresh.email }] },
+      select: { id: true },
+    }))
+      ? { domain: recycle.sub, primaryEmail: fresh.email }
+      : {};
   // The switch, as a compare-and-set on who runs the pool: it also clears a pending
   // removal, which must never name our fresh operator.
   await assertPoolLockHeld(pool.id);
@@ -1769,23 +1852,36 @@ async function switchToOperator(
       consolePassword: null,
       operatorGoogleId: fresh.googleUserId,
       operatorRemovalPending: false,
+      // a recycle: the sub-domain is the pool's from now on (a recycled pool of ours), and
+      // the recovery email kept for signing in as the client's admin is no use any more
+      ...(recycle ? { placeholderDomain: recycle.sub, recoveryEmail: null, ...identity } : {}),
     },
   });
   if (switched.count === 0) {
     return { status: "waiting", message: `${note}The pool changed while our admin was being brought back; trying again shortly`, data };
   }
   forgetGoogleClient(fresh.email);
-  await recordPoolEvent({
-    adminAccountId: pool.id,
-    eventType: "operator_restored",
-    adminEmail: fresh.email,
-    detail: `Our admin ${fresh.email} is back as super admin; the system works through it again instead of the client's admin ${clientAdmin}. The client's users and domain are removed next.`,
-  });
+  await recordPoolEvent(
+    recycle
+      ? {
+          adminAccountId: pool.id,
+          eventType: "operator_created",
+          adminEmail: fresh.email,
+          detail: `Our admin ${fresh.email} is created on ${recycle.sub} as super admin; the system works through it now instead of the client's admin ${clientAdmin}. Every user of the client (its admin too) and the client's domains are removed next.`,
+        }
+      : {
+          adminAccountId: pool.id,
+          eventType: "operator_restored",
+          adminEmail: fresh.email,
+          detail: `Our admin ${fresh.email} is back as super admin; the system works through it again instead of the client's admin ${clientAdmin}. The client's users and domain are removed next.`,
+        },
+  );
   let after = extras + recoveryNote;
   if (stone && stone !== fresh.email) {
     after += await removeWayIn({ ...pool, impersonationEmail: fresh.email, consoleEmail: fresh.email }, fresh.email, stone);
   }
-  return { status: "done", message: `${note}Our admin ${fresh.email} is back in charge.${after}`.slice(0, 1000), data };
+  const inCharge = recycle ? `Our admin ${fresh.email} is created and in charge.` : `Our admin ${fresh.email} is back in charge.`;
+  return { status: "done", message: `${note}${inCharge}${after}`.slice(0, 1000), data };
 }
 
 /**

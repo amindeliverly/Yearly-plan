@@ -12,6 +12,7 @@ import {
   type ListedAccount,
   type PoolIdentity,
 } from "../admins/poolOperator.js";
+import { READY_FOR_NEW_CLIENT_SQL } from "../admins/poolSql.js";
 
 /**
  * The order domains of any client on a pool that are not cancelled or removed, as far
@@ -34,7 +35,11 @@ export async function liveOrderDomainsForSeats(pool: PoolIdentity & { id: string
  *                more seats; see takesSoldSeat). While a client is placed or cancelled
  *                our operator holds a real seat; once the client holds a recycled pool
  *                our operator is deleted, so this is the client's users.
- *   otherUsers — the client's users: every account that is not ours
+ *   otherUsers — the client's users: every account that is not ours (on a client pool the
+ *                client's admin the system runs through is one of them)
+ *   storedOtherUsers — what the sync stores as the pool's user count (countSeats: a
+ *                legacy pool's stored count leaves the account it runs through out, as
+ *                before rule 9)
  * opts.liveOrderDomains: the pool's live order domains (liveOrderDomainsForSeats); left
  * out, Google's accounts and the idle flag alone decide whether the pool is idle.
  * Google ids are read too: an account at our operator's address counts as ours only with
@@ -48,7 +53,7 @@ export async function liveOrderDomainsForSeats(pool: PoolIdentity & { id: string
 export async function fetchUsedLicenseCount(
   pool: PoolIdentity,
   opts: { liveOrderDomains?: number } = {},
-): Promise<{ accounts: number; used: number; otherUsers: number; source: "google_directory" }> {
+): Promise<{ accounts: number; used: number; otherUsers: number; storedOtherUsers: number; source: "google_directory" }> {
   const listed: ListedAccount[] = [];
   let pageToken: string | undefined;
   do {
@@ -63,8 +68,8 @@ export async function fetchUsedLicenseCount(
     for (const u of res.data.users ?? []) listed.push({ email: u.primaryEmail, id: u.id });
     pageToken = res.data.nextPageToken ?? undefined;
   } while (pageToken);
-  const { accounts, used, otherUsers } = countSeats(pool, listed, opts.liveOrderDomains ?? 0);
-  return { accounts, used, otherUsers, source: "google_directory" };
+  const { accounts, used, otherUsers, storedOtherUsers } = countSeats(pool, listed, opts.liveOrderDomains ?? 0);
+  return { accounts, used, otherUsers, storedOtherUsers, source: "google_directory" };
 }
 
 type SyncResult = {
@@ -129,7 +134,8 @@ async function syncThroughRunAs(adminId: string): Promise<SyncResult | "moved"> 
           accessStatus: "ok",
           accessCheckedAt: now,
           accessError: null,
-          workspaceUserCount: counted.otherUsers,
+          // a legacy pool's stored count stays as it was before rule 9 (storedAsOurs)
+          workspaceUserCount: counted.storedOtherUsers,
         },
       });
       if (r.count === 0) return false;
@@ -189,12 +195,25 @@ export async function getLicenseSnapshotHistory(adminId: string, limit = 50) {
   });
 }
 
+/**
+ * Seat totals for the License inventory. A free seat is not always for sale: one pool
+ * holds one client, so seats a client holds but doesn't use (a 5-seat pool with 3 users)
+ * are never offered to another client, and old-style pools take no new client at all.
+ * So the totals split free seats in two:
+ * - freeForNewClients: every seat of the pools New Order offers a new domain
+ *   (READY_FOR_NEW_CLIENT_SQL). Each such pool holds only our admin, whose seat is
+ *   freed when the client comes, so all its purchased seats are for sale.
+ * - unusedNotForSale: free seats in every other pool.
+ */
 export async function getLicenseSummary() {
   const rows = await prisma.$queryRaw<Array<{
     total_admins: bigint;
     total_capacity: bigint;
     total_used: bigint;
     total_free: bigint;
+    ready_pools: bigint;
+    free_for_new_clients: bigint;
+    unused_not_for_sale: bigint;
     critical: bigint;
     low: bigint;
     healthy: bigint;
@@ -204,11 +223,15 @@ export async function getLicenseSummary() {
       COALESCE(SUM(s.total_licenses), 0)::bigint AS total_capacity,
       COALESCE(SUM(s.used_licenses), 0)::bigint AS total_used,
       COALESCE(SUM(s.free_licenses), 0)::bigint AS total_free,
+      COUNT(*) FILTER (WHERE r.ready)::bigint AS ready_pools,
+      COALESCE(SUM(a.total_licenses) FILTER (WHERE r.ready), 0)::bigint AS free_for_new_clients,
+      COALESCE(SUM(s.free_licenses) FILTER (WHERE NOT r.ready), 0)::bigint AS unused_not_for_sale,
       COUNT(*) FILTER (WHERE s.free_licenses <= 2)::bigint AS critical,
       COUNT(*) FILTER (WHERE s.free_licenses BETWEEN 3 AND 5)::bigint AS low,
       COUNT(*) FILTER (WHERE s.free_licenses >= 6)::bigint AS healthy
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
+    CROSS JOIN LATERAL (SELECT COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false) AS ready) r
     WHERE a.status = 'active'
   `;
 
@@ -218,6 +241,9 @@ export async function getLicenseSummary() {
     totalCapacity: Number(r.total_capacity),
     totalUsed: Number(r.total_used),
     totalFree: Number(r.total_free),
+    readyPools: Number(r.ready_pools),
+    freeForNewClients: Number(r.free_for_new_clients),
+    unusedNotForSale: Number(r.unused_not_for_sale),
     critical: Number(r.critical),
     low: Number(r.low),
     healthy: Number(r.healthy),

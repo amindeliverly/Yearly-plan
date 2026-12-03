@@ -11,7 +11,7 @@ import {
 } from "../modules/licenses/license.service.js";
 import { auditPool, type PoolAuditJobData } from "../modules/poolAudit/poolAudit.service.js";
 import { adoptPools } from "../modules/poolAudit/adopt.service.js";
-import { ACCESS_PROBLEMS } from "../modules/admins/poolOperator.js";
+import { ACCESS_PROBLEMS, isRecycledPool } from "../modules/admins/poolOperator.js";
 import { licenseSyncQueue, QUEUE_NAMES } from "../lib/queues.js";
 
 const worker = new Worker(
@@ -54,8 +54,10 @@ const auditWorker = new Worker(
     const result = { accessStatus: r.accessStatus, userCount: r.userCount };
     if (!importAfter) return result;
 
-    // A pool just added: record the users already in it as its client order
-    // (already paid), so its seats and records match Google from day one.
+    // A pool just added: a client's own workspace has the users already in it recorded
+    // as its client order (already paid), its admin too (rule 9), so its seats and records
+    // match Google from day one. A pool of ours has nothing to record: the audit above
+    // marked it available if it holds nothing but our admin (confirmAddedPoolEmpty).
     if (r.accessStatus === "error") {
       // A passing failure (network, quota): retry the job.
       throw new Error(`import after add: Google could not be read: ${r.accessError ?? "unknown error"}`);
@@ -64,20 +66,30 @@ const auditWorker = new Worker(
       logger.warn({ adminAccountId, accessStatus: r.accessStatus }, "import after add skipped: no API access");
       return { ...result, imported: 0 };
     }
-    if (!r.userCount) {
-      logger.info({ adminAccountId }, "import after add: no users besides our admin, nothing to import");
-      return { ...result, imported: 0 };
+    const pool = await prisma.adminAccount.findUnique({ where: { id: adminAccountId } });
+    let imported = 0;
+    if (pool && isRecycledPool(pool)) {
+      logger.info({ adminAccountId }, "import after add: a pool of ours, nothing to import");
+    } else if (!r.userCount) {
+      logger.info({ adminAccountId }, "import after add: no users, nothing to import");
+    } else {
+      const report = await adoptPools({
+        adminIds: [adminAccountId],
+        dryRun: false,
+        actor: { actorEmail: "system: import after add" },
+      });
+      logger.info(
+        { adminAccountId, orders: report.orders, users: report.users, skipped: report.skipped },
+        "import after add finished",
+      );
+      imported = report.users;
     }
-    const report = await adoptPools({
-      adminIds: [adminAccountId],
-      dryRun: false,
-      actor: { actorEmail: "system: import after add" },
-    });
-    logger.info(
-      { adminAccountId, orders: report.orders, users: report.users, skipped: report.skipped },
-      "import after add finished",
+    // The seat count too, so the pool's seats show from day one (best effort: the sync
+    // sweep counts it later anyway).
+    await syncAdminLicense(adminAccountId).catch((err) =>
+      logger.warn({ err, adminAccountId }, "license sync after add failed"),
     );
-    return { ...result, imported: report.users };
+    return { ...result, imported };
   },
   { connection: redis, concurrency: 4 },
 );

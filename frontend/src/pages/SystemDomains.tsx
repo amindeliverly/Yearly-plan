@@ -141,9 +141,15 @@ export default function SystemDomains() {
         <span className="material-symbols-outlined mt-px shrink-0 text-text-muted">info</span>
         <div className="flex flex-col gap-1.5">
           <p>
-            When a client cancels, each of their pools gets a permanent sub-domain of a system domain
-            (<span className="font-mono text-text-primary">avail-xxxx.&lt;domain&gt;</span>) and our
-            admin moves there, so the client's domain can be removed and the pool used again.
+            When a client's own workspace is cancelled, the pool gets a permanent sub-domain of an active
+            system domain (<span className="font-mono text-text-primary">avail-xxxx.&lt;domain&gt;</span>),
+            made its primary, and a new admin of ours is created there, so the client's users and domains
+            can be removed and the pool used again.
+          </p>
+          <p>
+            A pool whose admin is on one of these domains, or on a sub-domain of one, is added as one of
+            our pools, whether the domain is active or not. Disabling a domain only stops new recycles
+            from using it.
           </p>
           <p>
             The domain's DNS must be in the Cloudflare account saved in {settingsLink("Settings")},

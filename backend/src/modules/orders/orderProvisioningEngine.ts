@@ -1045,6 +1045,8 @@ const ACCOUNT_DELETION_EVENTS = [
   "way_in_removed",
   "domain_users_purged",
   "domain_cancelled",
+  "domain_removed",
+  "client_users_deleted",
   "pool_available",
 ];
 

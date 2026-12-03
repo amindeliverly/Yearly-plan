@@ -4,14 +4,18 @@ import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import { poolAuditQueue } from "../../lib/queues.js";
-import { recordPoolEvent } from "../admins/poolEvent.service.js";
+import { recordPoolEvent, recordPoolEventOnce } from "../admins/poolEvent.service.js";
 import { READY_FOR_NEW_CLIENT_SQL } from "../admins/poolSql.js";
 import {
   ACCESS_PROBLEMS,
   classifyAccessError,
   isDeletedOperatorEntry,
-  isOurAccount,
+  isRecycledPool,
+  isRunAsEmail,
+  operatorOnSubdomain,
   POOL_CHANGED_HANDS,
+  recycledSubdomain,
+  storedAsOurs,
   type AccessStatus,
 } from "../admins/poolOperator.js";
 
@@ -32,9 +36,13 @@ export interface PoolAuditResult {
   adminAccountId: string;
   accessStatus: AccessStatus;
   accessError: string | null;
-  /** users other than ours (see isOurAccount): the client's users */
+  /**
+   * users other than ours, as stored (see storedAsOurs): the client's users. On a client
+   * pool the client's admin the system runs through is one of them (rule 9), except on a
+   * legacy pool, whose stored count leaves it out as before (rule 8).
+   */
   userCount: number | null;
-  /** the client's super-admins (ours left out) */
+  /** the client's super-admins, as stored (ours left out; a client pool's stored admin included, not a legacy pool's) */
   adminCount: number | null;
   domains: WorkspaceDomain[];
 }
@@ -102,9 +110,11 @@ async function auditThroughRunAs(adminAccountId: string): Promise<PoolAuditResul
           isDelegatedAdmin: u.isDelegatedAdmin === true,
           // ours, not a client's: on a recycled pool our operator only, with its Google
           // id (any other account, on the sub-domain or at our deleted operator's old
-          // address too, is the client's), on a legacy pool the operator or a legacy
-          // idle-pool placeholder admin
-          isOperator: isOurAccount(admin, email, u.id),
+          // address too, is the client's); on a client pool only a legacy idle-pool
+          // placeholder admin (the client's admin the system runs through is a client
+          // user, rule 9), except on a legacy pool, whose stored list keeps marking the
+          // account it runs through as before rule 9 (storedAsOurs; rule 8)
+          isOperator: storedAsOurs(admin, email, u.id),
           suspended: u.suspended === true,
           orgUnitPath: u.orgUnitPath ?? null,
           googleCreatedAt: toDate(u.creationTime),
@@ -167,7 +177,61 @@ async function auditThroughRunAs(adminAccountId: string): Promise<PoolAuditResul
   );
   if (!saved) return "moved";
   await noteAccessChange(adminAccountId, admin.accessStatus, "ok", null);
-  return { adminAccountId, accessStatus: "ok", accessError: null, userCount, adminCount, domains };
+  const result: PoolAuditResult = { adminAccountId, accessStatus: "ok", accessError: null, userCount, adminCount, domains };
+  await confirmAddedPoolEmpty(admin, result, rows).catch((e) =>
+    logger.warn({ err: e, adminAccountId }, "could not check whether a pool added as ours is empty"),
+  );
+  return result;
+}
+
+/**
+ * A pool added as ours (addedAs "ours", createAdmin) that was never offered yet: once an
+ * audit shows Google holds nothing but our admin and its sub-domain, it is marked
+ * available (idleSince; our admin's Google id is recorded too), so new clients can be
+ * placed in it. Otherwise it stays unavailable, and the journal says once what else is
+ * there (pool_not_empty). Pools of ours from before, recycled pools and pools that ever
+ * held a client are never touched. Returns what it found.
+ */
+export async function confirmAddedPoolEmpty(
+  admin: NonNullable<Awaited<ReturnType<typeof prisma.adminAccount.findUnique>>>,
+  result: PoolAuditResult,
+  rows: Array<{ email: string; googleUserId?: string | null; isOperator?: boolean }>,
+): Promise<"available" | "not_empty" | "not_applicable"> {
+  const sub = recycledSubdomain(admin);
+  if (admin.addedAs !== "ours" || !sub || !operatorOnSubdomain(admin) || !admin.isPlaceholder || admin.idleSince) {
+    return "not_applicable";
+  }
+  if (result.accessStatus !== "ok") return "not_applicable";
+  if ((await prisma.orderDomain.count({ where: { adminAccountId: admin.id } })) > 0) return "not_applicable";
+  const operator = admin.impersonationEmail.trim().toLowerCase();
+  const others = rows.filter((r) => !r.isOperator).map((r) => r.email);
+  const otherDomains = result.domains.map((d) => d.domain).filter((d) => d !== sub);
+  if (others.length === 0 && otherDomains.length === 0) {
+    const ourId = rows.find((r) => r.isOperator && r.email.trim().toLowerCase() === operator)?.googleUserId ?? null;
+    const marked = await prisma.adminAccount.updateMany({
+      where: { id: admin.id, impersonationEmail: admin.impersonationEmail, isPlaceholder: true, idleSince: null },
+      data: { idleSince: new Date(), ...(ourId ? { operatorGoogleId: ourId, operatorRemovalPending: false } : {}) },
+    });
+    if (marked.count === 0) return "not_applicable";
+    await recordPoolEvent({
+      adminAccountId: admin.id,
+      eventType: "pool_available",
+      adminEmail: operator,
+      detail: `Added as one of our pools: Google shows only our admin ${operator} and ${sub} in it, so it is offered to new clients.`,
+    });
+    return "available";
+  }
+  const parts = [
+    ...(others.length > 0 ? [`${others.length} other account(s) (${others.slice(0, 5).join(", ")}${others.length > 5 ? ", …" : ""})`] : []),
+    ...(otherDomains.length > 0 ? [`other domain(s) (${otherDomains.slice(0, 5).join(", ")})`] : []),
+  ];
+  await recordPoolEventOnce({
+    adminAccountId: admin.id,
+    eventType: "pool_not_empty",
+    adminEmail: operator,
+    detail: `Added as one of our pools, but Google shows more than our admin ${operator} and ${sub} in it: ${parts.join(" and ")}. It is not offered to new clients until they are removed in Google and an audit runs again.`.slice(0, 1000),
+  });
+  return "not_empty";
 }
 
 /** Journal access being lost or regained (not every routine re-check). */
@@ -286,7 +350,15 @@ export async function getAuditSummary() {
   };
 }
 
-/** The stored audit for one pool: status, domains, admins and users. */
+/**
+ * The stored audit for one pool: status, domains, admins and users, as saved (isOperator
+ * as the audit marked it; isRunAs marks the account the system works through). One
+ * reading follows today's rules: in a client pool (no system sub-domain) the account the
+ * system works through is the client's admin, a client user (rule 9), so it is never
+ * shown as ours, even in a list an audit saved before that rule. The counts are the
+ * stored ones (the last audit's or license sync's; the page reads a client pool's
+ * older count, which left its admin out, as such). Nothing stored changes.
+ */
 export async function getPoolWorkspace(adminAccountId: string) {
   const admin = await prisma.adminAccount.findUnique({
     where: { id: adminAccountId },
@@ -300,15 +372,34 @@ export async function getPoolWorkspace(adminAccountId: string) {
       workspaceUserCount: true,
       workspaceAdminCount: true,
       workspaceDomains: true,
+      // whether the pool is recycled, and the account it works through (isRunAsEmail)
+      consoleEmail: true,
+      isPlaceholder: true,
+      placeholderEmail: true,
+      placeholderDomain: true,
     },
   });
   if (!admin) throw new NotFoundError("Admin account");
-  const users = await prisma.poolWorkspaceUser.findMany({
+  const stored = await prisma.poolWorkspaceUser.findMany({
     where: { adminAccountId },
     orderBy: [{ isOperator: "desc" }, { isAdmin: "desc" }, { email: "asc" }],
   });
+  const clientPool = !isRecycledPool(admin);
+  const users = stored
+    .map((u) => {
+      const isRunAs = isRunAsEmail(admin, u.email);
+      return { ...u, isOperator: clientPool && isRunAs ? false : u.isOperator, isRunAs };
+    })
+    .sort((a, b) => Number(b.isOperator) - Number(a.isOperator) || Number(b.isAdmin) - Number(a.isAdmin) || a.email.localeCompare(b.email));
+  const {
+    consoleEmail: _c,
+    isPlaceholder: _p,
+    placeholderEmail: _pe,
+    placeholderDomain: _pd,
+    ...facts
+  } = admin;
   return {
-    ...admin,
+    ...facts,
     workspaceDomains: (admin.workspaceDomains as unknown as WorkspaceDomain[] | null) ?? [],
     users,
   };

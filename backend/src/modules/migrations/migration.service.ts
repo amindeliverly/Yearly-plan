@@ -1,4 +1,5 @@
 import { prisma } from "../../lib/database.js";
+import { ConflictError, NotFoundError } from "../../lib/errors.js";
 import { logger } from "../../lib/logger.js";
 import { getMigrationConcurrency } from "../settings/settings.service.js";
 import {
@@ -8,15 +9,22 @@ import {
   ensureSubdomainAddedAndTxt,
   migrateOperatorAdmin,
 } from "../admins/adminRotation.service.js";
-import { verifyAndMakePrimaryForAdmin } from "../admins/primaryDomainAutomation.service.js";
-import { restoreOperator } from "../admins/poolHandover.service.js";
+import { bringOperatorForRecycle, restoreOperator } from "../admins/poolHandover.service.js";
 import { operatorOnSubdomain, runsAsClientAdmin } from "../admins/poolOperator.js";
+import {
+  clearClientForRecycle,
+  makeSubdomainPrimary,
+  readRecycleScope,
+  recyclePrepare,
+  removeClientDomainsForRecycle,
+} from "../admins/poolRecycle.service.js";
 import { demoteCancelledClientAdmins, noteRestoredPasswordTrusted } from "../admins/poolSecure.service.js";
 import { finalizeClientDomainRemoval, removeDomainUsersForCancel } from "../orders/orderCancellation.service.js";
-import { pickProxyForAdmin } from "../proxies/proxy.service.js";
 import {
+  GUARDED_KINDS,
   OLDER_VERSION_GUARD,
   TASK_STEPS,
+  USERS_SETTLING_MAX_MS,
   isGuardStep,
   taskKindOf,
   visibleSteps,
@@ -25,19 +33,25 @@ import {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Migration runner — the async, retryable work behind a cancel, with per-step
-// observability. Two kinds of task (migrationKinds.ts):
-//   primary_swap     recycles a pool's PRIMARY domain onto its system sub-domain
-//                    (browser automation)
+// observability. Three kinds of task (migrationKinds.ts):
+//   pool_recycle     recycles a client's own workspace into a pool of ours: our
+//                    sub-domain made primary (browser automation), a fresh admin of
+//                    ours created on it, then every user and domain of the client
+//                    removed (poolRecycle.service.ts)
 //   client_handback  brings our admin back on a recycled pool the client holds,
 //                    then removes the client's users and domain
+//   primary_swap     the earlier recycle of a PRIMARY domain, which renamed the stored
+//                    admin onto the sub-domain; none is created any more, stored ones
+//                    still run
 //
 // Each MigrationTask is a resumable state machine over its own stored steps. The DB
 // row IS the queue: a claim-based sweep runs up to `migration_concurrency` tasks at
 // once (tunable live from the dashboard). Steps that need to wait (sub-domain not yet
 // verified, primary swap still propagating, a new admin Google is still setting up)
 // return "waiting" and are retried; only genuine errors count against the attempt
-// budget. A hand-back also stores done guard entries that keep older versions of the
-// system from running it as a primary swap (migrationKinds.ts); they never run here.
+// budget. A hand-back and a pool recycle also store done guard entries that keep older
+// versions of the system from running them as a primary swap (migrationKinds.ts); they
+// never run here.
 // ─────────────────────────────────────────────────────────────────────────────
 
 type StepStatus = "pending" | "running" | "done" | "failed" | "waiting";
@@ -56,15 +70,19 @@ export interface TaskStep {
 
 const MAX_ATTEMPTS = 6; // genuine-error retries before a task hard-fails
 const RETRY_MS = 2 * 60 * 1000; // wait between retry sweeps
-// How long a domain removal waits for Google to stop counting the users deleted just
-// before it, before the refusal counts as a failed attempt.
-const USERS_SETTLING_MAX_MS = 60 * 60 * 1000;
 const STALE_RUNNING_MS = 15 * 60 * 1000; // a "running" task older than this is presumed crashed
 
-/** A new task's steps; a hand-back also carries the done guard entries for older versions. */
+/**
+ * A new task's steps. A hand-back and a pool recycle also carry the done guard entries
+ * for older versions: after its own steps for a hand-back, before them for a pool
+ * recycle, whose first step shares the key "prepare" with them (migrationKinds.ts).
+ */
 function initialSteps(kind: MigrationTaskKind = "primary_swap"): TaskStep[] {
   const steps: TaskStep[] = TASK_STEPS[kind].map((d) => ({ key: d.key, label: d.label, status: "pending" }));
-  return kind === "client_handback" ? [...steps, ...OLDER_VERSION_GUARD.map((g) => ({ ...g }))] : steps;
+  const guards = OLDER_VERSION_GUARD.map((g) => ({ ...g }));
+  if (kind === "client_handback") return [...steps, ...guards];
+  if (kind === "pool_recycle") return [...guards, ...steps];
+  return steps;
 }
 
 // ── run/task creation ────────────────────────────────────────────────────────
@@ -92,6 +110,8 @@ export async function enqueueMigrationTask(input: {
   migrationRunId: string;
   adminAccountId: string;
   orderDomainId?: string | null;
+  /** a pool_recycle: every order domain it sets out to remove (orderDomainId included) */
+  orderDomainIds?: string[];
   clientDomain: string;
   targetSubdomain?: string | null;
   kind?: MigrationTaskKind;
@@ -101,6 +121,7 @@ export async function enqueueMigrationTask(input: {
       migrationRunId: input.migrationRunId,
       adminAccountId: input.adminAccountId,
       orderDomainId: input.orderDomainId ?? null,
+      orderDomainIds: [...new Set(input.orderDomainIds ?? [])],
       clientDomain: input.clientDomain,
       targetSubdomain: input.targetSubdomain ?? null,
       steps: initialSteps(input.kind) as unknown as object,
@@ -113,7 +134,11 @@ export async function enqueueMigrationTask(input: {
   return task;
 }
 
-/** Convenience: a single-pool migration wrapped in its own run. */
+/**
+ * A single-pool task wrapped in its own run, a primary swap unless `kind` says otherwise.
+ * The system itself no longer creates primary swaps (a cancel recycles a client's own
+ * workspace with a pool_recycle task); this is for tools and tests.
+ */
 export async function enqueueSoloMigration(input: {
   adminAccountId: string;
   orderDomainId?: string | null;
@@ -121,9 +146,12 @@ export async function enqueueSoloMigration(input: {
   label?: string;
   actorId?: string;
   actorEmail?: string;
+  kind?: MigrationTaskKind;
+  targetSubdomain?: string | null;
 }) {
   const run = await createMigrationRun({
     label: input.label ?? `Recycle ${input.clientDomain}`,
+    ...(input.kind ? { kind: input.kind } : {}),
     actorId: input.actorId,
     actorEmail: input.actorEmail,
   });
@@ -132,6 +160,8 @@ export async function enqueueSoloMigration(input: {
     adminAccountId: input.adminAccountId,
     orderDomainId: input.orderDomainId,
     clientDomain: input.clientDomain,
+    targetSubdomain: input.targetSubdomain,
+    kind: input.kind,
   });
 }
 
@@ -213,12 +243,12 @@ async function seatFreedThisHandback(adminAccountId: string): Promise<boolean> {
 }
 
 /**
- * One step. In a hand-back, an error thrown inside a step is a failed attempt (retried).
- * A primary swap keeps its behaviour from before: the error fails the task at once
- * (executeTask's catch).
+ * One step. In a hand-back or a pool recycle, an error thrown inside a step is a failed
+ * attempt (retried). A primary swap keeps its behaviour from before: the error fails the
+ * task at once (executeTask's catch).
  */
 async function runStep(key: string, ctx: StepContext): Promise<StepResult> {
-  if (ctx.kind !== "client_handback") return runStepUnsafe(key, ctx);
+  if (ctx.kind === "primary_swap") return runStepUnsafe(key, ctx);
   try {
     return await runStepUnsafe(key, ctx);
   } catch (e) {
@@ -230,8 +260,23 @@ async function runStepUnsafe(key: string, ctx: StepContext): Promise<StepResult>
   const admin = await prisma.adminAccount.findUnique({ where: { id: ctx.adminAccountId } });
   if (!admin) return { status: "failed", message: "admin not found" };
 
+  // A pool recycle whose domains are all gone while the pool went on without it (made
+  // available, a new client on it) has nothing left to do: none of its steps touches
+  // the pool again (poolRecycle.service.ts, readRecycleScope).
+  if (ctx.kind === "pool_recycle") {
+    const scope = await readRecycleScope(ctx.taskId);
+    if (scope?.movedOn) {
+      return {
+        status: "done",
+        message: `Nothing left to do, nothing changed: every domain this recycle set out to remove is gone and ${scope.why}.`,
+      };
+    }
+  }
+
   switch (key) {
     case "prepare": {
+      // pool_recycle: done at once when our sub-domain is in the workspace and verified
+      if (ctx.kind === "pool_recycle") return recyclePrepare(admin, ctx.sub);
       const r = await ensureSubdomainAddedAndTxt(admin, ctx.sub);
       if (r === "no_cloudflare") {
         return { status: "failed", message: "Cloudflare DNS not configured — cannot publish verification TXT" };
@@ -245,14 +290,34 @@ async function runStepUnsafe(key: string, ctx: StepContext): Promise<StepResult>
       return { status: "done", message: `${ctx.sub} added + verification TXT live` };
     }
     case "verify_swap": {
-      if (await isDomainPrimary(admin, ctx.sub)) return { status: "done", message: "already primary" };
-      const proxy = await pickProxyForAdmin(ctx.adminAccountId);
-      const res = await verifyAndMakePrimaryForAdmin(admin.id, ctx.sub, proxy);
-      if (res.status === "swapped") return { status: "done", message: res.message, shots: res.shots };
-      if (res.status === "waiting_verification")
-        return { status: "waiting", message: res.message, shots: res.shots };
-      // "blocked" | "error"
-      return { status: "failed", message: res.message, shots: res.shots };
+      return makeSubdomainPrimary(admin, ctx.sub);
+    }
+    case "make_primary": {
+      // pool_recycle: signed in as the client's admin, whose password the pool keeps
+      return makeSubdomainPrimary(admin, ctx.sub, { recycle: true });
+    }
+    case "bring_operator": {
+      // pool_recycle: a fresh admin of ours on the sub-domain, acting as the client's admin
+      return bringOperatorForRecycle(admin.id, {
+        taskId: ctx.taskId,
+        sub: ctx.sub,
+        clientDomain: ctx.clientDomain,
+        data: ctx.stepData,
+      });
+    }
+    case "clear_client": {
+      // pool_recycle: every account of the client goes, acting as our admin
+      return clearClientForRecycle(admin.id, { taskId: ctx.taskId, sub: ctx.sub, actor: ctx.actor });
+    }
+    case "remove_client_domains": {
+      // pool_recycle: every domain but our sub-domain; then our admin is secured and the
+      // pool made available
+      return removeClientDomainsForRecycle(admin.id, {
+        taskId: ctx.taskId,
+        sub: ctx.sub,
+        actor: ctx.actor,
+        stepData: ctx.stepData,
+      });
     }
     case "migrate_admin": {
       try {
@@ -472,10 +537,10 @@ export async function executeTask(taskId: string): Promise<ExecOutcome> {
   } catch (e) {
     log.error({ err: e }, "executeTask crashed");
     const message = (e as Error)?.message ?? String(e);
-    // A primary swap fails at once, as it always has. A hand-back (whose step errors
-    // are results, so this is e.g. a busy database) tries again later, counting it
-    // against the attempt budget.
-    if ((kind ?? (await storedKind(taskId))) !== "client_handback") {
+    // A primary swap fails at once, as it always has. A hand-back or a pool recycle
+    // (whose step errors are results, so this is e.g. a busy database) tries again
+    // later, counting it against the attempt budget.
+    if ((kind ?? (await storedKind(taskId))) === "primary_swap") {
       await failTask(taskId, message).catch(() => {});
       return "failed";
     }
@@ -613,7 +678,8 @@ export async function getMigrationRun(id: string) {
     },
   });
   // staff see the steps a task runs, not the guard entries kept for older versions, and
-  // what kind of task it is (a primary-domain recycle, or a cancel on a client-held pool)
+  // what kind of task it is (a recycle of a client's own workspace, a cancel on a
+  // client-held pool, or an earlier primary-domain recycle)
   return (
     run && {
       ...run,
@@ -623,10 +689,10 @@ export async function getMigrationRun(id: string) {
 }
 
 /**
- * Hand-back tasks an older version of the system marked succeeded without running
- * them (it skips them: see migrationKinds.ts), after this version runs again: failed,
- * with a plain message, so staff press Retry and the task resumes where it stopped.
- * Touches nothing in Google. Run when the migration worker starts.
+ * Hand-back and pool recycle tasks an older version of the system marked succeeded
+ * without running them (it skips them: see migrationKinds.ts), after this version runs
+ * again: failed, with a plain message, so staff press Retry and the task resumes where it
+ * stopped. Touches nothing in Google. Run when the migration worker starts.
  */
 export async function reviveHandbacksSkippedByOlderVersion(): Promise<string[]> {
   const candidates = await prisma.migrationTask.findMany({
@@ -634,7 +700,7 @@ export async function reviveHandbacksSkippedByOlderVersion(): Promise<string[]> 
     select: { id: true, steps: true, migrationRunId: true },
   });
   const skipped = candidates.filter(
-    (t) => taskKindOf(t.steps) === "client_handback" && visibleSteps<TaskStep>(t.steps).some((s) => s.status !== "done"),
+    (t) => GUARDED_KINDS.includes(taskKindOf(t.steps)) && visibleSteps<TaskStep>(t.steps).some((s) => s.status !== "done"),
   );
   for (const t of skipped) {
     await prisma.migrationTask.updateMany({
@@ -651,13 +717,28 @@ export async function reviveHandbacksSkippedByOlderVersion(): Promise<string[]> 
   }
   for (const runId of new Set(skipped.map((t) => t.migrationRunId))) await recomputeRunStatus(runId);
   if (skipped.length > 0) {
-    logger.warn({ tasks: skipped.map((t) => t.id) }, "hand-back tasks an older version skipped are failed again; press Retry");
+    logger.warn({ tasks: skipped.map((t) => t.id) }, "hand-back or recycle tasks an older version skipped are failed again; press Retry");
   }
   return skipped.map((t) => t.id);
 }
 
-/** Requeue a task (e.g. a failed one) for another attempt. */
+/**
+ * Requeue a task (e.g. a failed one) for another attempt. A pool recycle whose domains
+ * are all gone while the pool went on without it (made available, a new client on it)
+ * is refused: it has nothing left to do, and queued again it would hold the pool from
+ * its new client (readRecycleScope).
+ */
 export async function retryMigrationTask(taskId: string) {
+  const current = await prisma.migrationTask.findUnique({ where: { id: taskId }, select: { steps: true } });
+  if (!current) throw new NotFoundError("Migration task");
+  if (taskKindOf(current.steps) === "pool_recycle") {
+    const scope = await readRecycleScope(taskId);
+    if (scope?.movedOn) {
+      throw new ConflictError(
+        `Nothing to retry: every domain this recycle set out to remove is gone and ${scope.why}, so the pool went on without it. Running it again would change nothing.`,
+      );
+    }
+  }
   const task = await prisma.migrationTask.update({
     where: { id: taskId },
     data: { status: "pending", nextAttemptAt: new Date(), attempts: 0, errorMessage: null, claimToken: null },

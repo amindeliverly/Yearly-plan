@@ -11,7 +11,9 @@ import { operatorOnSubdomain, recycledSubdomain } from "../admins/poolOperator.j
 // of, so they can't be cancelled or recycled. This turns the stored audit into
 // client + order records without touching Google: one client and one order per
 // project (a project is one client's batch of pools), or per pool when the pool
-// has no project. Our operator admin is never recorded as a client user.
+// has no project. Our own admin is never recorded as a client user; in a client's own
+// workspace the stored admin the system runs through is the client's admin, one of its
+// paid users, so it is recorded with them (rule 9; the audit marks who is ours).
 // Billing for these clients was handled outside the system, so the orders are
 // created already paid.
 // ─────────────────────────────────────────────────────────────────────────────

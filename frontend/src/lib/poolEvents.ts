@@ -24,6 +24,10 @@ export const EVENT_LABEL: Record<string, string> = {
   way_in_used: "Way-in account used",
   operator_restored: "Our admin restored",
   operator_restore_failed: "Our admin not brought back",
+  // a client's own workspace is cancelled: recycled into a pool of ours
+  operator_created: "Our admin created on our sub-domain",
+  client_users_deleted: "Client's users deleted (its admin too)",
+  domain_removed: "Client domain removed",
   way_in_removed: "Way-in account removed",
   way_in_remove_failed: "Way-in account not deleted",
   way_in_kept: "Way-in account kept (client stays)",
@@ -35,6 +39,7 @@ export const EVENT_LABEL: Record<string, string> = {
   operator_secured: "Our admin secured",
   operator_secure_failed: "Securing our admin failed",
   pool_available: "Available for a new client",
+  pool_not_empty: "Not offered yet: more than our admin in it",
   // recycle and placeholders
   impersonation_migrated: "Our admin moved to the sub-domain",
   rotated_to_placeholder: "Reset to available",

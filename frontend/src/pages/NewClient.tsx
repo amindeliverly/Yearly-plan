@@ -71,7 +71,8 @@ export default function NewClient() {
                 total={bestAdmin.total_licenses}
                 ours={ourAdminSeat(
                   bestAdmin.free_licenses == null ? null : bestAdmin.total_licenses - bestAdmin.free_licenses,
-                  bestAdmin.workspace_user_count,
+                  bestAdmin.client_users ?? bestAdmin.workspace_user_count,
+                  bestAdmin.poolType,
                 )}
               />
               <span className="text-[13px] tabular-nums text-text-secondary">

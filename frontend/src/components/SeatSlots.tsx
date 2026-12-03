@@ -4,6 +4,8 @@
 // drawn after the client seats in the brand blue: the one place the signature
 // uses the brand color, meaning "this seat is ours".
 
+import type { PoolType } from "../api/types";
+
 const MAX_SLOTS = 12;
 
 // Slot tones, shared by the slots and their legend.
@@ -13,16 +15,20 @@ const FREE_SLOT = "border border-text-primary/25";
 
 /**
  * Our admin's seat among the used ones, from a license count and the users in
- * Google besides our admin: 1 when our admin's seat is counted, 0 when it isn't (a
+ * Google that are not ours: 1 when our admin's seat is counted, 0 when it isn't (a
  * client holds a recycled pool and our admin is removed, or the recycled pool is idle,
  * has 2 or more seats, and our admin's seat is counted as free although Google still
- * counts it), null when either count is unknown.
+ * counts it), null when either count is unknown. Always 0 in a client's own workspace
+ * (`poolType` "client"): every account there is the client's, its admin included, even
+ * where an older API left that admin out of the client users.
  */
 export function ourAdminSeat(
   used: number | null | undefined,
   clientUsers: number | null | undefined,
+  poolType?: PoolType | null,
 ): 0 | 1 | null {
   if (used == null || clientUsers == null) return null;
+  if (poolType === "client") return 0;
   return used - clientUsers >= 1 ? 1 : 0;
 }
 

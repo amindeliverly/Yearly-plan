@@ -49,6 +49,7 @@ const COEXISTENCE_EVENTS = [
   "admin_granted",
   "operator_handed_over",
   "operator_restored",
+  "operator_created",
   "handover_reverted",
   "way_in_used",
   "client_admins_demoted",
@@ -120,16 +121,16 @@ export async function demoteCancelledClientAdmins(
 
 /**
  * After step 1 made every other super admin a regular user (`everyone`, no errors) in a
- * hand-back: the password the hand-back's switch gave our operator moments before,
+ * hand-back or a pool recycle: the password the switch gave our operator moments before,
  * acting as the client's admin, is known only to the system. Journaled once per
- * hand-back (operator_password_set), unless another account got super admin rights
- * between the switch and now (then the password proves nothing).
+ * hand-back or recycle (operator_password_set), unless another account got super admin
+ * rights between the switch and now (then the password proves nothing).
  */
 export async function noteRestoredPasswordTrusted(pool: AdminAccount): Promise<void> {
   if (!operatorOnSubdomain(pool)) return;
   const operator = norm(pool.impersonationEmail);
   const restored = await prisma.adminPoolEvent.findFirst({
-    where: { adminAccountId: pool.id, eventType: "operator_restored" },
+    where: { adminAccountId: pool.id, eventType: { in: ["operator_restored", "operator_created"] } },
     orderBy: { createdAt: "desc" },
     select: { createdAt: true, adminEmail: true },
   });
@@ -147,7 +148,7 @@ export async function noteRestoredPasswordTrusted(pool: AdminAccount): Promise<v
     adminAccountId: pool.id,
     eventType: OPERATOR_PASSWORD_SET,
     adminEmail: operator,
-    detail: `When our admin ${operator} was brought back, the system gave it a new password acting as another super admin; right after, every other super admin was made a regular user (the client keeps no other domain here), so only the system knows that password.`,
+    detail: `When our admin ${operator} took over the pool (brought back by a cancel, or created by a recycle), the system gave it a new password acting as another super admin; right after, every other super admin was made a regular user (the client keeps no other domain here), so only the system knows that password.`,
   });
 }
 

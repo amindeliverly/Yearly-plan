@@ -204,15 +204,15 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
     }
   }
 
-  // Admin assignment per domain. One pool holds one client: a pool qualifies if it
-  // already holds this client's domains, or if it is empty and reachable (see
-  // poolEligibility). A pool claimed earlier in this same order counts as this
-  // client's. Staff picks are checked against the same rules.
+  // Admin assignment per domain. One pool holds one domain of one client: a NEW domain
+  // goes only into an empty pool of ours that takes a new client (see poolEligibility),
+  // and each new domain of this order into a pool of its own. A domain the client already
+  // has (pinned above) stays in its pool. Staff picks are checked against the same rules.
   const candidates = await listPoolCandidates({ clientId }, tx);
   const candidateById = new Map(candidates.map((c) => [c.id, c]));
   const remainingByAdmin = new Map(candidates.map((c) => [c.id, c.freeLicenses]));
-  const claimed = new Set<string>();
-  const usable = (id: string) => claimed.has(id) || candidateById.get(id)?.eligible === true;
+  /** pools given to a new domain of this order, with that domain */
+  const claimedBy = new Map<string, string>();
   // Projects of the pools this client already uses: an empty pool from one of them
   // is preferred, and keeps its project label.
   const clientProjects = new Set(
@@ -230,8 +230,15 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
     if (!c) {
       throw new ConflictError(`Selected admin pool for ${d.domain} is not active.`);
     }
-    if (!pinnedDomains.has(domainLower) && !usable(c.id)) {
-      throw new ConflictError(`${c.displayName} can't take this client: ${c.reason}.`);
+    const pinned = pinnedDomains.has(domainLower);
+    if (!pinned) {
+      const taken = claimedBy.get(c.id);
+      if (taken) {
+        throw new ConflictError(
+          `${c.displayName} is already picked for ${taken} in this order. Each new domain goes into a pool of its own: pick another pool for ${d.domain}.`,
+        );
+      }
+      if (!c.eligible) throw new ConflictError(`${c.displayName} can't take ${d.domain}: ${c.reason}.`);
     }
     const free = remainingByAdmin.get(c.id) ?? 0;
     if (free < seatsNeeded) {
@@ -241,16 +248,13 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
     }
     adminAssignments.set(domainLower, c.id);
     remainingByAdmin.set(c.id, free - seatsNeeded);
-    // A pinned domain goes back to its pool even if that pool is no longer eligible
-    // (shared or unreachable), but the order's new domains must not follow it there.
-    if (!pinnedDomains.has(domainLower) || c.eligible) claimed.add(c.id);
+    if (!pinned) claimedBy.set(c.id, d.domain);
   }
 
-  // Step B: auto-pick for the rest, biggest seat-need first. Pools this client
-  // already uses (or claimed above) come first, with the most room; then empty
-  // pools, preferring the client's own projects and the tightest fit, so big
-  // empty pools stay free for big clients.
-  const isOwn = (c: PoolCandidate) => claimed.has(c.id) || c.sameClient;
+  // Step B: auto-pick for the rest, biggest seat-need first: each domain gets an empty
+  // pool of its own, never one picked for another domain of this order, preferring the
+  // client's own projects and the tightest fit, so big empty pools stay free for big
+  // clients.
   const remaining = input.domains
     .filter((d) => !d.adminAccountId)
     .sort((a, b) => b.users.length - a.users.length);
@@ -258,10 +262,8 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
     const seatsNeeded = d.users.length;
     const room = (c: PoolCandidate) => remainingByAdmin.get(c.id) ?? 0;
     const pick = candidates
-      .filter((c) => usable(c.id) && room(c) >= seatsNeeded)
+      .filter((c) => c.eligible && !claimedBy.has(c.id) && room(c) >= seatsNeeded)
       .sort((a, b) => {
-        if (isOwn(a) !== isOwn(b)) return Number(isOwn(b)) - Number(isOwn(a));
-        if (isOwn(a)) return room(b) - room(a);
         const ap = a.projectName !== null && clientProjects.has(a.projectName);
         const bp = b.projectName !== null && clientProjects.has(b.projectName);
         if (ap !== bp) return Number(bp) - Number(ap);
@@ -269,12 +271,12 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
       })[0];
     if (!pick) {
       throw new CapacityError(
-        `No empty admin pool has ${seatsNeeded} free licenses for ${d.domain}. Run an audit to find empty pools, add a new pool, or recycle a cancelled client's pool.`,
+        `No empty pool of ours has ${seatsNeeded} free licenses for ${d.domain} (each new domain goes into an empty pool of its own, and a client's own workspace never takes a new client). Run an audit to find empty pools, add a new pool, or recycle a cancelled client's pool.`,
       );
     }
     adminAssignments.set(d.domain.toLowerCase(), pick.id);
     remainingByAdmin.set(pick.id, room(pick) - seatsNeeded);
-    claimed.add(pick.id);
+    claimedBy.set(pick.id, d.domain);
   }
 
   // An empty pool taken by this client leaves the project of whoever used it before;

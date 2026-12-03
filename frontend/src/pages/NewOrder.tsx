@@ -43,9 +43,13 @@ interface CsvRow {
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Admin pool choice. One pool holds one client: a pool can take this order only
-// if it already holds this client's domains, or if it is empty and the system can
-// act in it. The server enforces this (and auto-picks when no pool is chosen);
-// the helpers below mirror its rules so staff see problems before submitting.
+// if it already holds this client's domains, or if it is an empty pool of ours the
+// system can act in. Each domain takes a pool of its own: its first user becomes that
+// pool's admin, and a pool keeps one client admin, so a pool one domain of this order
+// takes is not offered to another, and a new domain never joins the client's other
+// pools (a domain the client already has goes back to its own pool on the server).
+// The server enforces this (and auto-picks when no pool is chosen); the helpers below
+// mirror its rules so staff see problems before submitting.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const ACCESS_LABEL: Record<AccessStatus, string> = {
@@ -57,22 +61,49 @@ const ACCESS_LABEL: Record<AccessStatus, string> = {
   error: "Check failed",
 };
 
+/** A reason saying the pool is a client's own workspace, which new clients never go into. */
+const CLIENT_WORKSPACE_REASON =
+  /own workspace|client's own domain|legacy (pool|workspace)|\bold(er)? pool|not (one of )?our (own )?pools?\b/;
+
+/**
+ * A reason's short "category:" prefix (e.g. "not empty" in "not empty: 5 user(s) in
+ * Google that no order records"), or null. Only a short lead counts: a long reason can
+ * have ": " deep inside a sentence, and cutting there would lose what it says.
+ */
+function reasonCategory(reason: string): string | null {
+  const i = reason.indexOf(": ");
+  if (i < 2 || i > 40) return null;
+  const lead = reason.slice(0, i);
+  return lead.includes(".") ? null : lead;
+}
+
 /** Short group name for a pool that can't take this client (same order of checks as the server). */
 function unavailableGroup(c: PoolCandidate): string {
   const reason = (c.reason ?? "").toLowerCase();
-  if (reason.includes("recycle")) return "Recycle running";
+  if (reason.includes("recycle") && reason.includes("running")) return "Recycle running";
   if (c.accessStatus !== "ok") return c.accessStatus ? ACCESS_LABEL[c.accessStatus] : "Not checked";
   if (reason.includes("another client")) return "Used by another client";
+  if (c.sameClient || reason.includes("already holds this client")) return "Holds this client's domain";
+  if (CLIENT_WORKSPACE_REASON.test(reason)) return "Client's own workspace";
+  if (reason.includes("old client flow")) return "Old client flow";
+  if (reason.includes("cancel has not finished") || reason.includes("not marked available")) {
+    return "Last cancel not finished";
+  }
+  if (reason.includes("added as one of our pools")) return "Not confirmed empty";
+  if (/needs \d+ or more/.test(reason)) return "Too few seats";
   if (reason.startsWith("not empty")) return "Not empty";
   if (reason.includes("unknown")) return "User count unknown";
-  return "Other";
+  if (reason.includes("previous client left")) return "Domains left behind";
+  // a reason the server added since: its own short category, when it has one
+  const category = reasonCategory(c.reason ?? "");
+  return category ? `${category.charAt(0).toUpperCase()}${category.slice(1)}` : "Other";
 }
 
-/** A reason without its "category:" prefix, e.g. "5 user(s) in Google that no order records". */
+/** A reason without its short "category:" prefix, e.g. "5 user(s) in Google that no order records". */
 function reasonDetail(reason: string | null): string {
   if (!reason) return "not available";
-  const i = reason.indexOf(": ");
-  return i >= 0 ? reason.slice(i + 2) : reason;
+  const category = reasonCategory(reason);
+  return category ? reason.slice(category.length + 2) : reason;
 }
 
 function poolLabel(c: PoolCandidate): string {
@@ -158,23 +189,33 @@ type PoolPlanEntry =
   | { kind: "short"; poolId: string; free: number }
   /** the chosen pool can't take this client */
   | { kind: "ineligible"; poolId: string }
+  /** the chosen pool already takes another domain of this order (`byDomain`, "" while unnamed) */
+  | { kind: "taken"; poolId: string; byDomain: string }
   /** the chosen pool is not active */
   | { kind: "inactive"; poolId: string };
 
 /**
  * Mirror of the server's pool assignment (createOrder): chosen pools first, then
- * auto-pick for the rest, biggest seat need first, preferring pools this client
- * already uses (or claimed earlier in this order), then the most free seats.
+ * auto-pick for the rest, biggest seat need first. Each domain takes a pool of its own
+ * (its first user becomes that pool's admin, and a pool keeps one client admin), so a
+ * pool taken by one domain of this order is not used for another, and auto-pick only
+ * takes empty pools: one that holds this client's other domains already has a client
+ * admin (a domain the client already has goes back to its own pool on the server, which
+ * this page can't see). Among empty pools it prefers the client's own projects, then the
+ * tightest fit, so big pools stay free for big clients.
  */
 function planPools(
-  domains: Array<{ adminAccountId?: string; seats: number }>,
+  domains: Array<{ domain: string; adminAccountId?: string; seats: number }>,
   candidates: PoolCandidate[],
 ): PoolPlanEntry[] {
   const byId = new Map(candidates.map((c) => [c.id, c]));
-  const remaining = new Map(candidates.map((c) => [c.id, c.freeLicenses]));
-  const claimed = new Set<string>();
-  const usable = (c: PoolCandidate) => claimed.has(c.id) || c.eligible;
+  /** pool id → the domain of this order that takes it */
+  const takenBy = new Map<string, string>();
   const out: PoolPlanEntry[] = domains.map(() => ({ kind: "no_pool" }));
+  const clientProjects = new Set(
+    candidates.filter((c) => c.sameClient && c.projectName).map((c) => c.projectName!),
+  );
+  const ofClientProject = (c: PoolCandidate) => c.projectName !== null && clientProjects.has(c.projectName);
 
   domains.forEach((d, i) => {
     if (!d.adminAccountId) return;
@@ -183,35 +224,38 @@ function planPools(
       out[i] = { kind: "inactive", poolId: d.adminAccountId };
       return;
     }
-    if (!usable(c)) {
+    const by = takenBy.get(c.id);
+    if (by !== undefined) {
+      out[i] = { kind: "taken", poolId: c.id, byDomain: by };
+      return;
+    }
+    if (!c.eligible) {
       out[i] = { kind: "ineligible", poolId: c.id };
       return;
     }
-    const free = remaining.get(c.id) ?? 0;
-    if (free < d.seats) {
-      out[i] = { kind: "short", poolId: c.id, free };
+    if (c.freeLicenses < d.seats) {
+      out[i] = { kind: "short", poolId: c.id, free: c.freeLicenses };
       return;
     }
-    remaining.set(c.id, free - d.seats);
-    claimed.add(c.id);
+    takenBy.set(c.id, d.domain);
     out[i] = { kind: "ok", poolId: c.id, auto: false };
   });
 
   const autoDomains = domains
-    .map((d, i) => ({ i, seats: d.seats, auto: !d.adminAccountId }))
+    .map((d, i) => ({ i, domain: d.domain, seats: d.seats, auto: !d.adminAccountId }))
     .filter((d) => d.auto)
     .sort((a, b) => b.seats - a.seats);
-  for (const { i, seats } of autoDomains) {
+  for (const { i, domain, seats } of autoDomains) {
     const pick = candidates
-      .filter((c) => usable(c) && (remaining.get(c.id) ?? 0) >= seats)
+      .filter((c) => c.eligible && !c.sameClient && !takenBy.has(c.id) && c.freeLicenses >= seats)
       .sort(
         (a, b) =>
-          Number(claimed.has(b.id) || b.sameClient) - Number(claimed.has(a.id) || a.sameClient) ||
-          (remaining.get(b.id) ?? 0) - (remaining.get(a.id) ?? 0),
+          Number(ofClientProject(b)) - Number(ofClientProject(a)) ||
+          a.freeLicenses - b.freeLicenses ||
+          a.displayName.localeCompare(b.displayName),
       )[0];
     if (!pick) continue; // stays "no_pool"
-    remaining.set(pick.id, (remaining.get(pick.id) ?? 0) - seats);
-    claimed.add(pick.id);
+    takenBy.set(pick.id, domain);
     out[i] = { kind: "ok", poolId: pick.id, auto: true };
   }
   return out;
@@ -223,6 +267,8 @@ interface PoolSelectProps {
   onPick: (index: number, adminAccountId: string) => void;
   className: string;
   eligible: PoolCandidate[];
+  /** the pools domains of this order picked: pool id → the first domain row that picked it */
+  picks: ReadonlyMap<string, number>;
   candidateById: Map<string, PoolCandidate>;
   /** <optgroup>s of pools that can't take this client, built once and shared by every select */
   unavailableOptions: ReactNode;
@@ -231,13 +277,18 @@ interface PoolSelectProps {
   detectMatches?: DetectMatch[];
 }
 
-/** Pool picker for one domain: auto-pick, the pools that can take this client, and on request the rest (disabled). */
+/**
+ * Pool picker for one domain: auto-pick, the pools that can take this client, and on
+ * request the rest (disabled). Each domain takes a pool of its own, so a pool another
+ * domain of this order picked is not offered here.
+ */
 const PoolSelect = memo(function PoolSelect({
   index,
   value,
   onPick,
   className,
   eligible,
+  picks,
   candidateById,
   unavailableOptions,
   showUnavailable,
@@ -245,15 +296,23 @@ const PoolSelect = memo(function PoolSelect({
   detectMatches,
 }: PoolSelectProps) {
   const found = new Set(detectMatches?.map((m) => m.adminId));
+  const takenElsewhere = (id: string) => {
+    const by = picks.get(id);
+    return by !== undefined && by !== index;
+  };
+  const offered = eligible.filter((c) => !takenElsewhere(c.id));
   const selected = value ? candidateById.get(value) : undefined;
-  // Keep the current pick visible when it isn't listed: an unavailable pool while
-  // those are hidden (e.g. set by Detect), or a pool that is no longer active.
-  const pickHidden = !!value && !selected?.eligible && !(selected && showUnavailable);
+  // Keep the current pick visible when it isn't listed: a pool another domain took
+  // first, an unavailable pool while those are hidden (e.g. set by Detect), or a pool
+  // that is no longer active.
+  const taken = !!value && takenElsewhere(value);
+  const listed = !!selected && (selected.eligible ? !taken : showUnavailable);
+  const pickHidden = !!value && !listed;
   let hiddenLabel = "";
   if (pickHidden) {
     const detected = detectMatches?.find((m) => m.adminId === value)?.displayName ?? "Chosen pool";
     hiddenLabel = selected
-      ? `${poolLabel(selected)} · ${reasonDetail(selected.reason)}`
+      ? `${poolLabel(selected)} · ${selected.eligible && taken ? "taken by another domain of this order" : reasonDetail(selected.reason)}`
       : loading
         ? detected
         : `${detected} (not active)`;
@@ -262,14 +321,16 @@ const PoolSelect = memo(function PoolSelect({
     <select
       className={className}
       aria-label="Admin pool"
+      // the whole text of the pick, which a narrow select cuts off (a long name or reason)
+      title={pickHidden ? hiddenLabel : selected ? poolLabel(selected) : undefined}
       value={value}
       onChange={(e) => onPick(index, e.target.value)}
     >
       <option value="">Auto-pick a pool</option>
       {loading && <option disabled>Loading pools…</option>}
-      {eligible.length > 0 && (
-        <optgroup label={`Can take this client (${eligible.length.toLocaleString()})`}>
-          {eligible.map((c) => (
+      {offered.length > 0 && (
+        <optgroup label={`Can take this client (${offered.length.toLocaleString()})`}>
+          {offered.map((c) => (
             <option key={c.id} value={c.id}>
               {`${poolLabel(c)}${c.sameClient ? " · this client's pool" : ""}${found.has(c.id) ? " · has this domain" : ""}`}
             </option>
@@ -331,19 +392,27 @@ function PoolNotice({
     title = `No pool can take ${plural(seats, "user")} for this domain`;
     body = (
       <>
-        One pool holds one client, so{" "}
-        {existingClient ? "this client needs room in one of its own pools or" : "a new client needs"} an empty
-        pool. Run an audit on{" "}
-        {/* New tab, so the order being typed here isn't lost. */}
+        Each domain takes an empty pool of its own, and none left for this order has enough free seats
+        {existingClient && " (a domain this client already has goes back to its own pool when the order is placed)"}
+        . Run an audit on {/* New tab, so the order being typed here isn't lost. */}
         <Link to="/admin-pools" target="_blank" rel="noreferrer" className="font-medium underline">
           Admin pools
         </Link>
-        , add pools, or recycle a cancelled client's pool.
+        , or add a pool.
       </>
     );
+  } else if (entry.kind === "taken") {
+    title = `${name} already takes ${entry.byDomain || "another domain"} in this order`;
+    body =
+      "Each domain goes to a pool of its own: its first user becomes that pool's admin, and a pool keeps one client admin. Pick another pool or use auto-pick.";
   } else if (entry.kind === "short") {
     title = `${name} has ${plural(entry.free, "free seat")} left, but this domain needs ${seats.toLocaleString()}`;
     body = "Pick another pool or use auto-pick.";
+  } else if (entry.kind === "ineligible" && pool?.sameClient) {
+    // One of this client's own pools: it keeps the domain it holds, and takes no new one.
+    const reason = pool.reason ?? "it already holds a domain of this client";
+    title = `${name} already holds a domain of this client`;
+    body = `${reason.charAt(0).toUpperCase()}${reason.slice(1)}. Users for that domain are fine here; a new domain picked here is refused, so pick another pool or use auto-pick.`;
   } else if (entry.kind === "ineligible") {
     const poolId = entry.poolId;
     const reason = pool?.reason ?? "not available";
@@ -360,7 +429,8 @@ function PoolNotice({
   return (
     <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-bg px-3 py-2.5 text-caption text-status-warning-text">
       <span className="material-symbols-outlined shrink-0 text-[16px]">warning</span>
-      <div className="min-w-0">
+      {/* break-words: a reason can carry long domain names */}
+      <div className="min-w-0 break-words">
         <div className="font-medium">{title}</div>
         <div className="mt-0.5">{body}</div>
       </div>
@@ -562,6 +632,18 @@ export default function NewOrder() {
     },
   });
 
+  // The pools staff picked, by the first domain row that picked each: every pool select
+  // leaves out the ones other rows took. Keyed on the picks alone, so typing a domain name
+  // doesn't re-render the memoized selects.
+  const pickKey = domainsDraft.map((d) => d.adminAccountId).join("|");
+  const picks = useMemo(() => {
+    const m = new Map<string, number>();
+    pickKey.split("|").forEach((id, i) => {
+      if (id && !m.has(id)) m.set(id, i);
+    });
+    return m;
+  }, [pickKey]);
+
   // Stable so the memoized pool selects don't re-render on unrelated edits.
   const setPool = useCallback((di: number, adminAccountId: string) => {
     setDomainsDraft((prev) => prev.map((x, idx) => (idx === di ? { ...x, adminAccountId } : x)));
@@ -625,7 +707,7 @@ export default function NewOrder() {
     () =>
       candidateList.data
         ? planPools(
-            builtDomains.map((d) => ({ adminAccountId: d.adminAccountId, seats: d.users.length })),
+            builtDomains.map((d) => ({ domain: d.domain, adminAccountId: d.adminAccountId, seats: d.users.length })),
             candidateList.data,
           )
         : null,
@@ -1191,8 +1273,8 @@ export default function NewOrder() {
                   </div>
                 )}
                 <p className="text-caption text-text-secondary">
-                  One pool holds one client. A new client only goes into an empty pool the system can act in;
-                  an existing client can also use its own pools.
+                  One pool holds one client, and each domain takes a pool of its own: a new domain goes into an
+                  empty pool of ours the system can act in, and a domain the client already has stays in its pool.
                 </p>
                 {pools.unavailable.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
@@ -1334,6 +1416,7 @@ export default function NewOrder() {
                               onPick={setPool}
                               className="input"
                               eligible={pools.eligible}
+                              picks={picks}
                               candidateById={pools.byId}
                               unavailableOptions={unavailableOptions}
                               showUnavailable={showUnavailable}
@@ -1457,6 +1540,7 @@ export default function NewOrder() {
                                   onPick={setPool}
                                   className="input"
                                   eligible={pools.eligible}
+                                  picks={picks}
                                   candidateById={pools.byId}
                                   unavailableOptions={unavailableOptions}
                                   showUnavailable={showUnavailable}

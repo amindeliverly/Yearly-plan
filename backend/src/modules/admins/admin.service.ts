@@ -4,8 +4,20 @@ import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { upsertProjectByName } from "../projects/project.repo.js";
 import { liveOrderDomainsForSeats } from "../licenses/license.service.js";
 import { listPoolCandidates } from "./poolEligibility.js";
-import { ACCESS_PROBLEMS, countSeats, isDeletedOperatorEntry, isOurAccount, runsAsClientAdmin } from "./poolOperator.js";
-import { READY_FOR_NEW_CLIENT_SQL } from "./poolSql.js";
+import {
+  ACCESS_PROBLEMS,
+  countSeats,
+  isDeletedOperatorEntry,
+  isLegacyPool,
+  isOurAccount,
+  isRecycledPool,
+  isRunAsEmail,
+  poolTypeOf,
+  runsAsClientAdmin,
+  type PoolType,
+} from "./poolOperator.js";
+import { LEGACY_POOL_SQL, READY_FOR_NEW_CLIENT_SQL, RECYCLED_POOL_SQL } from "./poolSql.js";
+import { ourSystemDomainOf } from "../systemDomains/systemDomain.service.js";
 import type { WorkspaceDomain } from "../poolAudit/poolAudit.service.js";
 import { Prisma, type AdminAccountStatus } from "@prisma/client";
 
@@ -25,13 +37,36 @@ export interface CreateAdminInput {
   skuId?: string;
   productId?: string;
   notes?: string;
-  /** Recovery email Google may ask for when the operator admin signs in (optional). */
+  /** Recovery email Google may ask for when the system signs in as the pool's admin (optional). */
   recoveryEmail?: string;
+  /** "ours" or "client"; left out, detected from the super admin's domain (detectPoolType) */
+  poolType?: PoolType;
 }
 
 /** Derive the workspace domain from an email address (the part after '@'), lowercased. */
 export function deriveDomain(email: string): string {
   return (email.split("@")[1] ?? "").trim().toLowerCase();
+}
+
+/**
+ * Whose workspace a pool being added is, from its super admin's address (normally on the
+ * workspace primary): "ours" when that domain is one of our domains (a System Domain,
+ * active or not, or a sub-domain of one), else "client" (a client's own workspace,
+ * "Client A"). `reason` says why, in plain English.
+ */
+export async function detectPoolType(superAdminEmail: string): Promise<{ poolType: PoolType; reason: string }> {
+  const domain = deriveDomain(superAdminEmail);
+  const ours = domain ? await ourSystemDomainOf(domain) : null;
+  if (!ours) {
+    return {
+      poolType: "client",
+      reason: `${domain || superAdminEmail} is not one of our System Domains or a sub-domain of one, so this is a client's own workspace`,
+    };
+  }
+  return {
+    poolType: "ours",
+    reason: ours.sub ? `${domain} is a sub-domain of ${ours.domain}, one of our System Domains` : `${domain} is one of our System Domains`,
+  };
 }
 
 /** Parse a CSV/user-supplied date into a Date, or undefined when blank/invalid. */
@@ -41,12 +76,30 @@ function parseAdminDate(value?: Date | string | null): Date | undefined {
   return Number.isNaN(d.getTime()) ? undefined : d;
 }
 
+/**
+ * Add a pool. Its type ("ours" or "client") is `input.poolType`, else detected from the
+ * super admin's domain (detectPoolType), and stored (addedAs).
+ *   ours   — a workspace on our own sub-domain: recorded as a recycled pool our admin
+ *            runs (isPlaceholder, placeholderEmail = the super admin, placeholderDomain =
+ *            its domain), but offered to new clients only once the audit queued after the
+ *            add shows Google holds nothing else (only that admin, only that domain):
+ *            idleSince is set then (confirmAddedPoolEmpty, poolAudit.service.ts)
+ *   client — a client's own workspace ("Client A"): the import after add records its
+ *            users (its admin too) and domains as the client's order
+ * The new pool's JSON carries poolType.
+ */
 export async function createAdmin(input: CreateAdminInput) {
   const domain = (
     input.domain && input.domain.trim() ? input.domain : deriveDomain(input.primaryEmail)
   ).toLowerCase();
   if (!domain) {
     throw new ConflictError("Could not determine domain from primaryEmail (missing '@'?)");
+  }
+  const impersonationEmail = input.impersonationEmail.trim().toLowerCase();
+  const poolType: PoolType = input.poolType ?? (await detectPoolType(impersonationEmail)).poolType;
+  const adminDomain = deriveDomain(impersonationEmail);
+  if (poolType === "ours" && !adminDomain) {
+    throw new ConflictError("Could not determine the super admin's domain (missing '@'?)");
   }
 
   const existing = await prisma.adminAccount.findFirst({
@@ -65,12 +118,18 @@ export async function createAdmin(input: CreateAdminInput) {
     ? await upsertProjectByName(input.projectName)
     : null;
 
-  return prisma.adminAccount.create({
+  const created = await prisma.adminAccount.create({
     data: {
       displayName: input.displayName,
       primaryEmail: input.primaryEmail.toLowerCase(),
       domain,
-      impersonationEmail: input.impersonationEmail.toLowerCase(),
+      impersonationEmail,
+      addedAs: poolType,
+      // ours: our admin runs it on its own domain (the workspace primary); not available
+      // until the audit after the add shows nothing else is in it
+      ...(poolType === "ours"
+        ? { isPlaceholder: true, placeholderEmail: impersonationEmail, placeholderDomain: adminDomain, idleSince: null }
+        : {}),
       projectName: input.projectName || null,
       projectId: project?.id ?? null,
       projectSheet: input.projectSheet || null,
@@ -85,6 +144,7 @@ export async function createAdmin(input: CreateAdminInput) {
       notes: input.notes,
     },
   });
+  return { ...created, poolType: poolTypeOf(created) };
 }
 
 export interface UpdateAdminInput {
@@ -172,10 +232,14 @@ export async function updateAdmin(id: string, input: UpdateAdminInput) {
   }
 }
 
+/**
+ * One pool, with its type: poolType ("ours" for a recycled pool, else "client") and
+ * legacyPool (a pool added before pool types existed: its data stays as it is).
+ */
 export async function getAdmin(id: string) {
   const admin = await prisma.adminAccount.findUnique({ where: { id } });
   if (!admin) throw new NotFoundError("Admin account");
-  return admin;
+  return { ...admin, poolType: poolTypeOf(admin), legacyPool: isLegacyPool(admin) };
 }
 
 export interface WorkspaceUser {
@@ -186,15 +250,20 @@ export interface WorkspaceUser {
   /**
    * one of our accounts, not a client user: on a recycled pool our operator only (any
    * other account, the client's admin the system runs through included, is the
-   * client's), on a legacy pool the operator admin or a legacy placeholder admin
+   * client's), on a client pool only a legacy placeholder admin (the client's admin the
+   * system runs through is a client user)
    */
   isOurAdmin: boolean;
+  /** the account the system works through in this pool (impersonationEmail, or the console sign-in) */
+  isRunAs: boolean;
   lastLoginTime: string | null;
   creationTime: string | null;
 }
 
 export interface WorkspaceUsersResult {
   ok: true;
+  /** whose workspace this is: "ours" (a recycled pool) or "client" */
+  poolType: PoolType;
   /** every user in Google, our admin included */
   total: number;
   /**
@@ -250,6 +319,7 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
         suspended: gu.suspended === true,
         isAdmin: gu.isAdmin === true,
         isOurAdmin: isOurAccount(admin, gu.primaryEmail, gu.id),
+        isRunAs: isRunAsEmail(admin, gu.primaryEmail),
         lastLoginTime: gu.lastLoginTime ?? null,
         creationTime: gu.creationTime ?? null,
       });
@@ -267,6 +337,7 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
   );
   return {
     ok: true,
+    poolType: poolTypeOf(admin),
     total: users.length,
     used,
     totalLicenses: admin.totalLicenses,
@@ -278,8 +349,8 @@ export async function listWorkspaceUsers(adminId: string): Promise<WorkspaceUser
 
 /**
  * Pool filter by the last access check (sync or audit):
- *   ok | problem (no access) | unchecked | empty (ready for a new client: reachable, no
- *   users besides our admin, and a recycled pool marked available with 2 or more seats)
+ *   ok | problem (no access) | unchecked | empty (ready for a new client: a recycled pool
+ *   of ours, reachable, no users besides our admin, marked available, 2 or more seats)
  *   | in_use (reachable and not empty: the "In use" part of the Pool access bar)
  *   or one exact status (admin_missing, dwd_missing, not_admin, suspended, error)
  */
@@ -363,6 +434,8 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
     workspace_admin_count: number | null;
     client_users: number | null;
     ready_for_new_client: boolean;
+    poolType: PoolType;
+    legacyPool: boolean;
   }>>`
     SELECT
       a.id,
@@ -385,10 +458,17 @@ export async function listAdmins(q: ListAdminsQuery = {}) {
       a.access_error,
       a.workspace_user_count,
       a.workspace_admin_count,
-      -- users in Google besides our admin (same number as workspace_user_count)
-      a.workspace_user_count AS client_users,
+      -- the client's users in Google. A recycled pool: every account but our admin (the
+      -- audit's or sync's count). A client pool: every account that takes a seat, the
+      -- client's admin the system runs through included (rule 9; a count stored before
+      -- that rule left it out, the seat count never did)
+      CASE WHEN ${RECYCLED_POOL_SQL} THEN a.workspace_user_count
+           ELSE COALESCE(s.used_licenses, a.workspace_user_count) END AS client_users,
       -- the "Empty, ready for a new client" rule of the access filter (poolSql.ts)
-      COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false) AS ready_for_new_client
+      COALESCE(${READY_FOR_NEW_CLIENT_SQL}, false) AS ready_for_new_client,
+      -- whose workspace it is (poolTypeOf), and whether it is a legacy pool (isLegacyPool)
+      CASE WHEN ${RECYCLED_POOL_SQL} THEN 'ours' ELSE 'client' END AS "poolType",
+      ${LEGACY_POOL_SQL} AS "legacyPool"
     FROM admin_accounts a
     LEFT JOIN current_license_status s ON s.admin_account_id = a.id
     ${where}
@@ -536,10 +616,20 @@ export interface PoolGoogleState {
   usedLicenses: number | null;
   freeLicenses: number | null;
   syncedAt: Date | null;
-  /** users in Google besides our admin */
+  /**
+   * the client's users in Google: on a recycled pool every account but our admin, on a
+   * client pool every account (the client's admin the system works through included)
+   */
   clientUsers: number | null;
-  /** 1 when our operator admin takes one of the used seats, 0 when it doesn't */
+  /**
+   * 1 when our operator admin takes one of the used seats, 0 when it doesn't. Always 0 on
+   * a client pool, which has no admin of ours (only a legacy placeholder, never counted)
+   */
   ourAdminSeat: 0 | 1 | null;
+  /** whose workspace this is: "ours" (a recycled pool) or "client" */
+  poolType: PoolType;
+  /** a pool added before pool types existed: its data stays as it is */
+  legacyPool: boolean;
   /**
    * True while a client holds a recycled pool: our own admin is removed and the system
    * works through the client's super-admin (runsAs) until the client is cancelled.
@@ -636,6 +726,7 @@ export async function getAdminUsage(adminIds: string[]) {
         isPlaceholder: true,
         placeholderEmail: true,
         placeholderDomain: true,
+        addedAs: true,
       },
     }),
     // Same source as the Admin pools list, so both show the same numbers.
@@ -663,15 +754,20 @@ export async function getAdminUsage(adminIds: string[]) {
       isPlaceholder,
       placeholderEmail,
       placeholderDomain,
+      addedAs,
       ...a
     } = row;
-    const identity = { impersonationEmail: a.impersonationEmail, consoleEmail, isPlaceholder, placeholderEmail, placeholderDomain };
+    const identity = { impersonationEmail: a.impersonationEmail, consoleEmail, isPlaceholder, placeholderEmail, placeholderDomain, addedAs };
+    const recycled = isRecycledPool(identity);
     const myDomains = domains.filter((d) => d.adminAccountId === a.id);
     const myUsers = users.filter((u) => u.adminAccountId === a.id);
 
     const license = licenseOf.get(a.id);
     const usedLicenses = license ? Number(license.used_licenses) : null;
-    const clientUsers = workspaceUserCount ?? null;
+    // A client pool (rule 9): every account that takes a seat is the client's, its admin
+    // the system works through included (a legacy placeholder of ours takes none), so the
+    // seat count is the client users; a count stored before that rule left the admin out.
+    const clientUsers = recycled ? (workspaceUserCount ?? null) : (usedLicenses ?? workspaceUserCount ?? null);
     const googleDomains = readWorkspaceDomains(workspaceDomains);
     const google: PoolGoogleState = {
       totalLicenses: a.totalLicenses,
@@ -679,16 +775,20 @@ export async function getAdminUsage(adminIds: string[]) {
       freeLicenses: license ? Number(license.free_licenses) : null,
       syncedAt: license?.snapshot_time ?? null,
       clientUsers,
-      // used counts our operator whenever its seat is not for sale (a legacy pool's
-      // operator always; a recycled pool's unless the pool is idle with 2 or more
-      // seats: while a client is placed or cancelled, when a hand-over could not delete
-      // it, and on a 1-seat pool), so used minus the client users is our admin's seat.
-      // On an idle recycled pool of 2 or more seats its seat is for sale, and while a
-      // client holds the pool our operator is deleted: 0.
+      // Recycled pool: used counts our operator whenever its seat is not for sale (unless
+      // the pool is idle with 2 or more seats: while a client is placed or cancelled, when
+      // a hand-over could not delete it, and on a 1-seat pool), so used minus the client
+      // users is our admin's seat. On an idle recycled pool of 2 or more seats its seat is
+      // for sale, and while a client holds the pool our operator is deleted: 0. A client
+      // pool has no admin of ours holding a seat: 0.
       ourAdminSeat:
-        usedLicenses !== null && clientUsers !== null
-          ? (Math.max(0, Math.min(1, usedLicenses - clientUsers)) as 0 | 1)
-          : null,
+        usedLicenses === null || clientUsers === null
+          ? null
+          : recycled
+            ? (Math.max(0, Math.min(1, usedLicenses - clientUsers)) as 0 | 1)
+            : 0,
+      poolType: recycled ? "ours" : "client",
+      legacyPool: isLegacyPool(identity),
       runsAsClientAdmin: runsAsClientAdmin(identity),
       runsAs: a.impersonationEmail,
       accessStatus,
@@ -741,6 +841,10 @@ export async function getAdminUsage(adminIds: string[]) {
         email: u.email,
         fullName: u.fullName,
         status: u.status,
+        // the domain's admin (super admin), and whether the system works through this
+        // account (a client pool's stored admin, recorded with the client's users)
+        isWorkspaceAdmin: u.isWorkspaceAdmin,
+        isRunAs: u.status !== "deleted" && isRunAsEmail(identity, u.email),
         provisionedAt: u.provisionedAt,
         deletedAt: u.deletedAt,
         durationDays:

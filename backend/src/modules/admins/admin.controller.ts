@@ -5,6 +5,7 @@ import {
   createAdmin,
   decommissionAdmin,
   deriveDomain,
+  detectPoolType,
   getAdmin,
   getAdminUsage,
   hardDeleteAdmin,
@@ -83,6 +84,8 @@ const createSchema = z.object({
   productId: z.string().optional(),
   notes: z.string().optional(),
   recoveryEmail: z.preprocess(blankToUndef, z.string().email().optional()),
+  /** whose workspace this is; left out, detected from the super admin's domain */
+  poolType: z.preprocess(blankToUndef, z.enum(["ours", "client"]).optional()),
 });
 
 const updateSchema = z.object({
@@ -116,6 +119,10 @@ const listSchema = z.object({
   orderBy: z.enum(["free_licenses_asc", "free_licenses_desc", "name"]).optional(),
 });
 
+/**
+ * Add one pool. Its type ("ours" | "client") is the request's poolType, else detected
+ * from the super admin's domain (createAdmin). The answer is the new pool with poolType.
+ */
 export async function createAdminController(req: Request, res: Response): Promise<void> {
   const data = createSchema.parse(req.body);
   const admin = await createAdmin(data);
@@ -129,10 +136,11 @@ export async function createAdminController(req: Request, res: Response): Promis
     targetId: admin.id,
     targetLabel: admin.domain,
     adminAccountId: admin.id,
-    payload: { ...auditData, passwordProvided: Boolean(password) },
+    payload: { ...auditData, poolType: admin.poolType, passwordProvided: Boolean(password) },
     ip: req.ip,
   });
-  // Read the new workspace in the background and record the users already in it.
+  // Read the new workspace in the background: a client's workspace has its users (its
+  // admin too) and domains recorded; a pool of ours is offered once it holds nothing else.
   await enqueueAuditAndImport([admin.id]).catch((err) =>
     logger.warn({ err, adminId: admin.id }, "import after add not queued"),
   );
@@ -182,10 +190,15 @@ const verifySchema = z.object({
 
 /**
  * Test if DWD is properly granted in this admin's workspace.
- * Tries to fetch the customer info — fails if DWD not set up correctly.
+ * Tries to fetch the customer info — fails if DWD not set up correctly. Either way it
+ * also says which pool type the workspace looks like (detectedPoolType, with
+ * poolTypeReason): "ours" when the super admin's domain is one of our System Domains or a
+ * sub-domain of one, else "client".
  */
 export async function verifyAdminController(req: Request, res: Response): Promise<void> {
   const { impersonationEmail } = verifySchema.parse(req.body);
+  const detected = await detectPoolType(impersonationEmail);
+  const poolTypeFacts = { detectedPoolType: detected.poolType, poolTypeReason: detected.reason };
   try {
     const customer = await callGoogleApi(impersonationEmail, async ({ directory }) => {
       return directory.customers.get({ customerKey: "my_customer" });
@@ -194,6 +207,7 @@ export async function verifyAdminController(req: Request, res: Response): Promis
       ok: true,
       customerId: customer.data.id,
       customerDomain: customer.data.customerDomain,
+      ...poolTypeFacts,
     });
   } catch (err: unknown) {
     const e = err as { message?: string; code?: number; status?: number };
@@ -202,6 +216,7 @@ export async function verifyAdminController(req: Request, res: Response): Promis
       ok: false,
       error: e.message ?? "Verification failed",
       hint: "Check that DWD is granted with all required scopes in this workspace's admin console.",
+      ...poolTypeFacts,
     });
   }
 }
@@ -356,6 +371,7 @@ interface BulkRow {
   adminCreatedAt?: string;
   provider?: string;
   recoveryEmail?: string;
+  poolType?: string;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -370,7 +386,8 @@ const bulkImportSchema = z.object({
  * Bulk-create admin pools from CSV text.
  * Required columns: displayName, primaryEmail, impersonationEmail
  * Optional columns: projectName, projectSheet, password, totalLicenses, adminCreatedAt, provider,
- *   recoveryEmail
+ *   recoveryEmail, poolType ("ours" | "client"; empty: detected from the super admin's
+ *   domain, see createAdmin)
  * A row whose pool already exists is skipped, except that a non-empty recoveryEmail is
  * saved onto the existing pool ("updated"), so a sheet can fill in recovery emails later.
  * Derived/auto: domain (from primaryEmail), skuId/productId (env defaults), customerId (Google sync).
@@ -405,6 +422,8 @@ export async function bulkImportController(req: Request): Promise<HandlerReply> 
       status: "created" | "updated" | "skipped" | "failed";
       message?: string;
       adminId?: string;
+      /** a created pool's type */
+      poolType?: "ours" | "client";
     }>;
   } = { total: rows.length, created: 0, updated: 0, skipped: 0, failed: 0, importQueued: 0, items: [] };
 
@@ -432,6 +451,11 @@ export async function bulkImportController(req: Request): Promise<HandlerReply> 
         if (recoveryEmail && !EMAIL_RE.test(recoveryEmail)) {
           throw new Error(`recoveryEmail "${row.recoveryEmail}" is not a valid email`);
         }
+        const typed = row.poolType?.trim().toLowerCase() || undefined;
+        if (typed && typed !== "ours" && typed !== "client") {
+          throw new Error(`poolType "${row.poolType}" must be ours or client (or empty, to detect it)`);
+        }
+        const poolType = typed as "ours" | "client" | undefined;
 
         const existing = await prisma.adminAccount.findFirst({
           where: {
@@ -480,11 +504,12 @@ export async function bulkImportController(req: Request): Promise<HandlerReply> 
           adminCreatedAt: row.adminCreatedAt || undefined,
           totalLicenses: row.totalLicenses ? Number(row.totalLicenses) : undefined,
           recoveryEmail,
+          poolType,
         });
 
         createdIds.push(admin.id);
         results.created++;
-        results.items.push({ row: lineNum, domain: dom, status: "created", adminId: admin.id });
+        results.items.push({ row: lineNum, domain: dom, status: "created", adminId: admin.id, poolType: admin.poolType });
       } catch (err) {
         const e = err as { message?: string };
         results.failed++;
@@ -516,8 +541,9 @@ export async function bulkImportController(req: Request): Promise<HandlerReply> 
       .catch((err) => logger.warn({ err }, "bulk import: licenseSync enqueue failed"));
   }
 
-  // Every new pool: read its workspace and record the users already in it (the
-  // CSV's totalLicenses is what was bought; the rest stays free).
+  // Every new pool: read its workspace. A client's workspace has the users already in it
+  // recorded, its admin too (the CSV's totalLicenses is what was bought; the rest stays
+  // free); a pool of ours is offered to new clients once it holds nothing else.
   if (createdIds.length) {
     const queued = await enqueueAuditAndImport(createdIds).catch((err) => {
       logger.warn({ err }, "bulk import: audit + import enqueue failed");

@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
+import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
 import PoolNotAvailableNotice, { cancelNotices, type CancelNotice } from "../components/PoolNotAvailableNotice";
 import PageHeader from "../components/PageHeader";
@@ -10,7 +11,8 @@ import SeatSlots from "../components/SeatSlots";
 import StatusDot, { type DotTone } from "../components/StatusDot";
 import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
 import { plural } from "../lib/format";
-import type { AdminUsage, OrderDomainStatus } from "../api/types";
+import { POOL_TYPE_HINT, POOL_TYPE_LABEL, seatSplit } from "../lib/poolIdentity";
+import type { AdminUsage, OrderDomainStatus, PoolType } from "../api/types";
 
 const POOL_STATUS: Record<AdminUsage["admin"]["status"], { tone: DotTone; label: string }> = {
   active: { tone: "success", label: "Active" },
@@ -224,12 +226,18 @@ export default function ProjectDetail() {
                         className="transition-colors duration-150 ease-out hover:bg-bg-muted/60"
                       >
                         <td className={TD}>
-                          <Link
-                            to={`/admin-pools/${u.admin.id}`}
-                            className={`font-medium text-text-primary ${LINK}`}
-                          >
-                            {u.admin.displayName}
-                          </Link>
+                          <span className="inline-flex items-center gap-2">
+                            <Link
+                              to={`/admin-pools/${u.admin.id}`}
+                              className={`font-medium text-text-primary ${LINK}`}
+                            >
+                              {u.admin.displayName}
+                            </Link>
+                            {/* Only our own pools are marked, as on the Admin pools list. */}
+                            {poolTypeOfUsage(u) === "ours" && (
+                              <Chip title={POOL_TYPE_HINT.ours}>{POOL_TYPE_LABEL.ours}</Chip>
+                            )}
+                          </span>
                         </td>
                         <td className={`${TD} font-mono text-[13px] text-text-secondary`}>
                           {u.admin.domain}
@@ -333,8 +341,18 @@ export default function ProjectDetail() {
 }
 
 /**
+ * Whose workspace a project's pool is, when the API says so (see PoolType): a recycled pool
+ * a client holds is ours; otherwise unknown here, and the seat facts are taken as they come.
+ */
+function poolTypeOfUsage(u: AdminUsage): PoolType | null {
+  return u.admin.poolType ?? u.google?.poolType ?? (u.google?.runsAsClientAdmin ? "ours" : null);
+}
+
+/**
  * A pool's seats as Google counts them (the last license sync), the same numbers as
- * the Admin pools list. An older API without them shows this project's recorded users.
+ * the Admin pools list: in a client's own workspace every user is the client's, its admin
+ * included, and no seat is ours (seatSplit). An older API without them shows this
+ * project's recorded users.
  */
 function PoolSeats({ u }: { u: AdminUsage }) {
   const g = u.google;
@@ -348,11 +366,19 @@ function PoolSeats({ u }: { u: AdminUsage }) {
       </span>
     );
   }
+  const { clients, ours } = seatSplit(g.clientUsers, g.ourAdminSeat, poolTypeOfUsage(u));
+  const title =
+    g.usedLicenses == null
+      ? `${plural(g.totalLicenses, "seat")}, usage unknown until a sync works`
+      : `${g.usedLicenses.toLocaleString()} of ${plural(g.totalLicenses, "seat")} used${
+          clients == null ? "" : ` (${plural(clients, "client user")}${ours === 1 ? " + our admin" : ""})`
+        }`;
   return (
     <span className="inline-flex items-center gap-3">
-      <SeatSlots used={g.usedLicenses} total={g.totalLicenses} ours={g.ourAdminSeat} />
+      <SeatSlots used={g.usedLicenses} total={g.totalLicenses} ours={ours} />
       <span
         className={`text-[13px] tabular-nums ${g.freeLicenses == null ? "text-text-muted" : "text-text-secondary"}`}
+        title={title}
       >
         {g.freeLicenses == null ? "—" : `${g.freeLicenses.toLocaleString()} free`}
       </span>

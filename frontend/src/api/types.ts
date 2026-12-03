@@ -54,7 +54,11 @@ export interface AdminAccount {
   access_status?: AccessStatus | null;
   access_checked_at?: string | null;
   access_error?: string | null;
-  /** users in Google other than our operator admin */
+  /**
+   * users in Google that are not ours: in our pools every user besides our admin, in a
+   * client's own workspace every user, the client's admin included (an older API left
+   * that admin out: lib/poolIdentity.ts seatSplit folds it back in)
+   */
   workspace_user_count?: number | null;
   /** the same count under its console name, "client users" (newer API) */
   client_users?: number | null;
@@ -65,6 +69,39 @@ export interface AdminAccount {
    * besides our admin, and a recycled pool marked available with 2 or more seats
    */
   ready_for_new_client?: boolean;
+  /** whose workspace the pool is (see PoolType); absent from an older API */
+  poolType?: PoolType;
+  /** a pool added before pool types existed (see AdminAccountRecord.legacyPool) */
+  legacyPool?: boolean;
+}
+
+/**
+ * Whose workspace a pool is (lib/poolIdentity.ts):
+ *   ours   — on our own sub-domain (placeholderDomain set), the workspace primary: while
+ *            no client holds it, only our admin is in it and it is offered to new clients;
+ *            while a client holds it, the client's admin runs it and ours is deleted
+ *   client — "Client A's workspace": bought on the client's own domain, its primary. The
+ *            stored admin is the client's admin, whose access the system works through:
+ *            one of the client's users, holding a client seat. New clients are never
+ *            placed in it; when its client cancels, it is recycled onto our sub-domain.
+ */
+export type PoolType = "ours" | "client";
+
+/**
+ * POST /api/admins/verify (Verify DWD). On success it also says which pool type the
+ * workspace looks like, from the super admin's domain: one of our System Domains or a
+ * sub-domain of one is "ours". Absent from an older API.
+ */
+export interface VerifyAdminResult {
+  ok: boolean;
+  customerId?: string;
+  customerDomain?: string;
+  verified?: boolean;
+  error?: string;
+  hint?: string;
+  detectedPoolType?: PoolType;
+  /** why, in plain English, e.g. "x.dukori.com is a sub-domain of dukori.com, one of our System Domains" */
+  poolTypeReason?: string;
 }
 
 /**
@@ -116,6 +153,14 @@ export interface AdminAccountRecord {
   placeholderEmail?: string | null;
   placeholderDomain?: string | null;
   idleSince?: string | null;
+  /** whose workspace the pool is (see PoolType); absent from an older API */
+  poolType?: PoolType;
+  /**
+   * A pool added before pool types existed (a client's own workspace): its data stays as
+   * it is. The system never recycles, imports or cleans it up, and it never takes a new
+   * client. Absent from an older API.
+   */
+  legacyPool?: boolean;
 }
 
 export type AccessStatus = "ok" | "admin_missing" | "dwd_missing" | "not_admin" | "suspended" | "error";
@@ -160,8 +205,14 @@ export interface PoolWorkspaceUserRow {
   googleUserId: string | null;
   isAdmin: boolean;
   isDelegatedAdmin: boolean;
-  /** our own operator admin (the account the system acts as) */
+  /**
+   * an account of ours: our operator admin (the account the system acts as) or a legacy
+   * placeholder admin. An older API also marked a client's own workspace's admin, which the
+   * system acts as too but which is the client's: pages name that one the client's admin.
+   */
   isOperator: boolean;
+  /** the account the system works through in this pool (the stored admin); absent from an older API */
+  isRunAs?: boolean;
   suspended: boolean;
   orgUnitPath: string | null;
   googleCreatedAt: string | null;
@@ -183,6 +234,7 @@ export interface PoolWorkspace {
   accessStatus: AccessStatus | null;
   accessCheckedAt: string | null;
   accessError: string | null;
+  /** users in Google that are not ours (see AdminAccount.workspace_user_count) */
   workspaceUserCount: number | null;
   workspaceAdminCount: number | null;
   workspaceDomains: WorkspaceDomain[];
@@ -200,15 +252,20 @@ export interface PoolGoogleFacts {
   usedLicenses: number | null;
   freeLicenses: number | null;
   syncedAt: string | null;
-  /** users in Google besides our admin (workspaceUserCount) */
+  /**
+   * the client's users in Google (workspaceUserCount): in a client's own workspace every
+   * user, the client's admin included; in our pools every user besides our admin
+   */
   clientUsers: number | null;
   /**
    * 1 when our admin's seat is counted among the used ones, 0 when it isn't, null when
-   * unknown. 0 on a recycled pool a client holds (our admin is removed), and on an idle
-   * recycled pool with 2 or more seats (no client domain live on it, no account but ours
-   * in Google), where Google still counts our admin's seat but it is shown as free
-   * because our admin is removed when the next client is handed the pool. A 1-seat
-   * recycled pool always counts it: the client's admin needs a seat of its own first.
+   * unknown. 0 in a client's own workspace (no account of ours is in it; an older API
+   * counted the client's admin here, as if it were ours), on a recycled pool a client
+   * holds (our admin is removed), and on an idle recycled pool with 2 or more seats (no
+   * client domain live on it, no account but ours in Google), where Google still counts
+   * our admin's seat but it is shown as free because our admin is removed when the next
+   * client is handed the pool. A 1-seat recycled pool always counts it: the client's
+   * admin needs a seat of its own first.
    */
   ourAdminSeat: 0 | 1 | null;
   accessStatus: AccessStatus | null;
@@ -224,6 +281,10 @@ export interface PoolGoogleFacts {
   runsAsClientAdmin?: boolean;
   /** the account the system acts through in this workspace; absent from an older API */
   runsAs?: string;
+  /** whose workspace the pool is, when the API sends it here too (see PoolType) */
+  poolType?: PoolType;
+  /** a pool added before pool types existed (see AdminAccountRecord.legacyPool) */
+  legacyPool?: boolean;
 }
 
 /**
@@ -271,14 +332,22 @@ export interface WorkspaceUser {
   fullName: string | null;
   suspended: boolean;
   isAdmin: boolean;
-  /** our operator admin (or a legacy placeholder admin), not a client user; absent from an older API */
+  /**
+   * our operator admin (or a legacy placeholder admin), not a client user; absent from an
+   * older API. An older API also marked a client's own workspace's admin, which is the
+   * client's: pages name it the client's admin and count it as a client user.
+   */
   isOurAdmin?: boolean;
+  /** the account the system works through in this workspace; absent from an older API */
+  isRunAs?: boolean;
   lastLoginTime: string | null;
   creationTime: string | null;
 }
 
 export interface WorkspaceUsersResult {
   ok: true;
+  /** whose workspace the pool is (see PoolType); absent from an older API */
+  poolType?: PoolType;
   /** every user in Google, our admin included */
   total: number;
   /**
@@ -374,6 +443,12 @@ export interface LicenseSummary {
   totalCapacity: number;
   totalUsed: number;
   totalFree: number;
+  /** Pools New Order offers a new domain (empty pools of ours). */
+  readyPools: number;
+  /** Every seat of those pools: our admin's seat is freed when the client comes. */
+  freeForNewClients: number;
+  /** Free seats in all other pools: a client's unused seats, and old-style pools. */
+  unusedNotForSale: number;
   critical: number;
   low: number;
   healthy: number;
@@ -580,6 +655,8 @@ export interface AdminUsage {
     projectSheet: string | null;
     provider: string | null;
     adminCreatedAt: string | null;
+    /** whose workspace the pool is, when the API sends it here too (see PoolType) */
+    poolType?: PoolType;
   };
   stats: {
     totalDomainsEver: number;
@@ -614,6 +691,13 @@ export interface AdminUsage {
     email: string;
     fullName: string;
     status: OrderUserStatus;
+    /** the domain's admin (its first user, made super admin); absent from an older API */
+    isWorkspaceAdmin?: boolean;
+    /**
+     * a live record of the account the system works through: the client's admin (in a
+     * client's own workspace, or a recycled pool a client holds); absent from an older API
+     */
+    isRunAs?: boolean;
     provisionedAt: string | null;
     deletedAt: string | null;
     durationDays: number | null;
@@ -698,7 +782,7 @@ export interface ListResult<T> {
   offset: number;
 }
 
-// ── Migrations (primary-domain recycle) ──────────────────────────────────────
+// ── Migrations (cancels that change a pool's admin side) ─────────────────────
 export type MigrationRunStatus = "running" | "completed" | "partial" | "failed";
 export type MigrationTaskStatus = "pending" | "running" | "waiting" | "succeeded" | "failed";
 export type MigrationStepStatus = "pending" | "running" | "done" | "failed" | "waiting";
@@ -727,11 +811,15 @@ export interface MigrationRunSummary {
 export interface MigrationTask {
   id: string;
   /**
-   * primary_swap: a primary-domain recycle (the client domain is swapped to the sub-domain);
+   * primary_swap: the earlier primary-domain recycle (the client domain is swapped to the
+   * sub-domain and the stored admin is renamed onto it);
    * client_handback: a cancel on a recycled pool the client holds (our admin is brought
-   * back on the sub-domain, then the client's users and domain are removed)
+   * back on the sub-domain, then the client's users and domain are removed);
+   * pool_recycle: the cancel of a client's own workspace ("Client A"): our sub-domain is
+   * added and made primary, our admin is created on it, then every user of the client
+   * (its admin too) and its domains are deleted, and the pool is ours for new clients
    */
-  kind?: "primary_swap" | "client_handback";
+  kind?: "primary_swap" | "client_handback" | "pool_recycle";
   migrationRunId: string;
   adminAccountId: string;
   orderDomainId: string | null;

@@ -22,6 +22,7 @@ import type {
   ProjectDetail,
   ProvisioningJob,
   PoolEvent,
+  PoolType,
   SaveLiveReport,
   StaffRole,
   StaffUser,
@@ -32,6 +33,7 @@ import type {
   MigrationTask,
   Proxy,
   User,
+  VerifyAdminResult,
   WorkspaceUsersResult,
 } from "./types";
 
@@ -80,15 +82,9 @@ export const admins = {
     api.post<AdminAccount>("/api/admins", data).then((r) => r.data),
   update: (id: string, data: Record<string, unknown>) =>
     api.patch<AdminAccount>(`/api/admins/${id}`, data).then((r) => r.data),
+  /** Verify DWD; on success it also says which pool type the workspace looks like. */
   verify: (impersonationEmail: string) =>
-    api.post<{
-      ok: boolean;
-      customerId?: string;
-      customerDomain?: string;
-      verified?: boolean;
-      error?: string;
-      hint?: string;
-    }>("/api/admins/verify", { impersonationEmail }).then((r) => r.data),
+    api.post<VerifyAdminResult>("/api/admins/verify", { impersonationEmail }).then((r) => r.data),
   verifyAndSync: (id: string) =>
     api.post<{ ok: boolean; used?: number; free?: number; total?: number; error?: string }>(
       `/api/admins/${id}/verify-and-sync`,
@@ -121,6 +117,8 @@ export const admins = {
         status: "created" | "updated" | "skipped" | "failed";
         message?: string;
         adminId?: string;
+        /** the type a created pool was added as (the row's, or detected); absent from an older API */
+        poolType?: PoolType;
       }>;
     }>("/api/admins/bulk-import", {
       csv,
@@ -495,7 +493,7 @@ export const orders = {
       }>(`/api/orders/${id}/cancel`, undefined, { timeout: CANCEL_TIMEOUT_MS })
       .then((r) => r.data),
   /**
-   * deferred: a task (a hand-back or a primary-domain recycle) finishes the cancel.
+   * deferred: a task (a hand-back, or the recycle of a client's own workspace) finishes the cancel.
    * finished: a cancelled domain whose cancel had not finished (Finish cancel) is finished now.
    * note: what staff should know (e.g. a domain without a pool: nothing was removed in Google).
    */

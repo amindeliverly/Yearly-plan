@@ -3,14 +3,28 @@
 // placement and cancellation.
 //
 // The system acts in a workspace through one super-admin (impersonationEmail, via
-// domain-wide delegation); browser sign-in uses consoleEmail when set.
+// domain-wide delegation); browser sign-in uses consoleEmail when set. That account is
+// never deleted while the pool runs through it (isRunAsEmail), whoever it belongs to.
 //
-// LEGACY pool (no system sub-domain): our operator admin lives on a client domain,
-// is never deleted and always holds a seat. A legacy "Reset to available" pool may
-// also hold a separate placeholder admin (placeholderEmail) while it is idle.
+// A pool is one Google Workspace of one of two types (poolTypeOf):
 //
-// RECYCLED pool (placeholderDomain = its permanent system sub-domain, the workspace
-// primary): our only account is our operator on that sub-domain.
+// CLIENT pool, "Client A's workspace" (no system sub-domain): bought on the client's own
+// domain, which is the workspace primary. The stored admin (impersonationEmail) is the
+// CLIENT's admin, whose access the system works through: it is one of the client's paid
+// users, so it counts as a used seat and a client user, and it is recorded with the
+// client's users (rule 9). Our only account there is a legacy "Reset to available"
+// placeholder admin (placeholderEmail), on an idle pool that has one.
+//   - added through the console or the API (addedAs "client"): cancelling its client
+//     recycles it (a pool_recycle migration task) into a pool of ours
+//   - a LEGACY pool (addedAs null: added before pool types existed): its data stays as it
+//     is. The system never recycles it (the cancel of its primary domain is refused),
+//     never resets, imports or cleans it up by itself (staff tools such as Save live data
+//     still do what staff ask), and it never takes a new client. What staff see follows
+//     the same rule; what the license sync and the audit store keeps the split from
+//     before it, the admin the system works through stored as ours (storedAsOurs).
+//
+// OURS, a RECYCLED pool (placeholderDomain = its permanent system sub-domain, the
+// workspace primary): our only account is our operator on that sub-domain.
 //   - idle, or a client being placed: our operator (on the sub-domain) is in charge
 //   - a client holds the pool: the system works through the client's super-admin,
 //     our operator is deleted and its address is kept in placeholderEmail, so it
@@ -39,6 +53,11 @@ export interface PoolIdentity {
    * the address alone decides.
    */
   operatorRemovalPending?: boolean | null;
+  /**
+   * The pool type the pool was added as ("ours" | "client"); null or left out for a pool
+   * added before pool types existed (a legacy pool, see isLegacyPool).
+   */
+  addedAs?: string | null;
 }
 
 /** An account as Google lists it: its primary address and, when read, its Google id. */
@@ -79,9 +98,10 @@ export function legacyPlaceholderEmail(admin: PoolIdentity): string | null {
 }
 
 /**
- * The permanent system sub-domain of a recycled pool, or null for a legacy pool.
+ * The permanent system sub-domain of a recycled pool, or null for a client pool.
  * A legacy placeholder pool also stores a placeholderDomain (the placeholder's), but
- * the system never ran through an account on it, so it is not recycled.
+ * the system never ran through an account on it, so it is not recycled. A client pool
+ * being recycled gets its sub-domain only when the system switches to our admin on it.
  */
 export function recycledSubdomain(admin: PoolIdentity): string | null {
   const sub = admin.placeholderDomain ? norm(admin.placeholderDomain) : "";
@@ -95,6 +115,24 @@ export function recycledSubdomain(admin: PoolIdentity): string | null {
 
 export function isRecycledPool(admin: PoolIdentity): boolean {
   return recycledSubdomain(admin) !== null;
+}
+
+/** Whose workspace a pool is: "ours" (a recycled pool, on our own sub-domain) or "client". */
+export type PoolType = "ours" | "client";
+
+export function poolTypeOf(admin: PoolIdentity): PoolType {
+  return isRecycledPool(admin) ? "ours" : "client";
+}
+
+/**
+ * A pool added before pool types existed (addedAs not set) that has no system
+ * sub-domain: its data stays as it is. The system never recycles it (a cancel of its
+ * primary domain is refused), never resets, imports or cleans it up by itself, and never
+ * offers it to a new domain. What staff see follows the same rules as any client pool;
+ * its stored counts keep the split from before rule 9 (storedAsOurs).
+ */
+export function isLegacyPool(admin: PoolIdentity): boolean {
+  return !isRecycledPool(admin) && admin.addedAs !== "client" && admin.addedAs !== "ours";
 }
 
 /** A recycled pool whose own operator (on the sub-domain) is in charge. */
@@ -118,15 +156,19 @@ export function ourOperatorEmail(admin: PoolIdentity): string | null {
 }
 
 /**
- * True for accounts that belong to us rather than to a client. Recycled pool: our
- * operator only (in charge, or its address kept for the hand-back); every other
- * account, on the sub-domain or not, is the client's, the client's admin the system
- * runs through included. An account at our operator's address is ours only:
+ * True for accounts that belong to us rather than to a client, for counting and
+ * recording (a client user is every account that is not ours). Recycled pool: our
+ * operator only (in charge, or its address kept for the hand-back); every other account,
+ * on the sub-domain or not, is the client's, the client's admin the system runs through
+ * included. An account at our operator's address is ours only:
  *   - while a client holds the pool, as long as a hand-over still has to delete our
  *     operator (operatorRemovalPending): once it is deleted, an account at its old address
  *     is one the client made there (the sub-domain is the workspace primary);
  *   - when both Google ids are known (`googleId`, operatorGoogleId), with that very id.
- * Legacy pool: the operator, and a legacy placeholder admin.
+ * Client pool (legacy ones included): only a legacy "Reset to available" placeholder
+ * admin. The stored admin the system runs through is the client's admin, one of its
+ * paid users (rule 9): never "ours" here. That account is still never deleted while the
+ * pool runs through it (isRunAsEmail), which is a different question.
  */
 export function isOurAccount(admin: PoolIdentity, email: string | null | undefined, googleId?: string | null): boolean {
   if (!email) return false;
@@ -137,9 +179,22 @@ export function isOurAccount(admin: PoolIdentity, email: string | null | undefin
     if (googleId && admin.operatorGoogleId) return googleId === admin.operatorGoogleId;
     return true;
   }
-  if (isRunAsEmail(admin, email)) return true;
   const legacy = legacyPlaceholderEmail(admin);
   return !!legacy && norm(legacy) === norm(email);
+}
+
+/**
+ * Whose an account is as the license sync and the audit STORE it (workspaceUserCount,
+ * workspaceAdminCount, the audit list's isOperator): isOurAccount, except on a legacy
+ * pool, whose stored data stays as it was before rule 9 (rule 8: old pools' data is not
+ * changed): there the account the system works through is still stored as ours. What
+ * staff see follows rule 9 on every pool all the same (the seat count, getAdminUsage,
+ * listAdmins, the live users tab, getPoolWorkspace). `admin` must carry addedAs (a full
+ * pool row): without it every client pool reads as a legacy one.
+ */
+export function storedAsOurs(admin: PoolIdentity, email: string | null | undefined, googleId?: string | null): boolean {
+  if (isOurAccount(admin, email, googleId)) return true;
+  return isLegacyPool(admin) && isRunAsEmail(admin, email);
 }
 
 /**
@@ -186,8 +241,9 @@ export function isIdleRecycledPool(
  * it is deleted when the next client is handed the pool, so its seat is for sale. On a
  * 1-seat pool it never is (the client's admin needs a seat of its own before our
  * operator may be removed), and while a client is placed, holds the pool or is being
- * cancelled, our operator in the workspace really holds a seat. Legacy pool: every
- * account but a placeholder admin (the operator holds a seat).
+ * cancelled, our operator in the workspace really holds a seat. Client pool: every
+ * account but a legacy placeholder admin (the client's admin the system runs through
+ * holds a seat like any other client user).
  *
  * `idle`: whether the pool is idle, from isIdleRecycledPool; left out, the isPlaceholder
  * flag alone decides.
@@ -217,23 +273,26 @@ export function takesSoldSeat(
  * users tab and the usage numbers (see takesSoldSeat). `listed` are the accounts Google
  * lists (an address, or an address with its Google id); our operator a hand-over deleted
  * a moment ago that Google still lists is left out (isDeletedOperatorEntry).
- *   accounts   — every account in Google, ours included
- *   used       — seats in use
- *   otherUsers — the client's users: every account that is not ours
- *   idle       — an idle recycled pool (our operator's seat may be for sale)
+ *   accounts         — every account in Google, ours included
+ *   used             — seats in use
+ *   otherUsers       — the client's users: every account that is not ours
+ *   storedOtherUsers — the same as the license sync stores it (storedAsOurs: on a legacy
+ *                      pool the account the system works through is left out, as before)
+ *   idle             — an idle recycled pool (our operator's seat may be for sale)
  */
 export function countSeats(
   admin: PoolIdentity,
   listed: Array<string | null | undefined | ListedAccount>,
   liveOrderDomains: number,
-): { accounts: number; used: number; otherUsers: number; idle: boolean } {
+): { accounts: number; used: number; otherUsers: number; storedOtherUsers: number; idle: boolean } {
   const all = listed
     .map((a): ListedAccount => (a !== null && typeof a === "object" ? a : { email: a }))
     .filter((a) => !isDeletedOperatorEntry(admin, a.id));
   const otherUsers = all.filter((a) => !isOurAccount(admin, a.email, a.id)).length;
+  const storedOtherUsers = all.filter((a) => !storedAsOurs(admin, a.email, a.id)).length;
   const idle = isIdleRecycledPool(admin, { otherAccounts: otherUsers, liveOrderDomains });
   const used = all.filter((a) => takesSoldSeat(admin, a.email, idle, a.id)).length;
-  return { accounts: all.length, used, otherUsers, idle };
+  return { accounts: all.length, used, otherUsers, storedOtherUsers, idle };
 }
 
 /**

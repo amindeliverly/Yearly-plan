@@ -6,7 +6,14 @@ import { usePermission } from "../hooks/usePermission";
 import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
 import { formatCount, formatDate, formatDateTime, formatTimeAgo, plural } from "../lib/format";
 import { eventLabel } from "../lib/poolEvents";
-import { isRecycledPool, operatorSeatForSale } from "../lib/poolIdentity";
+import {
+  isRunAsEmail,
+  operatorSeatForSale,
+  poolTypeOf,
+  POOL_TYPE_HINT,
+  POOL_TYPE_LABEL,
+  seatSplit,
+} from "../lib/poolIdentity";
 import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
 import PageHeader from "../components/PageHeader";
@@ -21,7 +28,9 @@ import type {
   OrderUserStatus,
   PoolCandidate,
   PoolGoogleFacts,
+  PoolType,
   PoolWorkspace,
+  PoolWorkspaceUserRow,
   SaveLiveReport,
   WorkspaceUser,
 } from "../api/types";
@@ -134,8 +143,9 @@ export default function AdminPoolDetail() {
     queryKey: ["admin-usage", id],
     queryFn: () => admins.usage(id!),
   });
-  // The stored pool record (same key as the edit page): whether it is a recycled pool,
-  // and whether it is idle, decide the seat line's words and the "Reset to available" button.
+  // The stored pool record (same key as the edit page): its pool type (ours, or a client's
+  // own workspace), whether it is a recycled pool and whether it is idle decide the seat
+  // line's words and whose admin the page names.
   const record = useQuery({
     queryKey: ["admin-pool", id],
     queryFn: () => admins.get(id!),
@@ -169,16 +179,9 @@ export default function AdminPoolDetail() {
     queryKey: ["admin-events", id],
     queryFn: () => admins.events(id!),
   });
-  // "Reset to available" (legacy pools only: the backend refuses a recycled pool, which
-  // becomes available by itself when its client is cancelled). Its refusal is shown.
-  const rotate = useMutation({
-    mutationFn: () => admins.rotatePlaceholder(id!),
-    onSettled: () => {
-      qc.invalidateQueries({ queryKey: ["admin-usage", id] });
-      qc.invalidateQueries({ queryKey: ["admin-events", id] });
-      qc.invalidateQueries({ queryKey: ["admin-pool", id] });
-    },
-  });
+  // No "Reset to available" here any more: only pools of ours on our own sub-domain take
+  // new clients, and those become available by themselves when their client is cancelled
+  // (the backend refuses a reset of any pool).
 
   // Save what Google holds now as our records: a dry run first (the plan shown in
   // the dialog), then the real run. Started from the "not in our records" notice,
@@ -226,7 +229,6 @@ export default function AdminPoolDetail() {
     setSaveLiveOpen(false);
     saveLivePlan.reset();
     saveLiveApply.reset();
-    rotate.reset();
     sync.reset();
     reveal.reset();
     setRevealed(null);
@@ -255,12 +257,33 @@ export default function AdminPoolDetail() {
   // Seats come from Google (the last license sync), as on the Admin pools list; the
   // domain and user tables below are our own records.
   const g = u.google;
-  // A recycled pool (it has a permanent system sub-domain, or a client's admin runs it)
-  // can't be reset: it becomes available by itself when its client is cancelled.
-  const recycled = g?.runsAsClientAdmin === true || (record.data ? isRecycledPool(record.data) : false);
-  const canReset = perm.isAdmin && !record.isLoading && !recycled;
+  // Whose workspace this is (lib/poolIdentity.ts): the pool record's answer, else the
+  // usage's while the record loads (a recycled pool a client holds is ours either way).
+  const poolType: PoolType | null = record.data
+    ? poolTypeOf(record.data)
+    : (u.admin.poolType ?? g?.poolType ?? (g?.runsAsClientAdmin ? "ours" : null));
+  const clientPool = poolType === "client";
+  // A client's own workspace added before pool types existed: its data stays as it is.
+  const legacyPool = clientPool && (record.data?.legacyPool ?? g?.legacyPool) === true;
+  const runsAsClient = g?.runsAsClientAdmin === true;
+  // The account the system runs as is the client's admin in a client's own workspace
+  // ("Client A") and in a recycled pool a client holds. That admin is one of the client's
+  // users: the page names it the client's admin, never "our admin", and counts it, and
+  // its seat, with the client's.
+  const clientAdminRuns = clientPool || runsAsClient;
+  // The account the system runs as: the stored admin, or the one it signs in with.
+  const isRunAs = (email: string) =>
+    record.data
+      ? isRunAsEmail(record.data, email)
+      : email.trim().toLowerCase() === u.admin.impersonationEmail.toLowerCase();
+  // A recycled pool: one of ours (it has a permanent system sub-domain, or a client's admin
+  // runs it).
+  const recycled = runsAsClient || poolType === "ours";
   // An idle recycled pool counts our admin's seat as free (see SeatLine).
   const seatForSale = record.data ? operatorSeatForSale(record.data) : false;
+  // The client's users in Google and our admin's seat (seatSplit): in a client's own
+  // workspace every user, its admin included, and no seat of ours.
+  const seats = seatSplit(g?.clientUsers, g?.ourAdminSeat, poolType);
   const primaryDomain = g?.primaryDomain ?? null;
   const isPrimary = (domain: string) =>
     primaryDomain !== null && domain.toLowerCase() === primaryDomain.toLowerCase();
@@ -274,8 +297,18 @@ export default function AdminPoolDetail() {
           verified: true,
         })
       : null;
-  // Users Google counts besides our admin that no record of ours has.
-  const unrecorded = g?.clientUsers != null ? Math.max(0, g.clientUsers - u.stats.activeUsers) : 0;
+  // No live record names the client's admin the system works through (a workspace
+  // recorded before the client's admin counted as a client user).
+  const adminNotRecorded = clientAdminRuns && !u.users.some((x) => x.status !== "deleted" && isRunAs(x.email));
+  // The client's users in Google (in a client's own workspace its admin too) that no
+  // record of ours has. An old-style pool's records stay as they are (its admin was never
+  // recorded there, and an import leaves it out too), so its admin is not counted here.
+  const unrecorded =
+    seats.clients != null
+      ? Math.max(0, seats.clients - u.stats.activeUsers - (legacyPool && adminNotRecorded ? 1 : 0))
+      : 0;
+  // The client's admin is one of them when no live record names it.
+  const adminUnrecorded = unrecorded > 0 && adminNotRecorded && !legacyPool;
 
   /** "Import them": plan saving Google's users as our records (admins only). */
   const importButton = (from: SaveLiveFrom) => {
@@ -306,6 +339,22 @@ export default function AdminPoolDetail() {
           <span className="text-text-muted">
             <span className="font-mono">{u.admin.domain}</span>
             {u.admin.provider && <> · {u.admin.provider}</>}
+            {poolType && (
+              <>
+                {" · "}
+                <span className="cursor-help" title={POOL_TYPE_HINT[poolType]}>
+                  {POOL_TYPE_LABEL[poolType]}
+                </span>
+                {legacyPool && (
+                  <>
+                    {" · "}
+                    <span className="cursor-help" title={LEGACY_POOL_HINT}>
+                      old-style pool
+                    </span>
+                  </>
+                )}
+              </>
+            )}
           </span>
         }
         actions={
@@ -325,25 +374,6 @@ export default function AdminPoolDetail() {
               </span>
               Edit
             </Link>
-            {canReset && (
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => rotate.mutate()}
-                disabled={rotate.isPending}
-                title="Create a placeholder super-admin and mark this pool available for reuse"
-              >
-                <span
-                  className={`material-symbols-outlined text-text-secondary ${
-                    rotate.isPending ? "spinner" : ""
-                  }`}
-                  aria-hidden
-                >
-                  autorenew
-                </span>
-                {rotate.isPending ? "Resetting…" : "Reset to available"}
-              </button>
-            )}
           </>
         }
       >
@@ -352,11 +382,16 @@ export default function AdminPoolDetail() {
           total={g?.totalLicenses ?? u.admin.totalLicenses}
           recycled={recycled}
           seatForSale={seatForSale}
+          poolType={poolType}
         />
         <dl className="mt-2 flex flex-wrap items-baseline gap-x-6 gap-y-1 text-[13px]">
-          {g?.runsAsClientAdmin ? (
-            <Meta label="Runs as" title={RUNS_AS_CLIENT_ADMIN}>
-              <span className="font-mono">{g.runsAs ?? u.admin.impersonationEmail}</span> <Dot /> client's admin
+          {clientAdminRuns ? (
+            <Meta label="Runs as" title={clientPool ? RUNS_AS_CLIENT_POOL : RUNS_AS_CLIENT_ADMIN}>
+              <span className="font-mono">{g?.runsAs ?? u.admin.impersonationEmail}</span> <Dot /> client's admin
+            </Meta>
+          ) : poolType === "ours" ? (
+            <Meta label="Runs as" title={RUNS_AS_OUR_ADMIN}>
+              <span className="font-mono">{g?.runsAs ?? u.admin.impersonationEmail}</span> <Dot /> our admin
             </Meta>
           ) : (
             <Meta label="Admin">
@@ -414,28 +449,12 @@ export default function AdminPoolDetail() {
       </PageHeader>
 
       <div className="flex flex-col gap-6">
-        {rotate.isError && (
-          <div
-            role="alert"
-            className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
-          >
-            The pool was not reset to available: {apiErrorMessage(rotate.error)}
-          </div>
-        )}
         {sync.isError && (
           <div
             role="alert"
             className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
           >
             Sync did not finish: {apiErrorMessage(sync.error)}
-          </div>
-        )}
-        {rotate.data?.alreadyPlaceholder && (
-          <div
-            role="status"
-            className="rounded-lg border border-border-base bg-bg-surface px-4 py-3 text-body text-text-secondary"
-          >
-            This pool is already available, so nothing was changed
           </div>
         )}
 
@@ -455,6 +474,7 @@ export default function AdminPoolDetail() {
                 </div>
                 <div className="text-caption text-text-muted">
                   They were in the workspace before it was added here, or were added in Google directly
+                  {adminUnrecorded && ". The client's admin, whom the system works through, is one of them"}
                 </div>
               </div>
             </div>
@@ -486,6 +506,10 @@ export default function AdminPoolDetail() {
           poolId={u.admin.id}
           canRun={perm.isSupport}
           pool={{ active: u.admin.status === "active", activeDomains: u.stats.activeDomains }}
+          poolType={poolType}
+          clientAdminRuns={clientAdminRuns}
+          isRunAs={isRunAs}
+          clientUsers={seats.clients}
         />
 
         {/* Life journey — the pool's timeline: clients placed and cancelled, hand-overs
@@ -731,7 +755,18 @@ export default function AdminPoolDetail() {
               const status = statusView(USER_STATUS, x.status);
               return (
                 <tr key={x.id} className={ROW}>
-                  <td className={`${TD} font-mono text-[13px]`}>{x.email}</td>
+                  <td className={TD}>
+                    <span className="inline-flex items-center gap-2">
+                      <span className="font-mono text-[13px]">{x.email}</span>
+                      {/* the live account the system works through, when it is the client's;
+                          else a domain's admin (its first user, made super admin) */}
+                      {(x.isRunAs ?? (clientAdminRuns && x.status !== "deleted" && isRunAs(x.email))) ? (
+                        <Chip title={CLIENT_ADMIN_CHIP}>Client's admin</Chip>
+                      ) : (
+                        x.isWorkspaceAdmin && <Chip title={DOMAIN_ADMIN_CHIP}>Admin</Chip>
+                      )}
+                    </span>
+                  </td>
                   <td className={TD}>{x.fullName}</td>
                   <td className={`${TD} font-mono text-[13px] text-text-secondary`}>{x.domain}</td>
                   <td className={TD}>
@@ -787,40 +822,35 @@ export default function AdminPoolDetail() {
     // counted (an idle recycled pool counts it as free, although Google still counts it).
     // The API marks our own accounts (operator, console login, a legacy placeholder
     // admin) and counts the used seats like the license sync; an older API doesn't,
-    // so fall back to the stored admin email and the last sync's split.
-    const operator = u.admin.impersonationEmail.toLowerCase();
-    const isOurs = (x: WorkspaceUser) => x.isOurAdmin ?? x.primaryEmail.toLowerCase() === operator;
+    // so fall back to the stored admin email and the last sync's split. Where the system
+    // works through the client's admin, that admin is a client user whatever an older
+    // API marked: only another account it marks is ours (a legacy placeholder admin).
+    const runsThrough = (x: WorkspaceUser) => x.isRunAs ?? isRunAs(x.primaryEmail);
+    const isOurs = (x: WorkspaceUser) =>
+      clientAdminRuns ? x.isOurAdmin === true && !runsThrough(x) : (x.isOurAdmin ?? runsThrough(x));
+    const isClientAdmin = (x: WorkspaceUser) => clientAdminRuns && runsThrough(x);
     const clientsLive = d.users.filter((x) => !isOurs(x)).length;
+    // An account of ours that the used seats leave out: an idle recycled pool's admin, or a
+    // legacy placeholder admin in a client's own workspace (no seat of ours is counted there).
     const usedLive =
-      d.used ?? clientsLive + (clientsLive < d.users.length ? (g?.ourAdminSeat ?? 1) : 0);
-    const oursLive = Math.max(0, Math.min(1, usedLive - clientsLive));
+      d.used ??
+      clientsLive + (clientsLive < d.users.length && !clientPool ? (g?.ourAdminSeat ?? 1) : 0);
+    const oursLive: 0 | 1 = clientPool ? 0 : usedLive - clientsLive >= 1 ? 1 : 0;
     const savePending = saveLivePlan.isPending && saveLiveFrom === "live";
     return (
       <div>
         <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border-base px-5 py-3 text-[13px]">
-          <SeatSlots used={usedLive} total={d.totalLicenses} ours={oursLive} />
-          <span className="tabular-nums text-text-primary">
-            {formatCount(usedLive)} of {plural(d.totalLicenses, "seat")} used
-          </span>
-          <Dot />
-          <span
-            className="tabular-nums text-text-secondary"
-            title={ourSeatHover({
-              ours: oursLive,
-              total: d.totalLicenses,
-              recycled,
-              runsAsClientAdmin: g?.runsAsClientAdmin === true,
-              // an account of ours that the count leaves out: an idle recycled pool's admin
-              seatForSale: oursLive === 0 && clientsLive < d.users.length,
-            })}
-          >
-            {plural(clientsLive, "client user")}
-            {oursLive === 1 && " + our admin"}
-          </span>
-          <Dot />
-          <span className="tabular-nums text-text-secondary">
-            {formatCount(Math.max(0, d.totalLicenses - usedLive))} free
-          </span>
+          <SeatCounts
+            used={usedLive}
+            total={d.totalLicenses}
+            clients={clientsLive}
+            ours={oursLive}
+            free={Math.max(0, d.totalLicenses - usedLive)}
+            poolType={poolType}
+            recycled={recycled}
+            runsAsClientAdmin={runsAsClient}
+            seatForSale={!clientPool && oursLive === 0 && clientsLive < d.users.length}
+          />
           <Dot />
           <span className="text-text-muted">Live from Google, not saved</span>
           {perm.isAdmin && (
@@ -856,15 +886,21 @@ export default function AdminPoolDetail() {
               {d.users.map((wu) => (
                 <tr
                   key={wu.primaryEmail}
-                  className={isOurs(wu) ? "bg-bg-muted/50 transition-colors duration-150 ease-out" : ROW}
+                  className={
+                    isOurs(wu) || isClientAdmin(wu) ? "bg-bg-muted/50 transition-colors duration-150 ease-out" : ROW
+                  }
                 >
                   <td className={`${TD} font-mono text-[13px]`}>{wu.primaryEmail}</td>
                   <td className={TD}>{wu.fullName ?? <span className="text-text-muted">—</span>}</td>
                   <td className={TD}>
                     <div className="flex flex-wrap gap-1">
-                      {isOurs(wu) && <Chip>Our admin</Chip>}
+                      {isClientAdmin(wu) ? (
+                        <Chip title={CLIENT_ADMIN_CHIP}>Client's admin</Chip>
+                      ) : (
+                        isOurs(wu) && <Chip>Our admin</Chip>
+                      )}
                       {wu.isAdmin && <Chip>Super admin</Chip>}
-                      {!isOurs(wu) && !wu.isAdmin && <span className="text-text-muted">—</span>}
+                      {!isOurs(wu) && !isClientAdmin(wu) && !wu.isAdmin && <span className="text-text-muted">—</span>}
                     </div>
                   </td>
                   <td className={TD}>
@@ -916,6 +952,28 @@ function Meta({ label, title, children }: { label: string; title?: string; child
 const RUNS_AS_CLIENT_ADMIN =
   "While a client holds this pool, our own admin is removed and the system works through the client's super admin. Cancelling the client brings our admin back on the sub-domain.";
 
+/** A client's own workspace added before pool types existed. */
+const LEGACY_POOL_HINT =
+  "Added before pool types existed, so its data stays as it is: the system never recycles, imports or cleans it up, and it never takes a new client.";
+
+/** A client's own workspace ("Client A"): the stored admin is the client's. */
+const RUNS_AS_CLIENT_POOL =
+  "This workspace was bought on the client's own domain, so its admin is the client's: one of the client's users, whom the system works through. When the client cancels, our admin takes over on our sub-domain and this admin is deleted with the client's other users.";
+
+/** One of our pools that our own admin runs: it is idle, or a client is being placed. */
+const RUNS_AS_OUR_ADMIN =
+  "Our admin, on our own sub-domain. When a client is placed here, the client's admin takes over and our admin is deleted, which frees its seat for the client.";
+
+/** A recorded domain admin's chip, as on the order page. */
+const DOMAIN_ADMIN_CHIP = "Google super-admin: this user manages the domain in admin.google.com";
+
+/** The role chip of the client's admin the system works through, in the pool's user lists. */
+const CLIENT_ADMIN_CHIP = "The client's admin: one of the client's users, whom the system works through. It is not ours.";
+
+/** The hover on the client users of a client's own workspace. */
+const CLIENT_POOL_USERS =
+  "Every user in this workspace is the client's, its admin included: the system works through that admin, and no account of ours holds a seat here.";
+
 const OUR_ADMIN_REMOVED =
   "Our admin is removed while a client holds this pool, so every used seat is the client's";
 
@@ -938,15 +996,17 @@ const OUR_ADMIN_ONLY_SEAT =
   "Our admin holds this pool's only seat in Google, so no client can be placed here: the client's admin needs a seat of its own before our admin can be removed. Add a seat in Google first.";
 
 /**
- * The hover on "N client users": where our admin's seat is. Only a recycled pool needs
- * one; a legacy pool's admin always holds a seat and is never removed.
+ * The hover on "N client users": in a client's own workspace, that every user is the
+ * client's; in our pools, where our admin's seat is (held, removed, or counted as free).
+ * A pool of neither known type (its record still loading) gets none.
  */
-function ourSeatHover({
+function seatHover({
   ours,
   total,
   recycled,
   runsAsClientAdmin,
   seatForSale,
+  poolType,
 }: {
   /** our admin's seat among the used ones (0 or 1), null when unknown */
   ours: number | null;
@@ -955,7 +1015,9 @@ function ourSeatHover({
   runsAsClientAdmin: boolean;
   /** an idle recycled pool: our admin's seat is counted as free */
   seatForSale: boolean;
+  poolType: PoolType | null;
 }): string | undefined {
+  if (poolType === "client") return CLIENT_POOL_USERS;
   if (runsAsClientAdmin) return ours === 1 ? OUR_ADMIN_LEFT_BEHIND : ours === 0 ? OUR_ADMIN_REMOVED : undefined;
   if (!recycled && !seatForSale) return undefined;
   // our admin runs this recycled pool: it is idle, or a client is being placed
@@ -975,22 +1037,99 @@ function Dot() {
 }
 
 /**
+ * A pool's seats as slots and words, shared by the header and the live users tab: used,
+ * the client's users (plus our admin when it holds a counted seat), free. Filled slots are
+ * client users, the blue slot is our admin, hollow slots are free. In a client's own
+ * workspace every user is the client's, its admin included, and no seat is ours: "3 of 3
+ * seats used · 3 client users · 0 free". In an idle pool of ours, our admin's seat is
+ * counted as free, since our admin is deleted when the next client comes: "0 client users
+ * · 3 free for a new client · our admin's seat is freed when the client comes".
+ */
+function SeatCounts({
+  used,
+  total,
+  clients,
+  ours,
+  free,
+  poolType,
+  recycled,
+  runsAsClientAdmin,
+  seatForSale,
+}: {
+  used: number;
+  total: number;
+  /** the client's users in Google, null when unknown */
+  clients: number | null;
+  /** our admin's seat among the used ones (0 or 1), null when unknown */
+  ours: 0 | 1 | null;
+  free: number;
+  poolType: PoolType | null;
+  recycled: boolean;
+  runsAsClientAdmin: boolean;
+  /** our admin is in the workspace, but its seat is counted as free (an idle recycled pool) */
+  seatForSale: boolean;
+}) {
+  const forNewClient = poolType !== "client" && !runsAsClientAdmin && seatForSale && ours === 0;
+  return (
+    <>
+      <SeatSlots used={used} total={total} ours={ours} />
+      <span className="tabular-nums text-text-primary">
+        {formatCount(used)} of {plural(total, "seat")} used
+      </span>
+      {clients !== null && (
+        <>
+          <Dot />
+          <span
+            className="tabular-nums text-text-secondary"
+            title={seatHover({ ours, total, recycled, runsAsClientAdmin, seatForSale, poolType })}
+          >
+            {plural(clients, "client user")}
+            {ours === 1 && " + our admin"}
+          </span>
+        </>
+      )}
+      <Dot />
+      <span className="tabular-nums text-text-secondary">
+        {formatCount(free)} free{forNewClient && " for a new client"}
+      </span>
+      {forNewClient && (
+        <>
+          <Dot />
+          <span className="text-text-muted" title={OUR_ADMIN_SEAT_FOR_SALE}>
+            our admin's seat is freed when the client comes
+          </span>
+        </>
+      )}
+      {used > total && (
+        <>
+          <Dot />
+          <span className="tabular-nums text-status-warning-text">{formatCount(used - total)} over</span>
+        </>
+      )}
+    </>
+  );
+}
+
+/**
  * The header's seat line, from Google's count at the last license sync: the same
- * numbers as the Admin pools list. Filled slots are client users, the blue slot is
- * our admin, hollow slots are free. On a recycled pool a hover on the client users says
- * where our admin's seat is: held while our admin is in the workspace, gone with it once
- * a client holds the pool, or counted as free while the pool is idle (`seatForSale`).
+ * numbers as the Admin pools list (see SeatCounts). On a recycled pool a hover on the
+ * client users says where our admin's seat is: held while our admin is in the workspace,
+ * gone with it once a client holds the pool, or counted as free while the pool is idle
+ * (`seatForSale`). In a client's own workspace the client's admin is one of the client
+ * users (seatSplit folds back an older API's seat of "our admin").
  */
 function SeatLine({
   g,
   total,
   recycled,
   seatForSale,
+  poolType,
 }: {
   g: PoolGoogleFacts | undefined;
   total: number;
   recycled: boolean;
   seatForSale: boolean;
+  poolType: PoolType | null;
 }) {
   const used = g?.usedLicenses ?? null;
   if (used === null) {
@@ -1011,41 +1150,21 @@ function SeatLine({
       </div>
     );
   }
-  const ours = g?.ourAdminSeat ?? null;
-  const clients = g?.clientUsers ?? null;
+  const { clients, ours } = seatSplit(g?.clientUsers, g?.ourAdminSeat, poolType);
   const free = g?.freeLicenses ?? Math.max(0, total - used);
   return (
     <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 text-body">
-      <SeatSlots used={used} total={total} ours={ours} />
-      <span className="tabular-nums text-text-primary">
-        {formatCount(used)} of {plural(total, "seat")} used
-      </span>
-      {clients !== null && (
-        <>
-          <Dot />
-          <span
-            className="tabular-nums text-text-secondary"
-            title={ourSeatHover({
-              ours,
-              total,
-              recycled,
-              runsAsClientAdmin: g?.runsAsClientAdmin === true,
-              seatForSale,
-            })}
-          >
-            {plural(clients, "client user")}
-            {ours === 1 && " + our admin"}
-          </span>
-        </>
-      )}
-      <Dot />
-      <span className="tabular-nums text-text-secondary">{formatCount(free)} free</span>
-      {used > total && (
-        <>
-          <Dot />
-          <span className="tabular-nums text-status-warning-text">{formatCount(used - total)} over</span>
-        </>
-      )}
+      <SeatCounts
+        used={used}
+        total={total}
+        clients={clients}
+        ours={ours}
+        free={free}
+        poolType={poolType}
+        recycled={recycled}
+        runsAsClientAdmin={g?.runsAsClientAdmin === true}
+        seatForSale={seatForSale}
+      />
       {g?.syncedAt && (
         <>
           <Dot />
@@ -1349,16 +1468,36 @@ function SegmentBtn({ label, active, onClick }: { label: string; active: boolean
 type PoolFacts = { active: boolean; activeDomains: number };
 
 /**
+ * Whose workspace a pool is and who the system runs as, for the audit card's words (see
+ * lib/poolIdentity.ts). Where the system works through the client's admin (a client's own
+ * workspace, or a recycled pool a client holds), that admin is a client user, whatever
+ * an older API marked as our operator. `clientUsers`: the client's users in Google as the
+ * page header counts them, null when unknown.
+ */
+type PoolOwner = {
+  poolType: PoolType | null;
+  clientAdminRuns: boolean;
+  isRunAs: (email: string) => boolean;
+  clientUsers: number | null;
+};
+
+/** Why a client's own workspace is not offered to new clients, until the picker's answer is loaded. */
+const CLIENT_POOL_NOT_OFFERED =
+  "Not offered to new clients: this is a client's own workspace. New clients only go into our own pools.";
+
+/**
  * Why this pool is or is not offered to new clients. Follows the backend's rules
- * (one pool holds one client; new clients only go into empty, working pools), and once
- * the backend's own answer for this pool is loaded (`candidate`, the pool picker's), its
- * reason: e.g. a recycled pool with 1 seat, or one whose last client's cancel has not
- * finished securing our admin. The backend stays the final word when an order is placed.
+ * (one pool holds one client; new clients only go into empty, working pools of ours, never
+ * into a client's own workspace), and once the backend's own answer for this pool is
+ * loaded (`candidate`, the pool picker's), its reason: e.g. a recycled pool with 1 seat, or
+ * one whose last client's cancel has not finished securing our admin. The backend stays
+ * the final word when an order is placed.
  */
 function newClientNote(
   ws: PoolWorkspace,
   pool: PoolFacts,
-  candidate?: PoolCandidate | null,
+  candidate: PoolCandidate | null | undefined,
+  poolType: PoolType | null,
 ): { ok: boolean; text: string } {
   if (!pool.active) return { ok: false, text: "Not offered to new clients: this pool is not active" };
   if (ws.accessStatus === null) {
@@ -1374,6 +1513,13 @@ function newClientNote(
     return {
       ok: false,
       text: "Holds a client already. One pool holds one client, so only that client can add to it.",
+    };
+  }
+  if (poolType === "client") {
+    if (candidate?.eligible) return { ok: true, text: "Empty and working, so a new client can be placed here" };
+    return {
+      ok: false,
+      text: candidate?.reason ? `Not offered to new clients: ${candidate.reason}` : CLIENT_POOL_NOT_OFFERED,
     };
   }
   if (ws.workspaceUserCount === null) {
@@ -1399,11 +1545,12 @@ function PoolAuditCard({
   poolId,
   canRun,
   pool,
+  ...owner
 }: {
   poolId: string;
   canRun: boolean;
   pool: PoolFacts;
-}) {
+} & PoolOwner) {
   const qc = useQueryClient();
   const audit = useQuery({
     queryKey: auditKey(poolId),
@@ -1505,7 +1652,7 @@ function PoolAuditCard({
           )}
         </div>
       ) : (
-        <AuditDetails ws={ws} pool={pool} candidate={candidate.data} />
+        <AuditDetails ws={ws} pool={pool} candidate={candidate.data} {...owner} />
       )}
     </section>
   );
@@ -1515,12 +1662,22 @@ function AuditDetails({
   ws,
   pool,
   candidate,
+  poolType,
+  clientAdminRuns,
+  isRunAs,
+  clientUsers,
 }: {
   ws: PoolWorkspace;
   pool: PoolFacts;
   candidate?: PoolCandidate | null;
-}) {
+} & PoolOwner) {
   const [filter, setFilter] = useState("");
+  const clientPool = poolType === "client";
+  // The client's admin the system works through (the API marks the run-as account; an older
+  // API doesn't, so the pool record decides), and the accounts of ours: our operator, a
+  // legacy placeholder admin (an older API also marked a client's own admin as our operator).
+  const isClientAdmin = (x: PoolWorkspaceUserRow) => clientAdminRuns && (x.isRunAs ?? isRunAs(x.email));
+  const isOurs = (x: PoolWorkspaceUserRow) => x.isOperator && !isClientAdmin(x);
 
   const meta = ACCESS[ws.accessStatus ?? "unchecked"] ?? {
     label: String(ws.accessStatus),
@@ -1529,24 +1686,48 @@ function AuditDetails({
   };
   // A working, active pool with no users is "Empty" (yellow), as on the pools list, but only
   // while it holds no client's live domains and the pool picker takes it (a recycled pool
-  // with 1 seat, or one not marked available yet, is not): then it really is offered to
-  // new clients.
+  // with 1 seat, or one not marked available yet, is not; nor is a client's own workspace):
+  // then it really is offered to new clients.
   const empty =
     ws.accessStatus === "ok" &&
     ws.workspaceUserCount === 0 &&
     pool.active &&
     pool.activeDomains === 0 &&
-    (candidate ? candidate.eligible : true);
+    (candidate ? candidate.eligible : !clientPool);
   const dot = empty ? { label: "Empty", tone: "yellow" as DotTone } : meta;
   const problem = ws.accessStatus !== null && ws.accessStatus !== "ok";
   const hasList = ws.users.length > 0 || ws.workspaceDomains.length > 0;
-  const note = newClientNote(ws, pool, candidate);
+  const note = newClientNote(ws, pool, candidate, poolType);
   // Every user row saved by one audit carries that audit's time.
   const savedAt = ws.users.reduce<string | null>(
     (latest, x) => (!latest || x.auditedAt > latest ? x.auditedAt : latest),
     null,
   );
-  const listedOthers = ws.users.filter((x) => !x.isOperator).length;
+  // The list's users that are not ours; in a client's own workspace, also those besides the
+  // client's admin, which is how an older API counted them.
+  const listedOthers = ws.users.filter((x) => !isOurs(x)).length;
+  const listedBesidesAdmin = listedOthers - ws.users.filter(isClientAdmin).length;
+  // A later count (a license sync) that this saved list doesn't match. A client's own
+  // workspace matches either way of counting, since an older API left its admin out.
+  const countDiffers =
+    ws.workspaceUserCount !== null &&
+    ws.workspaceUserCount !== listedOthers &&
+    !(clientPool && ws.workspaceUserCount === listedBesidesAdmin);
+  // The count line under "Users": in a client's own workspace, from this list (every user is
+  // the client's, its admin included); in our pools, the last check's count.
+  const superAdmins = clientPool ? ws.users.filter((x) => x.isAdmin && !isOurs(x)).length : ws.workspaceAdminCount;
+  // The users a check counted, in words: in a client's own workspace the page's count of the
+  // client's users, its admin included; in a recycled pool a client holds, the client's
+  // users; while our admin runs one of our pools, the users besides it.
+  const countedText = clientPool
+    ? clientUsers !== null
+      ? `${plural(clientUsers, "client user")}, the client's admin included`
+      : null
+    : ws.workspaceUserCount !== null
+      ? clientAdminRuns
+        ? plural(ws.workspaceUserCount, "client user")
+        : `${plural(ws.workspaceUserCount, "user")} besides our admin`
+      : null;
   const domains = [...ws.workspaceDomains].sort(
     (a, b) => Number(b.isPrimary) - Number(a.isPrimary) || a.domain.localeCompare(b.domain),
   );
@@ -1618,8 +1799,7 @@ function AuditDetails({
         {!hasList && (
           <div className="rounded-lg bg-bg-muted px-3 py-2 text-caption text-text-secondary">
             No domains or users saved yet. They are saved when an audit works.
-            {ws.workspaceUserCount !== null &&
-              ` A license sync counted ${plural(ws.workspaceUserCount, "user")} besides our admin.`}
+            {countedText && ` A license sync counted ${countedText}.`}
           </div>
         )}
       </div>
@@ -1660,10 +1840,14 @@ function AuditDetails({
               Users
               <span className="font-normal tabular-nums text-text-muted">{formatCount(ws.users.length)}</span>
             </h3>
-            {ws.workspaceUserCount !== null && (
+            {(clientPool || countedText) && (
               <span className="text-[13px] tabular-nums text-text-secondary">
-                {plural(ws.workspaceUserCount, "user")} besides our admin
-                {ws.workspaceAdminCount !== null && <>, {plural(ws.workspaceAdminCount, "super admin")}</>}
+                {clientPool
+                  ? `${plural(listedOthers, "client user")}${
+                      ws.users.some(isClientAdmin) ? ", the client's admin included" : ""
+                    }`
+                  : countedText}
+                {superAdmins !== null && <>, {plural(superAdmins, "super admin")}</>}
               </span>
             )}
             {savedAt && (
@@ -1689,10 +1873,12 @@ function AuditDetails({
               </div>
             )}
           </div>
-          {ws.workspaceUserCount !== null && ws.workspaceUserCount !== listedOthers && (
+          {countDiffers && (
             <div className="-mt-2 px-5 pb-4 text-caption text-status-warning-text">
-              A later check counted {plural(ws.workspaceUserCount, "user")} besides our admin, but
-              this list has {formatCount(listedOthers)}. Run an audit to refresh the list.
+              {clientPool || !countedText
+                ? `A later check counted a different number of users than this list has (${formatCount(listedOthers)}).`
+                : `A later check counted ${countedText}, but this list has ${formatCount(listedOthers)}.`}{" "}
+              Run an audit to refresh the list.
             </div>
           )}
 
@@ -1713,17 +1899,21 @@ function AuditDetails({
                   <tr
                     key={x.id}
                     className={`transition-colors duration-150 ease-out ${
-                      x.isOperator ? "bg-bg-muted/50" : "hover:bg-bg-muted/60"
+                      isOurs(x) || isClientAdmin(x) ? "bg-bg-muted/50" : "hover:bg-bg-muted/60"
                     }`}
                   >
                     <td className={`${TD} font-mono text-[13px]`}>{x.email}</td>
                     <td className={TD}>{x.fullName || <span className="text-text-muted">—</span>}</td>
                     <td className={TD}>
                       <div className="flex flex-wrap gap-1">
-                        {x.isOperator && <Chip>Our admin</Chip>}
+                        {isClientAdmin(x) ? (
+                          <Chip title={CLIENT_ADMIN_CHIP}>Client's admin</Chip>
+                        ) : (
+                          isOurs(x) && <Chip>Our admin</Chip>
+                        )}
                         {x.isAdmin && <Chip>Super admin</Chip>}
                         {x.isDelegatedAdmin && <Chip>Delegated admin</Chip>}
-                        {!x.isOperator && !x.isAdmin && !x.isDelegatedAdmin && (
+                        {!isOurs(x) && !isClientAdmin(x) && !x.isAdmin && !x.isDelegatedAdmin && (
                           <span className="text-text-muted">—</span>
                         )}
                       </div>

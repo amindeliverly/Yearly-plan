@@ -239,3 +239,43 @@ WHERE a.is_placeholder AND a.placeholder_domain IS NOT NULL
 - Right after deploying, a placement the previous build left half done (no
   `operator_google_id` recorded yet, such as quartzlark) is not finished by the sweep on
   its own: press Retry on its order when you want it finished.
+
+## Rolling back from the pool recycle build (to 701e310)
+
+The build after 701e310 recycles a client's own workspace when its client cancels (a
+`pool_recycle` migration task: our sub-domain made primary, our admin created on it, then
+every user and domain of the client removed) and records whose workspace each new pool
+is. What 701e310 does with that, as tested with its real migration runner:
+
+- **Two new columns**, `admin_accounts.added_as` (migration
+  `20261203160000_add_pool_added_as`): `ours` or `client` for every pool added from then
+  on, NULL for every older pool; and `migration_tasks.order_domain_ids` (migration
+  `20261203180000_add_migration_task_order_domain_ids`): the order domains a pool recycle
+  removes, and nothing else (empty for every other task). 701e310 ignores both. **Do not
+  roll the migrations back.**
+- **Pool recycle tasks are safe.** Their steps start with the same four done guard
+  entries as a hand-back, then `prepare`, `make_primary`, `bring_operator`,
+  `clear_client` and `remove_client_domains`. 701e310 runs only `prepare` (it adds our
+  sub-domain and its DNS TXT, nothing else) and then fails the task at `make_primary`, a
+  step it does not know. Nothing is renamed, demoted or deleted: a task that had already
+  created our admin keeps it, and one that had already switched to our admin deletes
+  nothing. d43b921 and older builds mark the task succeeded without a single Google call.
+- **After rolling forward**, press Retry on each pool recycle task the previous build
+  failed (the migration worker also shows the ones an older build marked succeeded as
+  failed). It resumes where it stopped. A Retry is refused, saying so, for a recycle
+  that has nothing left to do: every domain it set out to remove is gone and its pool
+  went on without it (made available, or a new client on it).
+
+While 701e310 runs:
+
+- Do not cancel any domain, order or project on a pool added as a client's workspace
+  (`added_as = 'client'`), nor the primary domain of an old-style pool (added before pool
+  types existed, its client's domain still the primary): 701e310 deletes the client's
+  users and queues its own primary swap, which renames the client's admin onto our
+  sub-domain. This build recycles the first and refuses the second. Cancel after rolling
+  forward.
+- Do not add pools: 701e310 leaves `added_as` empty, so such a pool stays an old-style
+  pool for good (never recycled, never offered to a new client). Add them after rolling
+  forward, or set `added_as` by hand afterwards.
+- On New Order, pick each domain's pool by hand: 701e310's auto-pick may use old-style
+  pools and may put two domains of one order into one pool.

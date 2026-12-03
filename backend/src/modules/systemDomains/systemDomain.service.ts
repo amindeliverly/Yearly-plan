@@ -66,3 +66,23 @@ export async function pickActiveSystemDomain() {
   }
   return null;
 }
+
+/**
+ * The System Domain `domain` belongs to: the domain itself, or a System Domain it is a
+ * sub-domain of, active or not ("active" only decides whether new recycle sub-domains are
+ * made from it; an inactive System Domain is still ours). The longest match wins. Null
+ * when the domain is none of ours.
+ *   sub — `domain` is a sub-domain of the System Domain (not the System Domain itself)
+ */
+export async function ourSystemDomainOf(
+  domain: string,
+): Promise<{ domain: string; active: boolean; sub: boolean } | null> {
+  const d = domain.trim().toLowerCase();
+  if (!d) return null;
+  const rows = await prisma.systemDomain.findMany({ select: { domain: true, active: true } });
+  const match = rows
+    .map((r) => ({ domain: r.domain.trim().toLowerCase(), active: r.active }))
+    .filter((r) => r.domain && (d === r.domain || d.endsWith(`.${r.domain}`)))
+    .sort((a, b) => b.domain.length - a.domain.length)[0];
+  return match ? { domain: match.domain, active: match.active, sub: d !== match.domain } : null;
+}

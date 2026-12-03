@@ -32,6 +32,11 @@ model AdminAccount {
   // Google confirms our operator is deleted (or 404). While true, sweeps keep retrying
   // the delete (after checking the account still has operatorGoogleId).
   operatorRemovalPending Boolean @default(false) @map("operator_removal_pending")
+  // The pool type chosen when the pool was added through the console or the API:
+  // "ours" (a workspace on our own sub-domain) or "client" (a client's own workspace,
+  // "Client A"). Null for every pool added before pool types existed: a legacy pool,
+  // whose data stays as it is (never recycled, imported or cleaned up by the system).
+  addedAs             String?  @map("added_as")
   password            String?
   provider            String?
   // Browser-automation (Change primary domain) credentials. Fall back to
@@ -754,6 +759,11 @@ model MigrationTask {
   migrationRunId  String   @map("migration_run_id")
   adminAccountId  String   @map("admin_account_id")
   orderDomainId   String?  @map("order_domain_id")
+  // A pool_recycle: every order domain the task set out to remove (the pool's live
+  // domains when it was queued, and any a later cancel joined to it). It never removes a
+  // domain that is not listed here (a client placed on the pool after it). Empty for the
+  // other kinds, which work on orderDomainId alone.
+  orderDomainIds  String[] @default([]) @map("order_domain_ids")
   clientDomain    String   @map("client_domain")
   targetSubdomain String?  @map("target_subdomain")
   status          MigrationTaskStatus @default(pending)

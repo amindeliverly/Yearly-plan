@@ -14,12 +14,12 @@ import {
   isPoolEmpty,
   isDomainPrimaryStrict,
   purgeDomainUsers,
-  resolveSystemSubdomain,
 } from "../admins/adminRotation.service.js";
 import {
   ACCESS_PROBLEMS,
   classifyAccessError,
   googleStatus,
+  isLegacyPool,
   isRecycledPool,
   isRunAsEmail,
   operatorOnSubdomain,
@@ -31,12 +31,15 @@ import {
   assertPoolLockHeld,
   handOverPool,
   migrationInFlight,
+  migrationInFlightTask,
   probeAdminAccess,
   withPoolLock,
+  type InFlightTask,
 } from "../admins/poolHandover.service.js";
+import { pickRecycleSubdomain, readRecycleScope } from "../admins/poolRecycle.service.js";
 import { createMigrationRun, enqueueMigrationTask } from "../migrations/migration.service.js";
 import { taskKindOf } from "../migrations/migrationKinds.js";
-import { checkZone, removeGoogleVerificationTxt } from "../../lib/cloudflare.js";
+import { removeGoogleVerificationTxt } from "../../lib/cloudflare.js";
 
 interface ActorInfo {
   actorId?: string;
@@ -96,6 +99,13 @@ function assertNotRunAs(pool: AdminAccount, email: string): void {
   if (runsAsClientAdmin(pool)) {
     throw new ConflictError(
       `The system works in this workspace through ${email}, the client's admin, so it can't be deleted on its own. Cancel the domain or the whole order instead: our admin is brought back first, then this user is removed.`,
+    );
+  }
+  if (!isRecycledPool(pool)) {
+    throw new ConflictError(
+      isLegacyPool(pool)
+        ? `The system works in this workspace through ${email}, the client's admin, so it can't be deleted on its own.`
+        : `The system works in this workspace through ${email}, the client's admin, so it can't be deleted on its own. Cancel the client's domains (or the whole order) instead: the workspace is recycled, our admin is created first, then this user is removed with the client's other users.`,
     );
   }
   throw new ConflictError(
@@ -233,13 +243,20 @@ type DomainWithUsers = OrderDomain & { users: OrderUser[] };
  * client created), then remove the domain from the pool. The account the pool runs
  * through is never deleted.
  *
- * If the domain is the workspace's PRIMARY (the first client of a pool, whose own
- * domain is the primary), Google will not let it be deleted until the primary is
- * moved to the pool's permanent system sub-domain. That swap is async + browser-
- * driven, so instead of doing it inline this ENQUEUES a MigrationTask (grouped in
- * a MigrationRun) and parks the domain in `cancelling`. The migration runner does
- * the swap + operator-admin move + the actual domain removal, with full per-step
- * observability. Every later client's domain is secondary and is removed immediately.
+ * A client's own workspace ("Client A", added as a client pool: the client's domain is
+ * the workspace primary) is recycled when the cancel takes the client's last live
+ * domain on the pool (one domain, or every domain of a whole-order or project cancel):
+ * Google will not delete a primary domain, so this ENQUEUES a pool_recycle MigrationTask
+ * (grouped in a MigrationRun) and parks the domains in `cancelling`. The migration
+ * runner makes our sub-domain the primary (browser), creates our admin on it, then
+ * removes every user (the client's admin too) and domain of the client, with full
+ * per-step observability. Nothing is deleted before that. While the client keeps
+ * other live domains on the pool, its primary domain is refused (cancel those too, or
+ * the whole order), and a secondary domain is removed immediately.
+ *
+ * A legacy pool (added before pool types existed) is never recycled: the cancel of its
+ * primary domain is refused, nothing is changed. Its secondary domains are removed
+ * immediately, as before.
  *
  * On a recycled pool the client holds, the system runs through the client's admin, so
  * the cancel is a client_handback MigrationTask instead: our admin is brought back
@@ -254,11 +271,13 @@ type DomainWithUsers = OrderDomain & { users: OrderUser[] };
  * `opts.migrationRunId` attaches the task to an existing run (project-wide cancel).
  * `opts.lockDeadline` ends the wait for a busy pool (a whole-order or project cancel
  * shares one wait between its domains); by default the request's own budget.
+ * `opts.alsoCancelling`: the other order domains the same request cancels (a whole-order
+ * or project cancel), so a client's own workspace whose every domain goes is recycled.
  */
 export async function cancelOrderDomain(
   orderDomainId: string,
   actor: ActorInfo = {},
-  opts: { migrationRunId?: string; lockDeadline?: number } = {},
+  opts: CancelDomainOptions = {},
 ) {
   const od = await prisma.orderDomain.findUnique({
     where: { id: orderDomainId },
@@ -288,9 +307,36 @@ export async function cancelOrderDomain(
     }
   }
 
+  // A recycle of this client's workspace removes every domain of the client.
+  const recycle = await recycleInFlight(admin.id);
+  if (recycle) return joinRecycle(od, recycle);
+
   // The client holds this recycled pool: hand it back first (the migration runner).
   if (runsAsClientAdmin(admin)) return queueClientHandback(od, admin, actor, opts);
-  if (!isRecycledPool(admin)) return cancelDomainNow(od, admin, actor, opts);
+  // A legacy pool: as before, but its primary domain is refused (it is never recycled).
+  if (isLegacyPool(admin)) return cancelDomainNow(od, admin, actor, opts);
+  if (!isRecycledPool(admin)) {
+    // A client's own workspace: decide and queue under the pool's lock, so two cancels of
+    // the client's domains never queue two recycles.
+    const locked = await withPoolLock(
+      admin.id,
+      async () => {
+        const pool = await prisma.adminAccount.findUnique({ where: { id: admin.id } });
+        if (!pool) throw new NotFoundError("Admin account");
+        const now = await prisma.orderDomain.findUnique({ where: { id: od.id }, include: { users: true } });
+        if (!now || now.status === "cancelled") {
+          return { ok: true, usersCancelled: 0, otherUsersDeleted: 0, note: `${od.domain} was cancelled meanwhile` };
+        }
+        const queued = await recycleInFlight(pool.id);
+        if (queued) return joinRecycle(now, queued);
+        if (isRecycledPool(pool)) throw new ConflictError(POOL_BUSY);
+        return cancelOnClientPool(now, pool, actor, opts);
+      },
+      { waitMs: lockWaitUntil(opts.lockDeadline ?? Date.now() + REQUEST_LOCK_BUDGET_MS) },
+    );
+    if (!locked.acquired) throw new ConflictError(POOL_BUSY);
+    return locked.value;
+  }
 
   // Our operator runs this recycled pool, and a placement may hand it over at any
   // moment: decide and delete under the pool's lock (waiting a little for a placement
@@ -310,6 +356,9 @@ export async function cancelOrderDomain(
       if (queued) {
         return { ok: true, deferred: true, migrationTaskId: queued, usersCancelled: 0, otherUsersDeleted: 0, errors: [] as string[] };
       }
+      // a recycle of the pool queued meanwhile removes this domain too
+      const recycling = await recycleInFlight(pool.id);
+      if (recycling) return joinRecycle(now, recycling);
       if (runsAsClientAdmin(pool)) return queueClientHandback(now, pool, actor, opts);
       try {
         return await cancelDomainNow(now, pool, actor, opts);
@@ -322,6 +371,184 @@ export async function cancelOrderDomain(
   );
   if (!locked.acquired) throw new ConflictError(POOL_BUSY);
   return locked.value;
+}
+
+export interface CancelDomainOptions {
+  migrationRunId?: string;
+  lockDeadline?: number;
+  /** order domains the same request cancels too (a whole-order or project cancel) */
+  alsoCancelling?: ReadonlySet<string>;
+}
+
+/**
+ * The pool recycle working on this pool (migrationInFlightTask): one queued, running or
+ * waiting, or one that failed while a domain it set out to remove is still being
+ * cancelled. Null when there is none, when the task in flight is of another kind, or when
+ * the recycle has nothing left to do (its domains are gone and the pool went on without
+ * it: readRecycleScope).
+ */
+async function recycleInFlight(adminAccountId: string): Promise<InFlightTask | null> {
+  const task = await migrationInFlightTask(adminAccountId);
+  if (task?.kind !== "pool_recycle") return null;
+  return (await readRecycleScope(task.id))?.movedOn ? null : task;
+}
+
+/**
+ * A domain of a pool whose recycle is queued or running: the recycle removes every
+ * domain of the client, so the domain is added to what it removes (its orderDomainIds),
+ * marked as being cancelled and left to it. A recycle that stopped (failed) is not queued
+ * again: the domain joins it the same way, and staff press Retry on it.
+ */
+async function joinRecycle(od: { id: string; orderId: string; domain: string }, task: InFlightTask) {
+  await prisma.$executeRaw`
+    UPDATE migration_tasks
+    SET order_domain_ids = array_append(COALESCE(order_domain_ids, ARRAY[]::text[]), ${od.id}::text)
+    WHERE id = ${task.id} AND NOT (${od.id}::text = ANY(COALESCE(order_domain_ids, ARRAY[]::text[])))`;
+  await prisma.orderDomain.updateMany({
+    where: { id: od.id, removedAt: null, status: { not: "cancelled" } },
+    data: { status: "cancelling", verifyLastError: null },
+  });
+  await refreshOrderStatus(od.orderId);
+  const stopped =
+    task.status === "failed"
+      ? ` That recycle stopped: fix what it says on the Migrations page and press Retry there to finish it.`
+      : "";
+  return {
+    ok: true,
+    deferred: true,
+    migrationTaskId: task.id,
+    usersCancelled: 0,
+    otherUsersDeleted: 0,
+    errors: [] as string[],
+    note: `${od.domain} is removed by the recycle of its pool (migration task ${task.id.slice(0, 8)}, started for ${task.clientDomain}), which removes every domain of the client.${stopped}`,
+  };
+}
+
+/**
+ * The live order domains of a pool that a cancel of `od` leaves in place: not `od`, nor
+ * another order's record of the same domain (an add-on order of users: the domain leaves
+ * Google with all of them), nor one the same request cancels, nor one being cancelled
+ * already.
+ */
+async function keptLiveDomains(adminAccountId: string, od: { id: string; domain: string }, alsoCancelling?: ReadonlySet<string>) {
+  const live = await prisma.orderDomain.findMany({
+    where: { adminAccountId, ...LIVE_ORDER_DOMAIN },
+    select: { id: true, domain: true, status: true },
+    orderBy: { domain: "asc" },
+  });
+  const same = od.domain.trim().toLowerCase();
+  return live.filter(
+    (d) => d.id !== od.id && d.domain.trim().toLowerCase() !== same && !alsoCancelling?.has(d.id) && d.status !== "cancelling",
+  );
+}
+
+/** The cancel of a client's primary domain while it keeps other live domains on the pool. */
+function keepsOtherDomains(domain: string, kept: Array<{ domain: string }>): string {
+  const names = kept.map((d) => d.domain);
+  return `${domain} is this workspace's primary domain, and the client still has ${names.length === 1 ? "another live domain" : "other live domains"} on this pool (${names.join(", ")}). The primary domain goes only with the client's last domain, when the pool is recycled: cancel ${names.length === 1 ? "that domain" : "those domains"} first, or cancel the whole order. Nothing was deleted.`;
+}
+
+/**
+ * A domain of a client's own workspace (added as a client pool), under the pool's lock:
+ * the cancel that takes the client's last live domain recycles the pool; otherwise a
+ * secondary domain is removed now and the primary domain is refused (cancelDomainNow).
+ */
+async function cancelOnClientPool(od: DomainWithUsers, pool: AdminAccount, actor: ActorInfo, opts: CancelDomainOptions) {
+  const kept = await keptLiveDomains(pool.id, od, opts.alsoCancelling);
+  if (kept.length === 0) return queuePoolRecycle(od, pool, actor, opts);
+  return cancelDomainNow(od, pool, actor, opts);
+}
+
+/**
+ * Queue the pool_recycle task of a client's own workspace whose client leaves it (no
+ * other live domain stays). Nothing is deleted here. Refused up front, saying why, when
+ * no sub-domain of ours can become the primary (no usable System Domain or DNS zone),
+ * or when the browser could not sign in as the client's admin for want of its password,
+ * or when that sub-domain is recorded as one of the client's domains (the pool looks like
+ * one of ours recorded as a client's workspace).
+ * A recycled pool our admin runs whose client made its domain primary is recycled the
+ * same way (its sub-domain is made primary again). The pool's live domains are all
+ * marked as being cancelled and listed on the task (orderDomainIds): it removes every
+ * one of them, and nothing else.
+ */
+async function queuePoolRecycle(od: DomainWithUsers, pool: AdminAccount, actor: ActorInfo, opts: CancelDomainOptions) {
+  let sub: string;
+  let primary = false;
+  const own = recycledSubdomain(pool);
+  if (own) {
+    sub = own;
+  } else {
+    let pick: Awaited<ReturnType<typeof pickRecycleSubdomain>>;
+    try {
+      pick = await pickRecycleSubdomain(pool);
+    } catch (e) {
+      throw lostAccessError(od.domain, pool, e) ?? e;
+    }
+    if (!pick.ok) throw new ConflictError(pick.reason);
+    sub = pick.sub;
+    primary = pick.primary;
+  }
+  if (!primary && !(pool.consolePassword || pool.password)) {
+    const login = pool.consoleEmail || pool.impersonationEmail;
+    throw new ConflictError(
+      `The recycle makes ${sub} this workspace's primary domain by signing in to the Admin console as ${login}, but no password is saved for it. Enter it in Edit pool (Password, and the recovery email if Google asks for one), then cancel again. Nothing was deleted.`,
+    );
+  }
+  const going = await prisma.orderDomain.findMany({
+    where: { adminAccountId: pool.id, ...LIVE_ORDER_DOMAIN },
+    select: { id: true, domain: true, orderId: true },
+    orderBy: { domain: "asc" },
+  });
+  // Our sub-domain stays the workspace primary: one recorded as a client's domain (a pool
+  // of ours added as a client's workspace, or our sub-domain the client was given) would
+  // be removed with the client's, which Google refuses. Nothing is queued.
+  const recordedSub = [od, ...going].find((d) => d.domain.trim().toLowerCase() === sub.trim().toLowerCase());
+  if (recordedSub) {
+    throw new ConflictError(
+      `The recycle would make ${sub}, a sub-domain of ours already in this workspace, its primary domain, but ${sub} is recorded as one of this client's domains: this pool looks like one of ours recorded as a client's workspace, so recycling it would try to remove our own sub-domain. Nothing was deleted. Check the pool's records (its type and the order holding ${sub}) before cancelling.`,
+    );
+  }
+  const runId =
+    opts.migrationRunId ??
+    (await createMigrationRun({
+      label: `Recycle ${od.domain}`,
+      kind: "pool_recycle",
+      projectName: pool.projectName,
+      actorId: actor.actorId,
+      actorEmail: actor.actorEmail,
+    })).id;
+  await assertPoolLockHeld(pool.id);
+  const task = await enqueueMigrationTask({
+    migrationRunId: runId,
+    adminAccountId: pool.id,
+    orderDomainId: od.id,
+    // what it removes, and nothing else: a client placed on the pool later is never touched
+    orderDomainIds: [od.id, ...going.map((d) => d.id)],
+    clientDomain: od.domain,
+    targetSubdomain: sub,
+    kind: "pool_recycle",
+  });
+  await prisma.orderDomain.updateMany({
+    where: { id: { in: [od.id, ...going.map((d) => d.id)] }, removedAt: null, status: { not: "cancelled" } },
+    data: { status: "cancelling", verifyLastError: null },
+  });
+  const domains = [...new Set([od.domain, ...going.map((d) => d.domain)])];
+  await recordPoolEvent({
+    adminAccountId: pool.id,
+    eventType: "migration_enqueued",
+    clientLabel: od.domain,
+    detail: `Recycle queued (migration task ${task.id.slice(0, 8)}): ${sub} becomes the primary domain, our admin is created on it, then every user of the client (its admin ${pool.impersonationEmail} too) and the client's domains (${domains.join(", ")}) are removed, and the pool becomes ours for new clients.`.slice(0, 1000),
+  });
+  for (const orderId of new Set([od.orderId, ...going.map((d) => d.orderId)])) await refreshOrderStatus(orderId);
+  logger.info({ domain: od.domain, taskId: task.id, sub }, "client's own workspace cancelled → pool recycle enqueued");
+  return {
+    ok: true,
+    deferred: true,
+    migrationTaskId: task.id,
+    usersCancelled: 0,
+    otherUsersDeleted: 0,
+    errors: [] as string[],
+  };
 }
 
 /**
@@ -445,7 +672,7 @@ async function handBackThroughClientAdmin(
   od: DomainWithUsers,
   pool: AdminAccount,
   actor: ActorInfo,
-  opts: { migrationRunId?: string },
+  opts: CancelDomainOptions,
   refused: PoolAccessError,
 ) {
   // A recycle or another hand-back still working on the pool needs our operator in charge.
@@ -553,7 +780,7 @@ async function queueClientHandback(
   od: DomainWithUsers,
   pool: AdminAccount,
   actor: ActorInfo,
-  opts: { migrationRunId?: string },
+  opts: CancelDomainOptions,
 ) {
   const runId =
     opts.migrationRunId ??
@@ -594,17 +821,20 @@ async function queueClientHandback(
   };
 }
 
-/** The cancel through the account the pool runs through: our operator, or a legacy pool's admin. */
+/**
+ * The cancel through the account the pool runs through: our operator, the client's admin
+ * of a client's own workspace (a secondary domain the client does not keep), or a legacy
+ * pool's admin.
+ */
 async function cancelDomainNow(
   od: DomainWithUsers,
   admin: AdminAccount,
   actor: ActorInfo,
-  opts: { migrationRunId?: string },
+  opts: CancelDomainOptions,
 ) {
-  // Pick the path before deleting anything. A primary domain needs the sub-domain swap,
-  // so without a System Domain refuse now instead of deleting the client's users and
-  // then failing in the migration. This is also the first call through the pool's
-  // admin: when Google refuses that account, say so plainly (nothing is deleted).
+  // Pick the path before deleting anything: Google never removes the workspace's primary
+  // domain. This is also the first call through the pool's admin: when Google refuses
+  // that account, say so plainly (nothing is deleted).
   let isPrimary: boolean;
   try {
     isPrimary = await isDomainPrimaryStrict(admin, od.domain);
@@ -612,31 +842,30 @@ async function cancelDomainNow(
     throw lostAccessError(od.domain, admin, e) ?? e;
   }
   if (isPrimary) {
-    const sub = await resolveSystemSubdomain(admin);
-    if (!sub) {
+    if (isLegacyPool(admin)) {
       throw new ConflictError(
-        `${od.domain} is this pool's primary domain, so it has to be swapped to the pool's system sub-domain before removal. Add an active System Domain whose DNS is live in the Cloudflare account saved in Settings first.`,
+        `${od.domain} is the primary domain of an old-style pool (added before pools were recycled). Old pools stay as they are, so the system does not recycle this workspace: nothing was changed. If this client has to go, remove it in the workspace's Google Admin console by hand.`,
       );
     }
-    const zone = await checkZone(sub);
-    if (zone.state !== "active") {
-      throw new ConflictError(
-        `The recycle needs ${sub}, but its DNS zone is not live in the Cloudflare account saved in Settings (${zone.state}). Fix that first; nothing was deleted.`,
-      );
-    }
+    const kept = await keptLiveDomains(admin.id, od, opts.alsoCancelling);
+    if (kept.length > 0) throw new ConflictError(keepsOtherDomains(od.domain, kept));
+    // A recycled pool our admin runs whose client made its domain primary: the client
+    // leaves it, so the pool is recycled (its sub-domain made primary again).
+    return queuePoolRecycle(od, admin, actor, opts);
   }
 
-  // On a recycled pool the domain is marked as being cancelled before anything is
-  // deleted: no placement creates its users and no hand-over picks its admin from now
-  // on, even if this run loses the pool's lock.
-  if (isRecycledPool(admin) && od.status !== "cancelling") {
+  // On a recycled pool or a client's own workspace the domain is marked as being
+  // cancelled before anything is deleted: no placement creates its users and no
+  // hand-over picks its admin from now on, even if this run loses the pool's lock.
+  if (!isLegacyPool(admin) && od.status !== "cancelling") {
     await assertPoolLockHeld(admin.id);
     await prisma.orderDomain.update({ where: { id: od.id }, data: { status: "cancelling" } });
   }
 
   // 1. Remove the client's users: the ones we created (license, admin role, account),
-  //    then any the client created on this domain themselves. (On a recycled pool this
-  //    runs under the pool's lock; a lost lock stops it before its next change.)
+  //    then any the client created on this domain themselves. (On a recycled pool or a
+  //    client's own workspace this runs under the pool's lock; a lost lock stops it
+  //    before its next change.)
   const activeUsers = od.users.filter((u) => u.status !== "deleted" && !isRunAsEmail(admin, u.email));
   for (const u of activeUsers) {
     await assertPoolLockHeld(admin.id);
@@ -648,45 +877,7 @@ async function cancelDomainNow(
   await assertPoolLockHeld(admin.id);
   const purge = await purgeDomainUsers(admin, od.domain);
 
-  // 2. Primary domain: hand the swap + removal to the migration runner.
-  if (isPrimary) {
-    const runId =
-      opts.migrationRunId ??
-      (await createMigrationRun({
-        label: `Recycle ${od.domain}`,
-        projectName: admin.projectName,
-        actorId: actor.actorId,
-        actorEmail: actor.actorEmail,
-      })).id;
-    const task = await enqueueMigrationTask({
-      migrationRunId: runId,
-      adminAccountId: od.adminAccountId!,
-      orderDomainId: od.id,
-      clientDomain: od.domain,
-    });
-    await prisma.orderDomain.update({
-      where: { id: od.id },
-      data: { status: "cancelling", verifyLastError: null },
-    });
-    await recordPoolEvent({
-      adminAccountId: od.adminAccountId!,
-      eventType: "migration_enqueued",
-      clientLabel: od.domain,
-      detail: `Primary-domain recycle queued (migration task ${task.id.slice(0, 8)}).`,
-    });
-    await refreshOrderStatus(od.orderId);
-    logger.info({ domain: od.domain, taskId: task.id }, "primary domain cancel → migration enqueued");
-    return {
-      ok: true,
-      deferred: true,
-      migrationTaskId: task.id,
-      usersCancelled: activeUsers.length,
-      otherUsersDeleted: purge.deleted.length,
-      errors: purge.errors,
-    };
-  }
-
-  // 3. Secondary domain: remove it now.
+  // 2. A secondary domain: remove it now.
   await assertPoolLockHeld(admin.id);
   const removal = await finalizeClientDomainRemoval(od.id, { actor });
   if (!removal.removed) {
@@ -761,7 +952,7 @@ export async function removeDomainUsersForCancel(
  * Delete the (now secondary, user-less) client domain from the workspace and finalize
  * the cancellation: mark cancelled, audit, drop the Cloudflare TXT, and return the pool
  * to the available pool if it emptied out. Called directly for secondary domains, and
- * by the migration runner after a successful primary swap or hand-back.
+ * by the migration runner after a successful primary swap, hand-back or pool recycle.
  *
  * Returns removed=false (and leaves the domain in `cancelling`) when Google refuses the
  * removal, so the pool is never reported free while the domain is still in it.
@@ -997,7 +1188,7 @@ type DomainToCancel = { id: string; orderId: string; domain: string; status: str
 async function cancelOneOfMany(
   od: DomainToCancel,
   actor: ActorInfo,
-  opts: { migrationRunId?: string; lockDeadline: number },
+  opts: { migrationRunId?: string; lockDeadline: number; alsoCancelling: ReadonlySet<string> },
   tally: { removed: number; queued: number; failures: CancelFailure[]; notAvailable: string[]; notes: string[] },
 ): Promise<void> {
   try {
@@ -1030,7 +1221,7 @@ async function cancelOneOfMany(
     tally.failures.push({
       domain: od.domain,
       error: message,
-      legacy: !!od.adminAccount && !isRecycledPool(od.adminAccount),
+      legacy: !!od.adminAccount && isLegacyPool(od.adminAccount),
       busy: e instanceof ConflictError && message === POOL_BUSY,
     });
   }
@@ -1103,6 +1294,8 @@ export async function cancelOrder(orderId: string, actor: ActorInfo = {}) {
   }
 
   const tally = { removed: 0, queued: 0, failures: [] as CancelFailure[], notAvailable: [] as string[], notes: [] as string[] };
+  // every domain of the order goes: a client's own workspace whose domains all go is recycled
+  const alsoCancelling = new Set(open.map((d) => d.id));
   // this cancel journals the order's end itself (order.cancelled, or order.cancel_incomplete)
   await whileClosingOrder(orderId, async () => {
     for (const od of open) {
@@ -1110,7 +1303,7 @@ export async function cancelOrder(orderId: string, actor: ActorInfo = {}) {
         tally.queued++;
         continue;
       }
-      await cancelOneOfMany(od, actor, { lockDeadline }, tally);
+      await cancelOneOfMany(od, actor, { lockDeadline, alsoCancelling }, tally);
     }
     await finishRemovals(cancelledBefore, lockDeadline, tally.notAvailable, poolsOf(open));
   });
@@ -1221,15 +1414,17 @@ export async function cancelProjectByName(projectName: string, actor: ActorInfo 
     where: { adminAccountId: { in: poolIds }, ...LIVE_ORDER_DOMAIN },
     select: { id: true, orderId: true, domain: true, status: true, adminAccount: true },
   });
-  const domains = liveDomains.filter((d) => !(d.status === "failed" && d.adminAccount && !isRecycledPool(d.adminAccount)));
+  const domains = liveDomains.filter((d) => !(d.status === "failed" && d.adminAccount && isLegacyPool(d.adminAccount)));
   const removedBefore = await prisma.orderDomain.findMany({
     where: { adminAccountId: { in: poolIds }, status: "cancelled", removedAt: { not: null } },
     select: { id: true, domain: true, status: true, removedAt: true, adminAccountId: true },
     orderBy: { removedAt: "desc" },
   });
   const lockDeadline = Date.now() + REQUEST_LOCK_BUDGET_MS;
+  // every live domain of the project goes: a client's own workspace whose domains all go is recycled
+  const alsoCancelling = new Set(domains.map((d) => d.id));
 
-  // One migration run groups every primary-domain swap in this project, so the
+  // One migration run groups every recycle and hand-back in this project, so the
   // operator can watch the whole batch (per-pool step status) in one place.
   const run = await createMigrationRun({
     label: `Cancel project: ${projectName}`,
@@ -1245,12 +1440,12 @@ export async function cancelProjectByName(projectName: string, actor: ActorInfo 
       alreadyQueued++;
       continue;
     }
-    await cancelOneOfMany(d, actor, { migrationRunId: run.id, lockDeadline }, tally);
+    await cancelOneOfMany(d, actor, { migrationRunId: run.id, lockDeadline, alsoCancelling }, tally);
   }
   await finishRemovals(removedBefore, lockDeadline, tally.notAvailable, poolsOf(domains));
   const { removed: cancelled, queued, failures, notAvailable, notes } = tally;
 
-  // If nothing needed a primary swap, drop the empty run so it doesn't linger.
+  // If nothing was queued, drop the empty run so it doesn't linger.
   if (queued === 0) {
     await prisma.migrationRun.delete({ where: { id: run.id } }).catch(() => {});
   }

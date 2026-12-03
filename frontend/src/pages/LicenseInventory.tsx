@@ -142,7 +142,7 @@ export default function LicenseInventory() {
 
       {s && (
         <div className="mb-8 flex flex-col gap-4">
-          <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+          <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
             <StatCard label="Active pools" value={s.totalAdmins.toLocaleString()} />
             <StatCard label="Seats" value={s.totalCapacity.toLocaleString()} />
             <StatCard
@@ -158,7 +158,16 @@ export default function LicenseInventory() {
                 </>
               }
             />
-            <StatCard label="Free" value={s.totalFree.toLocaleString()} />
+            <StatCard
+              label="Free for new clients"
+              value={s.freeForNewClients.toLocaleString()}
+              hint={`In ${s.readyPools.toLocaleString()} empty ${s.readyPools === 1 ? "pool" : "pools"} of ours`}
+            />
+            <StatCard
+              label="Unused, not for sale"
+              value={s.unusedNotForSale.toLocaleString()}
+              hint="Seats a client holds but doesn't use, and old pools"
+            />
           </div>
 
           <section className="card">
@@ -245,7 +254,7 @@ export default function LicenseInventory() {
                         <SeatSlots
                           used={a.used_licenses}
                           total={a.total_licenses}
-                          ours={ourAdminSeat(a.used_licenses, a.client_users ?? a.workspace_user_count)}
+                          ours={ourAdminSeat(a.used_licenses, a.client_users ?? a.workspace_user_count, a.poolType)}
                         />
                         {a.free_licenses === null ? (
                           <span

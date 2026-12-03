@@ -4,16 +4,21 @@ import { Link } from "react-router-dom";
 import { admins } from "../api/endpoints";
 import PageHeader from "../components/PageHeader";
 import StatusDot, { type DotTone } from "../components/StatusDot";
+import { POOL_TYPE_HINT, POOL_TYPE_LABEL } from "../lib/poolIdentity";
 
 const CSV_HEADER =
-  "displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,totalLicenses,adminCreatedAt,provider,recoveryEmail";
+  "displayName,projectName,projectSheet,primaryEmail,password,impersonationEmail,totalLicenses,adminCreatedAt,provider,recoveryEmail,poolType";
 
-// recoveryEmail is optional: the second row leaves it empty on purpose.
+// recoveryEmail and poolType are optional: the second row leaves both empty on purpose
+// (its pool type is detected). The first row is a client's own workspace ("client"), the
+// third a workspace on a sub-domain of one of our System Domains ("ours"). A sheet without
+// the poolType column still imports: every row's type is then detected.
 const EXAMPLE_CSV =
   CSV_HEADER +
   "\n" +
-  "Pool-001,Acme Onboarding,https://docs.google.com/spreadsheets/d/abc123,admin@pool001.com,Str0ngPass!,admin@pool001.com,3,2026-01-15,Provider A,recovery@example.com\n" +
-  "Pool-002,Beta Project,https://docs.google.com/spreadsheets/d/def456,admin@pool002.com,An0therPass!,admin@pool002.com,5,2026-02-01,Provider B,\n";
+  "Pool-001,Acme Onboarding,https://docs.google.com/spreadsheets/d/abc123,admin@pool001.com,Str0ngPass!,admin@pool001.com,3,2026-01-15,Provider A,recovery@example.com,client\n" +
+  "Pool-002,Beta Project,https://docs.google.com/spreadsheets/d/def456,admin@pool002.com,An0therPass!,admin@pool002.com,5,2026-02-01,Provider B,,\n" +
+  "Pool-003,,,admin@pool003.our-system-domain.com,Thr33Pass!,admin@pool003.our-system-domain.com,4,2026-03-01,Provider A,recovery@example.com,ours\n";
 
 type ImportRowStatus = Awaited<ReturnType<typeof admins.bulkImport>>["items"][number]["status"];
 
@@ -33,6 +38,7 @@ const OPTIONAL_COLUMNS = [
   "adminCreatedAt",
   "provider",
   "recoveryEmail",
+  "poolType",
 ];
 
 const COL = "rounded bg-bg-muted px-1.5 py-0.5 font-mono text-[12px] text-text-primary";
@@ -72,6 +78,8 @@ export default function BulkImportAdmins() {
 
   const result = importMutation.data;
   const updatedCount = result?.updated ?? 0;
+  // The type each new pool was added as (the row's, or detected), when the API says so.
+  const showType = !!result?.items.some((x) => x.poolType);
   const errorMsg = importMutation.error
     ? (importMutation.error as { response?: { data?: { message?: string } }; message: string })
         .response?.data?.message ??
@@ -121,12 +129,24 @@ export default function BulkImportAdmins() {
             </p>
             <p>
               <code className="font-mono text-text-primary">totalLicenses</code> is the seats bought for
-              the workspace. After the import, the system reads each new workspace in Google and records
-              the users already in it; the rest are free.
+              the workspace. After the import, the system reads each new workspace in Google. In a
+              client's workspace, the client's users, its admin included, and its domain are recorded
+              under the row's project; the rest of the seats are free.
             </p>
             <p>
-              <code className="font-mono text-text-primary">recoveryEmail</code> is the pool's recovery
-              email; Google may ask for it when our admin signs in.
+              <code className="font-mono text-text-primary">password</code> and{" "}
+              <code className="font-mono text-text-primary">recoveryEmail</code> are the admin's. Fill both
+              in for a client's workspace: when its client cancels, the system signs in as that admin to
+              make our sub-domain primary, and Google may ask for the recovery email.
+            </p>
+            <p>
+              <code className="font-mono text-text-primary">poolType</code> is{" "}
+              <code className="font-mono text-text-primary">ours</code> for a workspace on our own
+              sub-domain that holds only our admin, ready for a new client, or{" "}
+              <code className="font-mono text-text-primary">client</code> for a client's workspace bought
+              on the client's own domain (Client A), whose admin is the client's. Left empty, or with no
+              such column, it is detected from the admin's domain: one of our System Domains or a
+              sub-domain of one is ours.
             </p>
             <p>
               A row whose pool already exists (same primary email or domain) is skipped, except that a
@@ -232,6 +252,7 @@ export default function BulkImportAdmins() {
                   <th className="w-16 px-4 py-2.5 text-right font-medium">Row</th>
                   <th className="px-4 py-2.5 font-medium">Domain</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
+                  {showType && <th className="px-4 py-2.5 font-medium">Pool type</th>}
                   <th className="px-4 py-2.5 font-medium">Message</th>
                 </tr>
               </thead>
@@ -255,6 +276,17 @@ export default function BulkImportAdmins() {
                           {st.label}
                         </StatusDot>
                       </td>
+                      {showType && (
+                        <td className="px-4 py-2.5 text-[13px] text-text-secondary">
+                          {item.poolType ? (
+                            <span className="cursor-help" title={POOL_TYPE_HINT[item.poolType]}>
+                              {POOL_TYPE_LABEL[item.poolType]}
+                            </span>
+                          ) : (
+                            <span className="text-text-muted">—</span>
+                          )}
+                        </td>
+                      )}
                       <td className="px-4 py-2.5 text-[13px] text-text-secondary">{item.message ?? ""}</td>
                     </tr>
                   );
@@ -278,7 +310,8 @@ export default function BulkImportAdmins() {
           {(result.importQueued ?? 0) > 0 && (
             <p className="mt-3 text-caption text-text-muted">
               The users already in {result.importQueued === 1 ? "the new pool" : `the ${result.importQueued} new pools`}{" "}
-              are being read in Google and recorded in the background; each pool shows them when it is done
+              are being read in Google and recorded in the background, a client's admin among them; each pool
+              shows them when it is done
             </p>
           )}
           <div className="mt-5 flex items-center gap-2">

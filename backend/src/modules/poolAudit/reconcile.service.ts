@@ -255,13 +255,24 @@ async function planUpdate(
 
   // Our own accounts are never client users, on either side: on a recycled pool our
   // operator (the client's admin the system runs through is the client's), on a
-  // legacy pool the operator and a legacy placeholder admin. A client user on a
-  // recycled pool's system sub-domain is reported but never recorded: the sub-domain
-  // is ours and never becomes an order domain.
+  // client pool a legacy placeholder admin (its stored admin is the client's admin, a
+  // client user: rule 9). A client user on a recycled pool's system sub-domain is
+  // reported but never recorded: the sub-domain is ours and never becomes an order
+  // domain.
+  // Both sides are judged alike: a Google user the stored audit marked as ours (an audit
+  // saved before rule 9 marked a client pool's stored admin so) is left out, and so is a
+  // record of that very account, so it is neither reported gone nor recorded twice.
   const ours = (email: string, googleId: string | null) => isOurAccount(pool, email, googleId);
+  const markedOurs = googleRows.filter((g) => g.isOperator);
+  const markedOursIds = new Set(markedOurs.flatMap((g) => (g.googleUserId ? [g.googleUserId] : [])));
+  const markedOursEmails = new Set(markedOurs.map((g) => g.email.toLowerCase()));
   const systemSub = recycledSubdomain(pool);
   const google = googleRows.filter((g) => !g.isOperator && !ours(g.email, g.googleUserId));
-  const records = recorded.filter((r) => !ours(r.email, r.googleUserId));
+  const records = recorded.filter(
+    (r) =>
+      !ours(r.email, r.googleUserId) &&
+      !(r.googleUserId ? markedOursIds.has(r.googleUserId) : markedOursEmails.has(r.email.toLowerCase())),
+  );
   type GoogleRow = (typeof google)[number];
   type RecordRow = (typeof records)[number];
 

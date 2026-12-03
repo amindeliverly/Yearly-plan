@@ -8,6 +8,7 @@ import { pickActiveSystemDomain } from "../systemDomains/systemDomain.service.js
 import { recordPoolEvent } from "./poolEvent.service.js";
 import {
   googleStatus,
+  isLegacyPool,
   isRecycledPool,
   isRunAsEmail,
   legacyPlaceholderEmail,
@@ -167,6 +168,10 @@ export async function reclaimPoolForOrder(adminAccountId: string): Promise<void>
  * primary domain when no system domain is registered (avoids per-pool DNS
  * verification). NOTE: a freshly-added system sub-domain must be DNS-verified in
  * the workspace before user creation succeeds — surfaced as a warning here.
+ *
+ * Refused (nothing changed) on a recycled pool, on a client's own workspace and on an
+ * old-style (legacy) pool: since pools of ours on our own sub-domain are the only ones
+ * that take new clients, a reset has no use left on any of them.
  */
 export async function rotatePoolToPlaceholder(adminAccountId: string, _actor: Actor = {}) {
   const admin = await prisma.adminAccount.findUnique({ where: { id: adminAccountId } });
@@ -179,6 +184,21 @@ export async function rotatePoolToPlaceholder(adminAccountId: string, _actor: Ac
   if (isRecycledPool(admin)) {
     throw new ConflictError(
       "This pool already has its system sub-domain: it becomes available by itself when its client is cancelled.",
+    );
+  }
+  // A client's own workspace added as such is recycled into a pool of ours when its
+  // client is cancelled (a pool_recycle task), never reset by hand.
+  if (admin.addedAs === "client") {
+    throw new ConflictError(
+      "This is a client's own workspace: when its client is cancelled, the system recycles it into a pool of ours (our sub-domain made primary, our admin created, the client's users and domains removed). It is never reset by hand.",
+    );
+  }
+  // An old-style pool stays as it is (its data is never changed by the system), and a
+  // reset would not let it take a new client anyway: only pools of ours on our own
+  // sub-domain do.
+  if (isLegacyPool(admin)) {
+    throw new ConflictError(
+      "This is an old-style pool (added before pool types existed). Old pools stay as they are, and a reset would not let it take a new client anyway: only pools of ours on our own sub-domain take new clients. Nothing was changed.",
     );
   }
 
@@ -248,11 +268,12 @@ export async function rotatePoolToPlaceholder(adminAccountId: string, _actor: Ac
 // ─────────────────────────────────────────────────────────────────────────────
 // Primary-domain recycle — building blocks (used by the migration runner).
 //
-// A pool starts with the CLIENT's domain as the workspace PRIMARY. Google won't
-// delete a primary domain, so before the client domain can be removed the primary
-// must move onto a permanent system sub-domain (avail-<pool>.<sys>). There is NO
+// A client's own workspace starts with the CLIENT's domain as the workspace PRIMARY.
+// Google won't delete a primary domain, so before the client domain can be removed the
+// primary must move onto a permanent system sub-domain (avail-<pool>.<sys>). There is NO
 // API for the swap — it needs browser automation — and a freshly added sub-domain
-// takes time to verify, so the migration runner drives these steps with retries.
+// takes time to verify, so the migration runner drives these steps with retries (a
+// pool_recycle task, poolRecycle.service.ts; primary_swap tasks stored before it).
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type AdminRow = NonNullable<Awaited<ReturnType<typeof prisma.adminAccount.findUnique>>>;
@@ -407,7 +428,10 @@ export async function ensureSubdomainAddedAndTxt(
 /**
  * Move the pool's operator super-admin (impersonationEmail) onto the sub-domain
  * so it survives the client-domain deletion — same account, new address, DWD
- * uninterrupted. Idempotent (no-op if already on the sub-domain).
+ * uninterrupted. Idempotent (no-op if already on the sub-domain). Only primary_swap
+ * tasks stored before pool recycles existed run this: a pool recycle never renames the
+ * client's admin, it creates a fresh admin of ours and deletes the client's
+ * (poolRecycle.service.ts).
  */
 export async function migrateOperatorAdmin(
   adminAccountId: string,

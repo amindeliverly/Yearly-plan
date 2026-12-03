@@ -136,7 +136,7 @@ export default function OrderDetail() {
     refetchInterval: (q) => {
       const data = q.state.data as { status?: string; domains?: Array<{ status?: string }> } | undefined;
       if (data?.status === "provisioning") return 3000;
-      // a queued cancel (a hand-back or a primary-domain recycle) finishes in the background
+      // a queued cancel (a hand-back or a pool recycle) finishes in the background
       return data?.domains?.some((d) => d.status === "cancelling") ? 10_000 : false;
     },
   });

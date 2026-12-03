@@ -16,6 +16,7 @@ import type {
   ListResult,
   PoolWorkspace,
 } from "../api/types";
+import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
 import CopyButton from "../components/CopyButton";
 import PageHeader from "../components/PageHeader";
@@ -25,6 +26,7 @@ import SegmentBar, { type Segment } from "../components/SegmentBar";
 import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
 import { formatCount, formatDateTime, formatTimeAgo, plural } from "../lib/format";
+import { POOL_TYPE_HINT, POOL_TYPE_LABEL, seatSplit } from "../lib/poolIdentity";
 
 /** The API's largest page size, so every pool (~1,600 today) loads in one request. */
 const LIST_LIMIT = 2000;
@@ -132,11 +134,28 @@ function isEmptyPool(a: AdminAccount): boolean {
   return a.access_status === "ok" && a.workspace_user_count === 0 && a.status === "active";
 }
 
+/**
+ * A pool's client users and our admin's seat, from the last check and license sync
+ * (seatSplit): in a client's own workspace (poolType "client") every user is the client's,
+ * its admin included, and no seat is ours; in our pools, the users besides our admin.
+ */
+function seatsOf(a: AdminAccount): { clients: number | null; ours: 0 | 1 | null } {
+  const users = a.client_users ?? a.workspace_user_count ?? null;
+  return seatSplit(users, ourAdminSeat(a.used_licenses, users), a.poolType);
+}
+
+/** "3 client users, the client's admin included" or "3 users besides our admin". */
+function clientUsersText(a: AdminAccount, n: number): string {
+  return a.poolType === "client"
+    ? `${plural(n, "client user")}, the client's admin included`
+    : `${plural(n, "user")} besides our admin`;
+}
+
 function accessTitle(a: AdminAccount): string {
   if (!a.access_status) return "Not checked yet. Run an audit to check this pool.";
   const lines = [accessInfo(a.access_status).help];
   if (isEmptyPool(a)) lines.push("No users besides our admin, so it is ready for a new client.");
-  else if (a.access_status === "ok" && a.workspace_user_count === 0 && a.status === "active") {
+  else if (a.access_status === "ok" && seatsOf(a).clients === 0 && a.status === "active") {
     lines.push("No users besides our admin, but not offered to new clients yet: its page says why.");
   }
   if (a.access_checked_at) {
@@ -224,8 +243,16 @@ function queuedText(r: { queued: number; alreadyQueued: number }): string {
   )}. The bar above updates as checks finish, and the list reloads when all are done.`;
 }
 
-function checkResultNote(name: string, r: PoolWorkspace): Note {
+function checkResultNote(a: AdminAccount, r: PoolWorkspace): Note {
+  const name = a.display_name;
   if (!r.accessStatus) return { tone: "warning", text: `${name}: no result. Try again.` };
+  if (r.accessStatus === "ok" && a.poolType === "client") {
+    // Every user of a client's own workspace is the client's: counted from the fresh list,
+    // where an older API marked the client's admin as our operator.
+    const runAs = r.impersonationEmail.toLowerCase();
+    const users = r.users.filter((x) => !x.isOperator || x.email.toLowerCase() === runAs).length;
+    return { tone: "success", text: `${name}: working, ${clientUsersText(a, users)}` };
+  }
   if (r.accessStatus === "ok") {
     const users = r.workspaceUserCount ?? 0;
     return {
@@ -255,7 +282,9 @@ function patchPoolRow(qc: QueryClient, r: PoolWorkspace) {
               access_checked_at: r.accessCheckedAt,
               access_error: r.accessError,
               workspace_user_count: r.workspaceUserCount,
-              client_users: r.workspaceUserCount,
+              // dropped, so the cell counts from workspace_user_count and the seats
+              // (seatsOf), which reads an older API's count of a client's own workspace too
+              client_users: undefined,
               workspace_admin_count: r.workspaceAdminCount,
             }
           : it,
@@ -305,18 +334,24 @@ function AccessCell({ a, checking }: { a: AdminAccount; checking: boolean }) {
 
 /**
  * Seats as slots (the console's signature) and the free count, right-aligned in one
- * column. Our admin's seat is drawn in the brand blue after the client seats.
+ * column. Our admin's seat is drawn in the brand blue after the client seats; a client's
+ * own workspace has none: its admin is one of the client's users.
  */
 function SeatsCell({ a }: { a: AdminAccount }) {
   const used = a.used_licenses;
-  const ours = ourAdminSeat(used, a.workspace_user_count);
+  const { ours } = seatsOf(a);
   let title: string;
   if (used == null) {
     title = `${plural(a.total_licenses, "seat")}, usage unknown until a sync works`;
   } else {
     const split =
       ours === null ? "" : ` (${plural(used - ours, "client user")}${ours === 1 ? " + our admin" : ""})`;
-    title = `${formatCount(used)} of ${plural(a.total_licenses, "seat")} used${split}`;
+    // An idle pool of ours: our admin is in Google, but its seat is counted as free.
+    const forSale =
+      a.poolType === "ours" && a.ready_for_new_client === true
+        ? ". Our admin's seat counts as free: it is freed when a new client comes."
+        : "";
+    title = `${formatCount(used)} of ${plural(a.total_licenses, "seat")} used${split}${forSale}`;
   }
   return (
     <span className="inline-flex items-center justify-end gap-2">
@@ -341,9 +376,12 @@ function uncountedTitle(a: AdminAccount): string {
   return `Not counted: the system can't get into this workspace (${accessInfo(a.access_status).label}), so it can't read its users.`;
 }
 
-/** Client users: users in Google besides our operator admin, from the last successful check. */
+/**
+ * Client users, from the last successful check: in a client's own workspace every user in
+ * Google, the client's admin included; in our pools every user besides our admin.
+ */
 function ClientUsers({ a }: { a: AdminAccount }) {
-  const users = a.workspace_user_count;
+  const users = seatsOf(a).clients;
   if (users == null) {
     return (
       <span className="text-text-muted" title={uncountedTitle(a)}>
@@ -351,8 +389,9 @@ function ClientUsers({ a }: { a: AdminAccount }) {
       </span>
     );
   }
-  const superAdmins = a.workspace_admin_count ?? 0;
-  const detail = `${plural(users, "user")} in Google besides our admin${
+  // An older API counted a client's own admin apart, so its super admins are left out there.
+  const superAdmins = a.poolType === "client" ? 0 : (a.workspace_admin_count ?? 0);
+  const detail = `${clientUsersText(a, users)} in Google${
     superAdmins > 0 ? `, ${plural(superAdmins, "super admin")} among them` : ""
   }.`;
   if (a.access_status !== "ok") {
@@ -365,7 +404,8 @@ function ClientUsers({ a }: { a: AdminAccount }) {
       </span>
     );
   }
-  if (users === 0) {
+  // Our pools only: a client's own workspace always holds its admin, so it is never empty.
+  if (users === 0 && a.poolType !== "client") {
     // Only an active pool is offered to new clients.
     if (a.status !== "active") {
       return (
@@ -377,7 +417,17 @@ function ClientUsers({ a }: { a: AdminAccount }) {
         </span>
       );
     }
-    return <span title="Working, with no users besides our admin: ready for a new client.">0</span>;
+    return (
+      <span
+        title={
+          isEmptyPool(a)
+            ? "Working, with no users besides our admin: ready for a new client."
+            : "Working, with no users besides our admin. Not offered to new clients yet: its page says why."
+        }
+      >
+        0
+      </span>
+    );
   }
   return <span title={detail}>{formatCount(users)}</span>;
 }
@@ -516,12 +566,16 @@ const PoolRow = memo(function PoolRow({
         </td>
       )}
       <td className={td}>
-        <Link
-          to={`/admin-pools/${a.id}`}
-          className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
-        >
-          {a.display_name}
-        </Link>
+        <span className="inline-flex items-center gap-2">
+          <Link
+            to={`/admin-pools/${a.id}`}
+            className="font-medium text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
+          >
+            {a.display_name}
+          </Link>
+          {/* Only our own pools are marked: nearly every pool is a client's own workspace. */}
+          {a.poolType === "ours" && <Chip title={POOL_TYPE_HINT.ours}>{POOL_TYPE_LABEL.ours}</Chip>}
+        </span>
       </td>
       <td className={`${td} font-mono text-[13px] text-text-secondary`}>
         <span className="inline-flex items-center gap-1">
@@ -785,7 +839,7 @@ export default function AdminPools() {
     onSuccess: (r, a) => {
       patchPoolRow(qc, r);
       qc.invalidateQueries({ queryKey: SUMMARY_KEY });
-      setNote(checkResultNote(a.display_name, r));
+      setNote(checkResultNote(a, r));
     },
     onError: (err, a) =>
       setNote({ tone: "danger", text: `Could not check ${a.display_name}: ${errorText(err)}` }),
@@ -1203,7 +1257,7 @@ export default function AdminPools() {
                   </th>
                   <th
                     className={`${TH} text-right`}
-                    title="Users in Google besides our admin, from the last check"
+                    title="The client's users in Google, from the last check: in a client's own workspace every user, the client's admin included; in our pools every user besides our admin"
                   >
                     Client users
                   </th>
@@ -1548,8 +1602,7 @@ function ImportReport({ report, done }: { report: AdoptReport; done: boolean }) 
           </dd>
           <dt className="font-medium tabular-nums text-text-primary">{formatCount(report.notReady.empty)} empty</dt>
           <dd className="text-text-secondary">
-            Working, with no users besides our admin, so there is no client to import. They are free
-            for new clients.
+            Working, with no client users at the last check, so there is no client to import.
           </dd>
         </dl>
       </div>
