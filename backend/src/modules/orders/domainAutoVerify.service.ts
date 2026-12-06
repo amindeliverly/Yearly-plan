@@ -13,6 +13,7 @@ import {
 } from "./orderProvisioningEngine.js";
 import { isRecycledPool } from "../admins/poolOperator.js";
 import { finishUnfinishedCancels } from "./orderCancellation.service.js";
+import { sweepDomainRecords } from "./domainRecords.service.js";
 
 /**
  * The DIRECTORY verified flag = the real truth (what the Admin console shows).
@@ -135,7 +136,10 @@ export const SWEEP_WINDOW_MS = 3 * 24 * 3600 * 1000;
  *   4. finish the cancels that emptied a recycled pool but did not secure our admin and
  *      mark the pool available (finishUnfinishedCancels: a cancel that stopped, or whose
  *      securing failed); until then the pool is not offered to new clients
- * Steps 1 and 3 look only at recently created domains, so an old stuck one doesn't get
+ *   5. the mail records (MX, SPF, DMARC) of new order domains: one pass per domain whose
+ *      records are not done yet (sweepDomainRecords; last, so slow DNS can't hold up the
+ *      steps above)
+ * Steps 1, 3 and 5 look only at recently created domains, so an old stuck one doesn't get
  * hammered forever. Domains of a cancelled order are never touched.
  *
  * Step 3 never touches a legacy pool: its placement holds nobody back, so a verified
@@ -150,6 +154,7 @@ export async function sweepPendingVerifications(): Promise<{
   handedOver: number;
   operatorsRemoved: number;
   cancelsFinished: number;
+  recordPasses: number;
 }> {
   const since = new Date(Date.now() - SWEEP_WINDOW_MS);
   const openOrder = { status: { notIn: CLOSED_ORDER_STATUSES } };
@@ -228,6 +233,13 @@ export async function sweepPendingVerifications(): Promise<{
     logger.warn({ err: e }, "finishing unfinished cancels failed");
   }
 
+  let recordPasses = 0;
+  try {
+    recordPasses = await sweepDomainRecords({ since });
+  } catch (e) {
+    logger.warn({ err: e }, "DNS records sweep failed");
+  }
+
   return {
     checked: pending.length,
     provisioned,
@@ -236,5 +248,6 @@ export async function sweepPendingVerifications(): Promise<{
     handedOver: pools.handedOver,
     operatorsRemoved: pools.operatorsRemoved,
     cancelsFinished,
+    recordPasses,
   };
 }

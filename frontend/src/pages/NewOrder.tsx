@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import Papa from "papaparse";
-import { admins, billing, clients, dnsAccounts, employees, orders, projects } from "../api/endpoints";
+import { admins, clients, dnsAccounts, orders, projects } from "../api/endpoints";
 import type {
   AccessStatus,
   DnsAccount,
@@ -11,18 +11,16 @@ import type {
   DnsLookupResult,
   DnsProviderInfo,
   DnsProviderKind,
-  ManualPaymentGateway,
-  PaymentMethod,
   PoolCandidate,
 } from "../api/types";
 import Chip from "../components/Chip";
 import DnsAccountForm from "../components/DnsAccountForm";
 import PageHeader from "../components/PageHeader";
 import SeatSlots, { ourAdminSeat } from "../components/SeatSlots";
-import StatusDot from "../components/StatusDot";
+import StatusDot, { DOT_CLASS, type DotTone } from "../components/StatusDot";
 import { usePermission } from "../hooks/usePermission";
 import { apiErrorMessage } from "../lib/apiError";
-import { formatPrice, plural } from "../lib/format";
+import { plural } from "../lib/format";
 
 interface UserDraft {
   emailPrefix: string;
@@ -46,9 +44,6 @@ interface DomainDraft {
     scanned: number;
   };
 }
-
-type UserMode = "template" | "csv";
-type PasswordMode = "auto" | "common";
 
 interface CsvRow {
   domain: string;
@@ -149,13 +144,6 @@ interface DnsCheckState {
   results: DnsCheckEntry[];
 }
 
-/** One side of a two-way choice: the chosen side takes the selection tint, never a solid fill. */
-function choiceClass(selected: boolean): string {
-  return selected
-    ? "btn w-full border border-brand-primary bg-brand-soft text-text-primary"
-    : "btn-secondary w-full";
-}
-
 /** A form field: sentence-case label (a red asterisk when required), the control, an optional hint. */
 function Field({
   label,
@@ -198,19 +186,6 @@ function SubHead({ children, count }: { children: ReactNode; count?: number }) {
       )}
     </h3>
   );
-}
-
-/** Detect asks Google about every active pool, so it can outlast the request timeout. */
-function detectErrorText(err: unknown): string {
-  const e = err as {
-    code?: string;
-    message?: string;
-    response?: { data?: { message?: string; error?: string } };
-  };
-  if (e.code === "ECONNABORTED" || e.code === "ETIMEDOUT") {
-    return "Detect took too long: it checks every pool in Google. Pick the pool by hand, or try again later.";
-  }
-  return `Detect failed: ${e.response?.data?.message ?? e.response?.data?.error ?? e.message ?? "unknown error"}`;
 }
 
 /** Where one domain of the order goes, as the server would decide it. */
@@ -694,59 +669,153 @@ function DomainSetupModal(p: DomainSetupProps) {
           <DnsAccountOptions accounts={p.dnsAccounts} />
         </select>
         <p className="text-caption text-text-muted">
-          The domain's Google verification record is published through this account.
+          The domain's Google records (verification, MX, SPF and DMARC) are published through this account.
         </p>
       </div>
     </Modal>
   );
 }
 
-/** A domain row's current choice (pool, and the DNS account when it has its own) and the button that opens the popup. */
-function DomainChoice({
+const TH = "px-4 py-2 text-[12px] font-medium text-text-secondary first:pl-6 last:pr-6 whitespace-nowrap";
+const TD = "px-4 py-3 align-top first:pl-6 last:pr-6";
+
+/** A domain row's pool: the pick, or what auto-pick will likely use. Opens the domain's pool and DNS popup. */
+function PoolButton({
+  domain,
   poolId,
   pool,
+  entry,
   loading,
-  dnsLabel,
+  candidateById,
   onOpen,
 }: {
+  domain: string;
   poolId: string;
   pool?: PoolCandidate;
+  entry: PoolPlanEntry | undefined;
   loading: boolean;
-  /** the domain's own DNS account; absent = the order's */
-  dnsLabel?: string;
+  candidateById: Map<string, PoolCandidate>;
   onOpen: () => void;
 }) {
+  let tone: DotTone;
+  let text: ReactNode;
+  if (entry?.kind === "pinned") {
+    tone = "success";
+    text = `Stays in ${entry.poolName || "its pool"}`;
+  } else if (poolId) {
+    tone = pool && (!entry || entry.kind === "ok") ? "success" : "warning";
+    text = pool ? (
+      <>
+        <span className="truncate" title={poolLabel(pool)}>
+          {pool.displayName}
+        </span>
+        <PoolSeats c={pool} />
+      </>
+    ) : loading ? (
+      "Loading pools…"
+    ) : (
+      "Chosen pool (not active)"
+    );
+  } else {
+    const likely = entry?.kind === "ok" ? candidateById.get(entry.poolId) : undefined;
+    tone = entry?.kind === "no_pool" ? "warning" : "neutral";
+    text = likely ? (
+      <>
+        Auto-pick
+        <span className="truncate text-text-muted" title={poolLabel(likely)}>
+          likely {likely.displayName}
+        </span>
+      </>
+    ) : entry?.kind === "no_pool" ? (
+      "No pool left"
+    ) : (
+      "Auto-pick"
+    );
+  }
   return (
-    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-      <div className="flex min-w-0 flex-col gap-0.5 text-caption">
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <span className="text-text-muted">Pool</span>
-          {!poolId ? (
-            <span className="text-text-primary">Auto-pick</span>
-          ) : pool ? (
-            <>
-              <span className="min-w-0 truncate text-text-primary" title={poolLabel(pool)}>
-                {pool.displayName} · {pool.domain}
-              </span>
-              <PoolSeats c={pool} />
-            </>
-          ) : (
-            <span className="text-text-primary">{loading ? "Loading pools…" : "Chosen pool (not active)"}</span>
-          )}
-        </div>
-        {dnsLabel && (
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
-            <span className="text-text-muted">DNS</span>
-            <span className="min-w-0 truncate text-text-primary" title={dnsLabel}>
-              {dnsLabel}
+    <button
+      type="button"
+      onClick={onOpen}
+      className="inline-flex max-w-full items-center gap-2 rounded-md border border-border-base px-2.5 py-1 text-left text-text-primary transition-colors duration-150 ease-out hover:bg-bg-muted"
+    >
+      <span className="sr-only">Pool and DNS for {domain}: </span>
+      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${DOT_CLASS[tone]}`} aria-hidden />
+      <span className="inline-flex min-w-0 items-center gap-2">{text}</span>
+      <span className="material-symbols-outlined !text-[16px] text-text-muted" aria-hidden>
+        expand_more
+      </span>
+    </button>
+  );
+}
+
+/** One domain of the CSV: its row, a pool warning under it, and its users when opened. */
+function DomainRows({
+  domain,
+  users,
+  open,
+  onToggle,
+  pool,
+  dns,
+  notice,
+}: {
+  domain: string;
+  users: Array<{ emailPrefix: string; fullName: string; password?: string }>;
+  open: boolean;
+  onToggle: () => void;
+  pool: ReactNode;
+  dns: ReactNode;
+  notice: ReactNode;
+}) {
+  return (
+    <>
+      <tr className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+        <td className={`${TD} break-all font-mono text-body text-text-primary`}>{domain}</td>
+        <td className={`${TD} tabular-nums text-text-secondary`}>{users.length.toLocaleString()}</td>
+        <td className={TD}>{pool}</td>
+        <td className={TD}>{dns}</td>
+        <td className={`${TD} text-right`}>
+          <button
+            type="button"
+            onClick={onToggle}
+            aria-expanded={open}
+            aria-label={`${open ? "Hide" : "Show"} the users of ${domain}`}
+            title={open ? "Hide users" : "Show users"}
+            className="rounded p-0.5 text-text-muted transition-colors duration-150 ease-out hover:text-text-primary"
+          >
+            <span className="material-symbols-outlined" aria-hidden>
+              {open ? "expand_less" : "expand_more"}
             </span>
-          </div>
-        )}
-      </div>
-      <button type="button" className="btn-secondary" onClick={onOpen}>
-        Pool and DNS
-      </button>
-    </div>
+          </button>
+        </td>
+      </tr>
+      {notice && (
+        <tr className="!border-t-0">
+          <td colSpan={5} className="px-6 pb-3">
+            {notice}
+          </td>
+        </tr>
+      )}
+      {open && (
+        <tr>
+          <td colSpan={5} className="bg-bg-app px-6 py-3">
+            <ul className="flex flex-col gap-1 text-caption">
+              {users.map((u) => (
+                <li
+                  key={u.emailPrefix}
+                  className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto] gap-4"
+                >
+                  <span className="truncate font-mono text-text-primary">
+                    {u.emailPrefix}@{domain}
+                  </span>
+                  <span className="truncate text-text-secondary">{u.fullName}</span>
+                  <span className="text-text-muted">{u.password ? "Permanent password" : "Temporary password"}</span>
+                </li>
+              ))}
+            </ul>
+          </td>
+        </tr>
+      )}
+    </>
   );
 }
 
@@ -877,6 +946,11 @@ function PoolNotice({
   );
 }
 
+/** A loose email check, so the existing-client lookup runs only on a whole address. */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** The server's rule for an email prefix (order.controller userInputSchema). */
+const PREFIX_RE = /^[a-z0-9._-]+$/i;
+
 export default function NewOrder() {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
@@ -884,33 +958,11 @@ export default function NewOrder() {
   const { isAdmin } = usePermission();
   const projectListId = useId();
 
-  // Step 1 — Client
-  const [clientMode, setClientMode] = useState<"existing" | "new">("new");
-  const [clientId, setClientId] = useState("");
-  /** the selected existing client's name (the search list can change under it) */
-  const [clientName, setClientName] = useState("");
-  const [clientSearch, setClientSearch] = useState("");
-  const [newClient, setNewClient] = useState({ fullName: "", email: "", companyName: "", phone: "" });
-
-  // Step 2 — Plan & Billing
-  const [meta, setMeta] = useState({
-    subscriptionType: "Google Workspace Business Starter",
-    billingCycle: "yearly" as "monthly" | "yearly",
-    costPerSeat: 0,
-    currency: "USD",
-    numberOfDomains: 1,
-    accountsPerDomain: 1,
-    notes: "",
-  });
-
-  // Step 2b — Sales context
-  const [sales, setSales] = useState({
-    platform: "",
-    groupName: "",
-    groupLink: "",
-    dealClosedById: "",
-    projectName: "",
-  });
+  // The client: an existing one is found by its email. Plan and payment live on the
+  // order website, so the order carries only who it is for and its reference there.
+  const [client, setClient] = useState({ email: "", fullName: "" });
+  const [projectName, setProjectName] = useState("");
+  const [externalId, setExternalId] = useState("");
   /** the existing client's last project, offered on the project field */
   const [lastProject, setLastProject] = useState<string | null>(null);
 
@@ -923,30 +975,16 @@ export default function NewOrder() {
   const [dnsCheck, setDnsCheck] = useState<DnsCheckState | null>(null);
   const dnsCheckRun = useRef(0);
 
-  // Step 2c — Payment method. Manual is the default: unpaid Stripe orders are
-  // suspended and deleted automatically.
-  const [payment, setPayment] = useState<{
-    method: PaymentMethod;
-    manualGateway: ManualPaymentGateway | "";
-    manualInfo: string;
-    manuallyPaid: boolean;
-  }>({
-    method: "manual",
-    manualGateway: "",
-    manualInfo: "",
-    manuallyPaid: false,
-  });
-
-  // Step 3 — Domains & Users
-  const [userMode, setUserMode] = useState<UserMode>("template");
-  const [domainsDraft, setDomainsDraft] = useState<DomainDraft[]>([
-    { domain: "", adminAccountId: "" },
-  ]);
-  const [templateUsers, setTemplateUsers] = useState<UserDraft[]>([
-    { emailPrefix: "", fullName: "", password: "" },
-  ]);
-  const [passwordMode, setPasswordMode] = useState<PasswordMode>("auto");
-  const [commonPassword, setCommonPassword] = useState("");
+  // Domains and users, all from the CSV
+  const [csvFileName, setCsvFileName] = useState<string | null>(null);
+  const [csvRows, setCsvRows] = useState<CsvRow[]>([]);
+  const [csvErrors, setCsvErrors] = useState<string[]>([]);
+  const [dragOver, setDragOver] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** one row per CSV domain, in the CSV's order: its pool and DNS choice */
+  const [domainsDraft, setDomainsDraft] = useState<DomainDraft[]>([]);
+  /** the domain whose users are shown under its row */
+  const [openDomain, setOpenDomain] = useState<string | null>(null);
   const [showUnavailable, setShowUnavailable] = useState(false);
   /** the domain row whose pool and DNS popup is open */
   const [setupIndex, setSetupIndex] = useState<number | null>(null);
@@ -954,36 +992,55 @@ export default function NewOrder() {
   const [pinned, setPinned] = useState<ReadonlyMap<string, string>>(new Map());
   const [autoSelectResult, setAutoSelectResult] = useState<{ picked: number; onAuto: number } | null>(null);
 
-  // CSV mode state
-  const [csvRows, setCsvRows] = useState<CsvRow[]>([]);
-  const [csvErrors, setCsvErrors] = useState<string[]>([]);
-
   const [error, setError] = useState<string | null>(null);
 
-  // Sync domain count and template-user count from Step 2 fields
+  // ────────────────────────────────────────────────────────────────────
+  // The client, found by email
+  // ────────────────────────────────────────────────────────────────────
+  const emailKey = client.email.trim().toLowerCase();
+  const [lookupEmail, setLookupEmail] = useState("");
   useEffect(() => {
-    if (userMode !== "template") return;
-    const target = Math.max(1, meta.numberOfDomains);
-    setDomainsDraft((prev) => {
-      if (prev.length === target) return prev;
-      const next = [...prev];
-      while (next.length < target) next.push({ domain: "", adminAccountId: "" });
-      while (next.length > target) next.pop();
-      return next;
-    });
-    const userTarget = Math.max(1, meta.accountsPerDomain);
-    setTemplateUsers((prev) => {
-      if (prev.length === userTarget) return prev;
-      const next = [...prev];
-      while (next.length < userTarget) next.push({ emailPrefix: "", fullName: "" });
-      while (next.length > userTarget) next.pop();
-      return next;
-    });
-  }, [userMode, meta.numberOfDomains, meta.accountsPerDomain]);
+    const t = setTimeout(() => setLookupEmail(EMAIL_RE.test(emailKey) ? emailKey : ""), 350);
+    return () => clearTimeout(t);
+  }, [emailKey]);
+  const clientLookup = useQuery({
+    queryKey: ["clients", "by-email", lookupEmail],
+    queryFn: () => clients.list({ search: lookupEmail, limit: 10 }),
+    enabled: !!lookupEmail,
+    staleTime: 30_000,
+  });
+  const existing =
+    lookupEmail && lookupEmail === emailKey
+      ? clientLookup.data?.items.find((c) => c.email.toLowerCase() === lookupEmail)
+      : undefined;
+  const existingClient = !!existing;
+  const clientId = existing?.id ?? "";
+  /** pools and keys are read for this client; undefined = a new client */
+  const poolClientId = existing?.id;
+
+  // An existing client: its name when none is typed, and its last project.
+  useEffect(() => {
+    if (!existing) {
+      setLastProject(null);
+      return;
+    }
+    setClient((c) => (c.fullName.trim() ? c : { ...c, fullName: existing.fullName }));
+    let cancelled = false;
+    orders
+      .latestForClient(existing.id)
+      .then((r) => {
+        if (!cancelled) setLastProject(r.order?.project?.name ?? null);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+    // only when another client is found
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [existing?.id]);
 
   // Every active pool, marked eligible or not for this client (one pool holds one
-  // client). Refetched when the selected client changes; no id = a new client.
-  const poolClientId = clientMode === "existing" && clientId ? clientId : undefined;
+  // client). Refetched when the client found by email changes; no id = a new client.
   const candidateList = useQuery({
     queryKey: ["pool-candidates", poolClientId ?? "new-client"],
     queryFn: () => admins.candidates(poolClientId),
@@ -991,39 +1048,14 @@ export default function NewOrder() {
 
   const pools = useMemo(() => {
     const all = candidateList.data ?? [];
-    const byId = new Map(all.map((c) => [c.id, c]));
     const eligible = all.filter((c) => c.eligible);
-    const groups = new Map<string, PoolCandidate[]>();
-    for (const c of all) {
-      if (c.eligible) continue;
-      const label = unavailableGroup(c);
-      const list = groups.get(label);
-      if (list) list.push(c);
-      else groups.set(label, [c]);
-    }
-    const unavailable = [...groups.entries()]
-      .map(([label, items]) => ({ label, items }))
-      .sort((a, b) => b.items.length - a.items.length);
     return {
-      byId,
+      byId: new Map(all.map((c) => [c.id, c])),
       eligible,
-      unavailable,
-      unavailableCount: all.length - eligible.length,
       ownCount: eligible.filter((c) => c.sameClient).length,
       maxFree: eligible.reduce((m, c) => Math.max(m, c.freeLicenses), 0),
     };
   }, [candidateList.data]);
-
-  const clientList = useQuery({
-    queryKey: ["clients", "for-order", clientSearch],
-    queryFn: () => clients.list({ search: clientSearch, limit: 20 }),
-    enabled: clientMode === "existing",
-  });
-
-  const employeeList = useQuery({
-    queryKey: ["employees", "for-order"],
-    queryFn: () => employees.list({ active: true }),
-  });
 
   // Existing projects, suggested on the project field.
   const projectList = useQuery({
@@ -1035,7 +1067,7 @@ export default function NewOrder() {
     () => (projectList.data?.items ?? []).filter((p) => p.projectName !== "(Unassigned)"),
     [projectList.data],
   );
-  const typedProject = sales.projectName.trim();
+  const typedProject = projectName.trim();
   const projectMatch = typedProject
     ? projectOptions.find((p) => p.projectName.toLowerCase() === typedProject.toLowerCase())
     : undefined;
@@ -1074,7 +1106,7 @@ export default function NewOrder() {
   const orderDnsLabel = orderDnsAccount ? dnsAccountText(orderDnsAccount) : "Auto-detect";
 
   // Keep the account valid for the provider: its default when none (or one of another
-  // provider, or a key of a client no longer selected) is picked.
+  // provider, or a key of a client no longer found) is picked.
   useEffect(() => {
     if (!dnsProvider || !dnsAccountList.data) return;
     if (providerAccounts.some((a) => a.id === dnsAccountId)) return;
@@ -1101,61 +1133,6 @@ export default function NewOrder() {
     [],
   );
 
-  // Whether Stripe is set up (server-wide). null = unknown (the lookup failed).
-  const stripeSetup = useQuery({
-    queryKey: ["billing", "stripe-configured"],
-    queryFn: async () => (await billing.config()).stripeConfigured,
-    enabled: payment.method === "stripe",
-    staleTime: 5 * 60_000,
-    retry: false,
-  });
-  const stripeConfigured = stripeSetup.data ?? null;
-
-  // Auto-fill plan + cost from existing client's latest order
-  useEffect(() => {
-    if (clientMode !== "existing" || !clientId) return;
-    let cancelled = false;
-    orders.latestForClient(clientId).then((r) => {
-      if (cancelled || !r.order) return;
-      setMeta((m) => ({
-        ...m,
-        subscriptionType: r.order!.subscriptionType,
-        costPerSeat: r.order!.costPerSeat ? Number(r.order!.costPerSeat) : 0,
-        currency: r.order!.currency,
-        billingCycle: "monthly",
-      }));
-      setPayment((p) => ({ ...p, method: r.order!.paymentMethod }));
-      if (r.order!.platform) {
-        setSales((s) => ({ ...s, platform: r.order!.platform ?? "" }));
-      }
-      setLastProject(r.order!.project?.name ?? null);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [clientMode, clientId]);
-
-  const detect = useMutation({
-    mutationFn: ({ domain }: { domain: string; di: number }) => admins.detectDomain(domain),
-    onSuccess: (data, vars) => {
-      // Prefer a found pool that can take this client. Otherwise keep the first one,
-      // so the conflict shows: the domain already lives in that workspace.
-      const pick = data.matches.find((m) => pools.byId.get(m.adminId)?.eligible) ?? data.matches[0];
-      setDomainsDraft((prev) =>
-        prev.map((d, idx) =>
-          // A scan can take minutes: skip the row if its domain changed (or rows moved) meanwhile.
-          idx === vars.di && d.domain === vars.domain
-            ? {
-                ...d,
-                detectInfo: { matches: data.matches, errors: data.errors.length, scanned: data.scannedPools },
-                adminAccountId: pick?.adminId ?? d.adminAccountId,
-              }
-            : d,
-        ),
-      );
-    },
-  });
-
   // The pools staff picked, by the first domain row that picked each.
   const pickKey = domainsDraft.map((d) => d.adminAccountId).join("|");
   const picks = useMemo(() => {
@@ -1174,60 +1151,32 @@ export default function NewOrder() {
   }, []);
 
   // ────────────────────────────────────────────────────────────────────
-  // Build the final domains[] payload from the chosen mode
+  // The domains[] payload: the CSV's users grouped by domain, in the CSV's order (the
+  // same order as domainsDraft, so a row's index is its domain's index here)
   // ────────────────────────────────────────────────────────────────────
   const builtDomains = useMemo(() => {
-    if (userMode === "csv") {
-      const grouped = new Map<string, { adminAccountId: string; dnsAccountId: string; users: UserDraft[] }>();
-      const draftLookup = new Map(domainsDraft.map((d) => [d.domain.toLowerCase(), d]));
-      for (const row of csvRows) {
-        const key = row.domain.toLowerCase();
-        if (!grouped.has(key)) {
-          grouped.set(key, {
-            adminAccountId: draftLookup.get(key)?.adminAccountId ?? "",
-            dnsAccountId: draftLookup.get(key)?.dnsAccountId ?? "",
-            users: [],
-          });
-        }
-        grouped.get(key)!.users.push({
-          emailPrefix: row.emailPrefix,
-          fullName: row.fullName,
-          password: row.password,
-        });
-      }
-      return [...grouped.entries()].map(([domain, v]) => ({
-        domain: domain.toLowerCase(),
-        adminAccountId: v.adminAccountId || undefined,
-        dnsAccountId: v.dnsAccountId || undefined,
-        users: v.users.map((u) => ({
-          emailPrefix: u.emailPrefix.toLowerCase(),
-          fullName: u.fullName,
-          ...(u.password ? { password: u.password } : {}),
-        })),
-      }));
+    const grouped = new Map<string, UserDraft[]>();
+    for (const row of csvRows) {
+      const key = row.domain.toLowerCase();
+      const user = { emailPrefix: row.emailPrefix, fullName: row.fullName, password: row.password };
+      const list = grouped.get(key);
+      if (list) list.push(user);
+      else grouped.set(key, [user]);
     }
-    // template mode
-    return domainsDraft.map((d) => ({
-      domain: d.domain.toLowerCase(),
-      adminAccountId: d.adminAccountId || undefined,
-      dnsAccountId: d.dnsAccountId || undefined,
-      users: templateUsers.map((u) => ({
+    const draftLookup = new Map(domainsDraft.map((d) => [d.domain, d]));
+    return [...grouped.entries()].map(([domain, users]) => ({
+      domain,
+      adminAccountId: draftLookup.get(domain)?.adminAccountId || undefined,
+      dnsAccountId: draftLookup.get(domain)?.dnsAccountId || undefined,
+      users: users.map((u) => ({
         emailPrefix: u.emailPrefix.toLowerCase(),
         fullName: u.fullName,
-        ...(passwordMode === "common" && commonPassword
-          ? { password: commonPassword }
-          : u.password
-          ? { password: u.password }
-          : {}),
+        ...(u.password ? { password: u.password } : {}),
       })),
     }));
-  }, [userMode, domainsDraft, templateUsers, csvRows, passwordMode, commonPassword]);
+  }, [domainsDraft, csvRows]);
 
-  const totalSeats = useMemo(() => {
-    return builtDomains.reduce((s, d) => s + d.users.length, 0);
-  }, [builtDomains]);
-
-  const totalPrice = totalSeats * (meta.costPerSeat || 0);
+  const totalSeats = useMemo(() => builtDomains.reduce((s, d) => s + d.users.length, 0), [builtDomains]);
 
   // Where each domain's users will go (same order as builtDomains); null until pools load.
   // A domain the client already runs stays in its pool and takes none of the others.
@@ -1236,19 +1185,18 @@ export default function NewOrder() {
     [candidateList.data, builtDomains, pinned],
   );
   const poolProblems = poolPlan?.filter((p) => p.kind !== "ok" && p.kind !== "pinned").length ?? 0;
-  const existingClient = clientMode === "existing" && !!clientId;
 
-  // Named domains still on auto-pick (a domain the client runs excluded), the eligible
-  // pools no staff pick holds, and the auto domains left without a pool.
-  const autoNamed = builtDomains.filter((d) => d.domain && !d.adminAccountId && !pinned.has(d.domain)).length;
+  // Domains still on auto-pick (a domain the client runs excluded), the eligible pools no
+  // staff pick holds, and the auto domains left without a pool.
+  const autoNamed = builtDomains.filter((d) => !d.adminAccountId && !pinned.has(d.domain)).length;
   const freeEligible = pools.eligible.filter((c) => !c.sameClient && !picks.has(c.id)).length;
   const autoWithoutPool = poolPlan
-    ? builtDomains.filter((d, i) => d.domain && !d.adminAccountId && poolPlan[i]?.kind === "no_pool").length
+    ? builtDomains.filter((d, i) => !d.adminAccountId && poolPlan[i]?.kind === "no_pool").length
     : 0;
   const autoPickable = poolPlan
     ? builtDomains.filter((d, i) => {
         const e = poolPlan[i];
-        return d.domain && !d.adminAccountId && e?.kind === "ok" && e.auto;
+        return !d.adminAccountId && e?.kind === "ok" && e.auto;
       }).length
     : 0;
 
@@ -1257,76 +1205,51 @@ export default function NewOrder() {
     // is found first and left on auto.
     mutationFn: async () => {
       const found = new Map<string, string>();
-      const names = [...new Set(builtDomains.filter((d) => d.domain && !d.adminAccountId).map((d) => d.domain))];
-      if (existingClient && names.length > 0) {
+      const names = [...new Set(builtDomains.filter((d) => !d.adminAccountId).map((d) => d.domain))];
+      if (existing && names.length > 0) {
         const res = await orders.search(names.slice(0, 500));
         for (const r of res) {
           const live = r.matches.find(
-            (m) => m.order.client.id === clientId && m.status !== "cancelled" && m.adminAccount,
+            (m) => m.order.client.id === existing.id && m.status !== "cancelled" && m.adminAccount,
           );
           if (live) found.set(r.domain, live.adminAccount!.displayName);
         }
       }
-      return { found, built: builtDomains, mode: userMode };
+      return { found, built: builtDomains };
     },
-    onSuccess: ({ found, built, mode }) => {
+    onSuccess: ({ found, built }) => {
       setPinned(found);
       if (!candidateList.data) return;
-      // The same plan the preview shows: each pool goes to one domain only.
+      // The same plan the table shows: each pool goes to one domain only.
       const plan = planWithPins(built, candidateList.data, found);
-      const pickFor = new Map<number, string>();
+      const pickFor = new Map<string, string>();
       built.forEach((d, i) => {
         const e = plan[i];
-        if (d.domain && !d.adminAccountId && e?.kind === "ok" && e.auto) pickFor.set(i, e.poolId);
+        if (!d.adminAccountId && e?.kind === "ok" && e.auto) pickFor.set(d.domain, e.poolId);
       });
-      // A row gets its pick only while it still holds the same domain (it may have been
-      // edited while the search ran). Template rows match by position, CSV rows by name.
+      // A row gets its pick only while it is still on auto (staff may pick meanwhile).
       setDomainsDraft((prev) =>
-        prev.map((x, idx) => {
-          const name = x.domain.toLowerCase();
-          const i = mode === "template" ? idx : built.findIndex((b) => b.domain === name);
-          const id = pickFor.get(i);
-          return id && !x.adminAccountId && built[i]?.domain === name ? { ...x, adminAccountId: id } : x;
+        prev.map((x) => {
+          const id = pickFor.get(x.domain);
+          return id && !x.adminAccountId ? { ...x, adminAccountId: id } : x;
         }),
       );
       setAutoSelectResult({
         picked: pickFor.size,
-        onAuto: built.filter((d) => d.domain && !d.adminAccountId && !found.has(d.domain)).length,
+        onAuto: built.filter((d) => !d.adminAccountId && !found.has(d.domain)).length,
       });
     },
   });
-
-  /** Plan entry and seat need for one pool-picker row: by position in template mode, by name in CSV mode. */
-  const poolRow = (di: number, domain: string): { entry?: PoolPlanEntry; seats: number } => {
-    const idx =
-      userMode === "template" ? di : builtDomains.findIndex((b) => b.domain === domain.toLowerCase());
-    if (idx < 0) return { seats: 0 };
-    return { entry: poolPlan?.[idx], seats: builtDomains[idx]?.users.length ?? 0 };
-  };
 
   // ────────────────────────────────────────────────────────────────────
   const submit = useMutation({
     mutationFn: () =>
       orders.create({
-        ...(clientMode === "existing" ? { clientId } : { newClient }),
-        subscriptionType: meta.subscriptionType,
-        billingCycle: meta.billingCycle,
-        costPerSeat: meta.costPerSeat || undefined,
-        currency: meta.currency,
-        notes: meta.notes || undefined,
+        ...(existing ? { clientId: existing.id } : { newClient: { fullName: client.fullName.trim(), email: emailKey } }),
         domains: builtDomains,
-        platform: sales.platform || undefined,
-        groupName: sales.groupName || undefined,
-        groupLink: sales.groupLink || undefined,
-        dealClosedById: sales.dealClosedById || undefined,
         projectName: typedProject || undefined,
+        externalId: externalId.trim() || undefined,
         dnsAccountId: orderDnsAccountId || undefined,
-        paymentMethod: payment.method,
-        ...(payment.method === "manual" && {
-          manualPaymentGateway: payment.manualGateway || undefined,
-          manualBillingInfo: payment.manualInfo || undefined,
-          manuallyPaid: payment.manuallyPaid,
-        }),
       }),
     onSuccess: async (data) => {
       // Keys added here for a client that did not exist yet now belong to it (best effort:
@@ -1338,9 +1261,7 @@ export default function NewOrder() {
       }
       navigate(`/orders/${data.order.id}`);
     },
-    onError: (err: { response?: { data?: { message?: string } }; message: string }) => {
-      setError(err.response?.data?.message ?? err.message);
-    },
+    onError: (err) => setError(apiErrorMessage(err)),
   });
 
   // ────────────────────────────────────────────────────────────────────
@@ -1360,7 +1281,7 @@ export default function NewOrder() {
 
   /** Asks the server which saved accounts hold each domain's zone, one domain at a time. */
   const runDnsCheck = async () => {
-    const names = [...new Set(builtDomains.map((d) => d.domain.trim()).filter(Boolean))];
+    const names = builtDomains.map((d) => d.domain);
     const list = names.slice(0, DNS_CHECK_CAP);
     const run = ++dnsCheckRun.current;
     setDnsCheck({ running: true, total: list.length, skipped: names.length - list.length, results: [] });
@@ -1379,7 +1300,7 @@ export default function NewOrder() {
   };
 
   // ────────────────────────────────────────────────────────────────────
-  // CSV handling
+  // CSV
   // ────────────────────────────────────────────────────────────────────
   const downloadExampleCsv = () => {
     const csv =
@@ -1397,36 +1318,70 @@ export default function NewOrder() {
   };
 
   const handleCsvUpload = (file: File) => {
+    setError(null);
     Papa.parse<Record<string, string>>(file, {
       header: true,
       skipEmptyLines: true,
+      transformHeader: (h) => h.trim(),
       complete: (results) => {
         const errs: string[] = [];
         const rows: CsvRow[] = [];
+        const seen = new Set<string>();
         results.data.forEach((row, i) => {
-          const domain = (row.domain ?? "").trim();
+          const domain = (row.domain ?? "").trim().toLowerCase();
           const emailPrefix = (row.emailPrefix ?? "").trim();
           const fullName = (row.fullName ?? "").trim();
           const password = (row.password ?? "").trim();
+          const at = `Row ${(i + 2).toLocaleString()}`;
           if (!domain || !emailPrefix || !fullName) {
-            errs.push(`Row ${i + 2}: missing required field (domain/emailPrefix/fullName)`);
+            errs.push(`${at}: domain, emailPrefix and fullName are required`);
+            return;
+          }
+          if (!domain.includes(".") || /\s/.test(domain)) {
+            errs.push(`${at}: "${domain}" is not a domain`);
+            return;
+          }
+          if (!PREFIX_RE.test(emailPrefix)) {
+            errs.push(`${at}: "${emailPrefix}" can have only letters, digits, dots, dashes and underscores`);
+            return;
+          }
+          const email = `${emailPrefix.toLowerCase()}@${domain}`;
+          if (seen.has(email)) {
+            errs.push(`${at}: ${email} is in the CSV twice`);
             return;
           }
           if (password && password.length < 8) {
-            errs.push(`Row ${i + 2} (${emailPrefix}@${domain}): password must be at least 8 chars`);
+            errs.push(`${at} (${email}): a password needs at least 8 characters`);
             return;
           }
+          seen.add(email);
           rows.push({ domain, emailPrefix, fullName, password: password || undefined });
         });
+        if (rows.length === 0 && errs.length === 0) errs.push("The CSV has no rows");
+        setCsvFileName(file.name);
         setCsvErrors(errs);
         setCsvRows(rows);
-        // Auto-create the domains list for admin pool selection
-        const uniqueDomains = [...new Set(rows.map((r) => r.domain.toLowerCase()))];
+        // One row per domain for its pool and DNS choice, in the CSV's order
+        const uniqueDomains = [...new Set(rows.map((r) => r.domain))];
         setDomainsDraft(uniqueDomains.map((d) => ({ domain: d, adminAccountId: "" })));
+        setOpenDomain(null);
         setAutoSelectResult(null);
+        setPinned(new Map());
+        setDnsCheck(null);
+        dnsCheckRun.current++;
       },
-      error: (err) => setCsvErrors([err.message]),
+      error: (err) => {
+        setCsvFileName(file.name);
+        setCsvErrors([`The file could not be read: ${err.message}`]);
+        setCsvRows([]);
+        setDomainsDraft([]);
+      },
     });
+  };
+
+  const pickFile = (files: FileList | null) => {
+    const f = files?.[0];
+    if (f) handleCsvUpload(f);
   };
 
   // ────────────────────────────────────────────────────────────────────
@@ -1436,53 +1391,36 @@ export default function NewOrder() {
     e.preventDefault();
     setError(null);
 
-    if (clientMode === "existing" && !clientId) {
-      setError("Select a client");
+    if (!EMAIL_RE.test(emailKey)) {
+      setError("Enter the client's email");
       return;
     }
-    if (clientMode === "new" && (!newClient.fullName || !newClient.email)) {
-      setError("New client needs full name and email");
+    if (!existing && !client.fullName.trim()) {
+      setError("Enter the client's name");
       return;
     }
-
     if (typedProject.length > 120) {
       setError("Project name can be at most 120 characters");
+      return;
+    }
+    if (externalId.trim().length > 100) {
+      setError("External ID can be at most 100 characters");
       return;
     }
     if (dnsProvider && !dnsAccountId) {
       setError("Pick a DNS account, or set the provider to auto-detect");
       return;
     }
-
-    if (passwordMode === "common" && commonPassword && commonPassword.length < 8) {
-      setError("Common password must be at least 8 characters");
+    if (csvRows.length === 0) {
+      setError("Upload the CSV with the order's domains and users");
       return;
     }
-
-    if (builtDomains.length === 0) {
-      setError("Add at least one domain");
+    if (csvErrors.length > 0) {
+      setError("Fix the CSV's errors and upload it again");
       return;
-    }
-    for (const d of builtDomains) {
-      if (!d.domain) {
-        setError("All domains must have a name");
-        return;
-      }
-      if (d.users.length === 0) {
-        setError(`Domain ${d.domain} has no users`);
-        return;
-      }
-      for (const u of d.users) {
-        if (!u.emailPrefix || !u.fullName) {
-          setError(`Each user must have email prefix and full name (in domain ${d.domain})`);
-          return;
-        }
-      }
     }
     submit.mutate();
   };
-
-  const cycleWord = meta.billingCycle === "yearly" ? "year" : "month";
 
   const projectHint: ReactNode = projectMatch ? (
     `Existing project${projectMatch.code ? ` ${projectMatch.code}` : ""}. The order is filed under it.`
@@ -1494,7 +1432,7 @@ export default function NewOrder() {
       <button
         type="button"
         className="font-medium text-text-primary underline transition-colors duration-150 ease-out hover:text-brand-primary"
-        onClick={() => setSales((s) => ({ ...s, projectName: lastProject }))}
+        onClick={() => setProjectName(lastProject)}
       >
         Use it
       </button>
@@ -1503,16 +1441,28 @@ export default function NewOrder() {
     "Optional. Files the order under a project name."
   );
 
+  const emailHint: ReactNode = existing ? (
+    <StatusDot tone="success" className="!whitespace-normal text-text-secondary">
+      Existing client: {existing.fullName}
+      {existing.summary && existing.summary.activeOrders > 0
+        ? `, ${plural(existing.summary.activeOrders, "active order")}`
+        : ""}
+    </StatusDot>
+  ) : lookupEmail && lookupEmail === emailKey && clientLookup.isSuccess ? (
+    "A new client"
+  ) : (
+    "An existing client is found by email"
+  );
+
   /** A domain's own DNS account, for its row; undefined = the order's. */
   const domainDnsLabel = (id: string | undefined): string | undefined => {
     if (!id) return undefined;
     const a = dns.byId.get(id);
     return a ? dnsAccountText(a) : "Chosen account";
   };
-  /** The account a domain's record will go through, when one is chosen (for Check DNS). */
-  const wantedDnsAccount = (domain: string): DnsAccount | undefined => {
-    const own = builtDomains.find((b) => b.domain === domain.toLowerCase())?.dnsAccountId;
-    const id = own || orderDnsAccountId;
+  /** The account a domain's records will go through, when one is chosen (for Check DNS). */
+  const wantedDnsAccount = (di: number): DnsAccount | undefined => {
+    const id = builtDomains[di]?.dnsAccountId || orderDnsAccountId;
     return id ? dns.byId.get(id) : undefined;
   };
 
@@ -1520,7 +1470,7 @@ export default function NewOrder() {
   const keyProvider: DnsProviderKind | undefined =
     dnsProvider ||
     (dnsProviders.data?.some((p) => p.kind === "cloudflare") ? "cloudflare" : dnsProviders.data?.[0]?.kind);
-  const keyClient = existingClient ? clientName : newClient.companyName.trim() || newClient.fullName.trim();
+  const keyClient = existing ? existing.fullName : client.fullName.trim();
   // a function, so the label follows a provider switch inside the form
   const keyLabel = (p: DnsProviderInfo) => (keyClient ? `${keyClient} – ${p.label}` : undefined);
 
@@ -1534,510 +1484,286 @@ export default function NewOrder() {
         setupTakenBy.set(x.adminAccountId, x.domain);
       }
     });
-    const idx =
-      userMode === "template" ? setupIndex : builtDomains.findIndex((b) => b.domain === setupDraft.domain.toLowerCase());
-    if (candidateList.data && idx >= 0) {
-      const asAuto = builtDomains.map((b, i) => (i === idx ? { ...b, adminAccountId: undefined } : b));
-      const e = planWithPins(asAuto, candidateList.data, pinned)[idx];
+    if (candidateList.data) {
+      const asAuto = builtDomains.map((b, i) => (i === setupIndex ? { ...b, adminAccountId: undefined } : b));
+      const e = planWithPins(asAuto, candidateList.data, pinned)[setupIndex];
       if (e?.kind === "ok") setupAutoPool = pools.byId.get(e.poolId);
     }
   }
 
-  /** A domain list's heading with "Auto-select all", and what it left on auto-pick. */
-  const autoSelectHeader = (heading: ReactNode) => (
-    <div className="flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        {heading}
-        <button
-          type="button"
-          className="btn-secondary"
-          title="Pick a pool for every domain on auto-pick, as auto-pick would: each pool for one domain only"
-          disabled={!candidateList.data || autoNamed === 0 || autoPickable === 0 || autoSelect.isPending}
-          onClick={() => autoSelect.mutate()}
-        >
-          {autoSelect.isPending && (
-            <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
-          )}
-          Auto-select all
-        </button>
-      </div>
-      {autoSelectResult && (
-        <p className="text-caption text-text-muted">
-          Picked pools for {autoSelectResult.picked.toLocaleString()} of {plural(autoSelectResult.onAuto, "domain")} on
-          auto-pick. Change any of them under Pool and DNS.
-        </p>
-      )}
-      {candidateList.data && autoNamed > freeEligible ? (
-        <StatusDot tone="warning" className="!whitespace-normal text-status-warning-text">
-          Not enough eligible pools: {plural(autoNamed, "domain")} still {autoNamed === 1 ? "needs" : "need"} a pool,
-          and {freeEligible === 0 ? "none is" : `only ${plural(freeEligible, "pool")} ${freeEligible === 1 ? "is" : "are"}`}{" "}
-          left. The order is refused until enough pools are free.
-        </StatusDot>
-      ) : (
-        autoWithoutPool > 0 && (
-          <StatusDot tone="warning" className="!whitespace-normal text-status-warning-text">
-            {plural(autoWithoutPool, "domain")} {autoWithoutPool === 1 ? "needs" : "need"} more free seats than any
-            eligible pool left has.
-          </StatusDot>
-        )
-      )}
-      {autoSelect.isError && (
-        <p className="text-caption text-status-failed-text">Auto-select failed: {apiErrorMessage(autoSelect.error)}</p>
-      )}
-    </div>
-  );
+  const loaded = csvRows.length > 0;
+  const poolSummary = candidateList.isLoading
+    ? "Checking which pools can take this client…"
+    : candidateList.isError
+      ? "Couldn't load pools. Auto-pick still works when the order is created."
+      : `${plural(pools.eligible.length, "pool")} can take this client${
+          pools.eligible.length > 0 ? `, up to ${plural(pools.maxFree, "free seat")} in one pool` : ""
+        }${pools.ownCount > 0 ? ` (${pools.ownCount.toLocaleString()} of its own)` : ""}. Each domain takes a pool of its own.`;
 
   return (
-    <div>
+    <div className="mx-auto max-w-[1180px]">
       <PageHeader
         back={{ to: "/orders", label: "Orders" }}
         title="New order"
-        subtitle="Create an order with domains and users, placed into admin pools"
+        subtitle="The client's details and their CSV. Plan and payment stay on the order website."
       />
 
-      <form onSubmit={onSubmit} className="flex flex-col gap-6">
-        {error && (
-          <div
-            role="alert"
-            className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
-          >
-            {error}
-          </div>
-        )}
+      <form onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
+        {/* ─── 1 Order ─── */}
+        <section className={`${CARD} !p-6`}>
+          <h2 className="section-head mb-5">
+            <span className="step-badge">1</span>Order
+          </h2>
 
-        {/* Three columns from 1400px; below that the third section runs full width under the first two. */}
-        <div className="grid items-start gap-6 min-[1280px]:grid-cols-2 min-[1400px]:grid-cols-3">
-          <div className="flex min-w-0 flex-col gap-6">
-            {/* ─── 1 Client ─── */}
-            <section className={CARD}>
-              <h2 className="section-head mb-4">
-                <span className="step-badge">1</span>Client
-              </h2>
-              <div className="mb-4 grid grid-cols-2 gap-2">
+          <div className="grid gap-x-5 gap-y-5 md:grid-cols-2">
+            <Field label="Client email" required hint={emailHint}>
+              <input
+                className="input"
+                type="email"
+                autoComplete="off"
+                value={client.email}
+                onChange={(e) => setClient({ ...client, email: e.target.value })}
+              />
+            </Field>
+            <Field
+              label="Client name"
+              required={!existing}
+              hint={existing && client.fullName.trim() !== existing.fullName ? `Saved as ${existing.fullName}` : undefined}
+            >
+              <input
+                className="input"
+                autoComplete="off"
+                value={client.fullName}
+                onChange={(e) => setClient({ ...client, fullName: e.target.value })}
+              />
+            </Field>
+            <Field label="Project name" hint={projectHint}>
+              <input
+                className="input"
+                list={projectListId}
+                maxLength={120}
+                autoComplete="off"
+                value={projectName}
+                onChange={(e) => setProjectName(e.target.value)}
+              />
+              <datalist id={projectListId}>
+                {projectOptions.map((p) => (
+                  <option key={p.projectName} value={p.projectName}>
+                    {[p.code, plural(p.adminCount, "pool")].filter(Boolean).join(" · ")}
+                  </option>
+                ))}
+              </datalist>
+            </Field>
+            <Field label="External ID" hint="The order's number on the order website, to match the two">
+              <input
+                className="input font-mono"
+                maxLength={100}
+                autoComplete="off"
+                placeholder="e.g. WEB-10234"
+                value={externalId}
+                onChange={(e) => setExternalId(e.target.value)}
+              />
+            </Field>
+            <Field
+              label="DNS provider"
+              hint={
+                dnsAccountList.isError
+                  ? `Couldn't load DNS accounts: ${apiErrorMessage(dnsAccountList.error)} Auto-detect still works.`
+                  : dnsProvider
+                    ? "Every domain's records go through this account, unless a domain picks its own."
+                    : dnsAccountList.isSuccess && dns.usable.length === 0
+                      ? "No DNS account is saved yet: the client adds each record by hand."
+                      : "Each domain's records go through whichever saved account holds its zone."
+              }
+            >
+              <select
+                className="input"
+                value={dnsProvider}
+                onChange={(e) => {
+                  setDnsProvider(e.target.value as DnsProviderKind | "");
+                  // the provider's default is picked for it
+                  setDnsAccountId("");
+                }}
+              >
+                <option value="">Auto-detect</option>
+                {dns.providers.map((p) => (
+                  <option key={p.kind} value={p.kind}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            <div className="min-w-0">
+              <Field label="DNS account">
+                <select
+                  className="input"
+                  value={orderDnsAccountId}
+                  disabled={!dnsProvider}
+                  onChange={(e) => setDnsAccountId(e.target.value)}
+                >
+                  {!dnsProvider && <option value="">Found per domain</option>}
+                  {providerAccounts.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {`${a.label}${a.clientId ? " · client's key" : ""}${a.isDefault ? " · default" : ""}`}
+                    </option>
+                  ))}
+                </select>
+              </Field>
+              {isAdmin && (
                 <button
                   type="button"
-                  aria-pressed={clientMode === "new"}
-                  onClick={() => setClientMode("new")}
-                  className={choiceClass(clientMode === "new")}
-                >
-                  New client
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={clientMode === "existing"}
-                  onClick={() => setClientMode("existing")}
-                  className={choiceClass(clientMode === "existing")}
-                >
-                  Existing client
-                </button>
-              </div>
-
-              {clientMode === "new" ? (
-                <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-                  {/* Name and email get the full row while the three columns are narrow. */}
-                  <Field label="Full name" required className="xl:col-span-2 2xl:col-span-1">
-                    <input
-                      className="input"
-                      required
-                      value={newClient.fullName}
-                      onChange={(e) => setNewClient({ ...newClient, fullName: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Email" required className="xl:col-span-2 2xl:col-span-1">
-                    <input
-                      className="input"
-                      type="email"
-                      required
-                      value={newClient.email}
-                      onChange={(e) => setNewClient({ ...newClient, email: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Company">
-                    <input
-                      className="input"
-                      value={newClient.companyName}
-                      onChange={(e) => setNewClient({ ...newClient, companyName: e.target.value })}
-                    />
-                  </Field>
-                  <Field label="Phone">
-                    <input
-                      className="input"
-                      value={newClient.phone}
-                      onChange={(e) => setNewClient({ ...newClient, phone: e.target.value })}
-                    />
-                  </Field>
-                </div>
-              ) : (
-                <div className="flex flex-col gap-2">
-                  <input
-                    className="input"
-                    aria-label="Search clients"
-                    placeholder="Search clients"
-                    value={clientSearch}
-                    onChange={(e) => setClientSearch(e.target.value)}
-                  />
-                  <select
-                    className="input"
-                    aria-label="Client"
-                    value={clientId}
-                    onChange={(e) => {
-                      setClientId(e.target.value);
-                      setClientName(clientList.data?.items.find((c) => c.id === e.target.value)?.fullName ?? "");
-                      setLastProject(null);
-                    }}
-                  >
-                    <option value="">Select a client</option>
-                    {clientList.data?.items.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {`${c.fullName} · ${c.email}${c.companyName ? ` · ${c.companyName}` : ""}`}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-            </section>
-
-            {/* ─── 2 Plan and billing ─── */}
-            <section className={CARD}>
-              <h2 className="section-head mb-4">
-                <span className="step-badge">2</span>Plan and billing
-              </h2>
-              <div className="grid grid-cols-6 gap-x-3 gap-y-4">
-                <Field label="Plan" required className="col-span-6">
-                  <input
-                    className="input"
-                    required
-                    value={meta.subscriptionType}
-                    onChange={(e) => setMeta({ ...meta, subscriptionType: e.target.value })}
-                  />
-                </Field>
-                <Field label="Billing" className="col-span-2">
-                  <select
-                    className="input"
-                    value={meta.billingCycle}
-                    onChange={(e) => setMeta({ ...meta, billingCycle: e.target.value as "monthly" | "yearly" })}
-                  >
-                    <option value="yearly">Yearly</option>
-                    <option value="monthly">Monthly</option>
-                  </select>
-                </Field>
-                <Field label="Cost per seat" className="col-span-2">
-                  <input
-                    className="input tabular-nums"
-                    type="number"
-                    step="0.01"
-                    min={0}
-                    value={meta.costPerSeat}
-                    onChange={(e) => setMeta({ ...meta, costPerSeat: Number(e.target.value) })}
-                  />
-                </Field>
-                <Field label="Currency" className="col-span-2">
-                  <input
-                    className="input"
-                    maxLength={3}
-                    value={meta.currency}
-                    onChange={(e) => setMeta({ ...meta, currency: e.target.value.toUpperCase() })}
-                  />
-                </Field>
-                <Field
-                  label="Number of domains"
-                  required
-                  className="col-span-3"
-                  hint={userMode === "csv" ? "Set by the CSV" : undefined}
-                >
-                  <input
-                    className="input tabular-nums"
-                    type="number"
-                    min={1}
-                    value={meta.numberOfDomains}
-                    onChange={(e) => setMeta({ ...meta, numberOfDomains: Math.max(1, Number(e.target.value)) })}
-                    disabled={userMode === "csv"}
-                  />
-                </Field>
-                <Field
-                  label="Accounts per domain"
-                  required
-                  className="col-span-3"
-                  hint={userMode === "csv" ? "Set by the CSV" : undefined}
-                >
-                  <input
-                    className="input tabular-nums"
-                    type="number"
-                    min={1}
-                    value={meta.accountsPerDomain}
-                    onChange={(e) => setMeta({ ...meta, accountsPerDomain: Math.max(1, Number(e.target.value)) })}
-                    disabled={userMode === "csv"}
-                  />
-                </Field>
-                <Field label="Notes" className="col-span-6">
-                  <textarea
-                    className="input"
-                    rows={2}
-                    value={meta.notes}
-                    onChange={(e) => setMeta({ ...meta, notes: e.target.value })}
-                  />
-                </Field>
-              </div>
-
-              {/* Price preview */}
-              <div className="mt-5 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 border-t border-border-base pt-4">
-                <span className="text-caption tabular-nums text-text-secondary">
-                  {userMode === "csv"
-                    ? `${plural(builtDomains.length, "domain")} · ${plural(totalSeats, "seat")} from the CSV`
-                    : `${plural(meta.numberOfDomains, "domain")} × ${plural(meta.accountsPerDomain, "account")} = ${plural(
-                        meta.numberOfDomains * meta.accountsPerDomain,
-                        "seat",
-                      )}`}
-                </span>
-                <span className="text-body font-medium tabular-nums text-text-primary">
-                  {formatPrice(totalPrice, meta.currency)}
-                  <span className="font-normal text-text-secondary"> per {cycleWord}</span>
-                </span>
-              </div>
-            </section>
-          </div>
-
-          <div className="flex min-w-0 flex-col gap-6">
-            {/* ─── Sales context ─── */}
-            <section className={CARD}>
-              <h2 className="section-head mb-4">Sales context</h2>
-              <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-                <Field label="Project name" className="col-span-2" hint={projectHint}>
-                  <input
-                    className="input"
-                    list={projectListId}
-                    maxLength={120}
-                    autoComplete="off"
-                    value={sales.projectName}
-                    onChange={(e) => setSales({ ...sales, projectName: e.target.value })}
-                  />
-                  <datalist id={projectListId}>
-                    {projectOptions.map((p) => (
-                      <option key={p.projectName} value={p.projectName}>
-                        {[p.code, plural(p.adminCount, "pool")].filter(Boolean).join(" · ")}
-                      </option>
-                    ))}
-                  </datalist>
-                </Field>
-                <Field label="Source platform">
-                  <input
-                    className="input"
-                    value={sales.platform}
-                    onChange={(e) => setSales({ ...sales, platform: e.target.value })}
-                  />
-                </Field>
-                <Field label="Group or source">
-                  <input
-                    className="input"
-                    value={sales.groupName}
-                    onChange={(e) => setSales({ ...sales, groupName: e.target.value })}
-                  />
-                </Field>
-                <Field label="Group link" className="col-span-2">
-                  <input
-                    className="input"
-                    placeholder="https://"
-                    value={sales.groupLink}
-                    onChange={(e) => setSales({ ...sales, groupLink: e.target.value })}
-                  />
-                </Field>
-                <Field
-                  label="Deal closed by"
-                  className="col-span-2"
-                  hint={
-                    (employeeList.data?.items.length ?? 0) === 0
-                      ? "No employees yet. Add them on the Employees page first."
+                  className="mt-1 inline-flex items-center gap-0.5 text-caption font-medium text-text-secondary transition-colors duration-150 ease-out hover:text-text-primary disabled:opacity-50"
+                  disabled={!dnsProviders.data || dnsAccountList.data?.encryptionReady === false}
+                  title={
+                    dnsAccountList.data?.encryptionReady === false
+                      ? "Saving a key needs the server's encryption key (DATA_ENCRYPTION_KEY)"
                       : undefined
                   }
+                  onClick={() => setAddKeyOpen(true)}
                 >
-                  <select
-                    className="input"
-                    value={sales.dealClosedById}
-                    onChange={(e) => setSales({ ...sales, dealClosedById: e.target.value })}
-                  >
-                    <option value="">Select an employee</option>
-                    {employeeList.data?.items.map((emp) => (
-                      <option key={emp.id} value={emp.id}>
-                        {emp.fullName}
-                        {emp.role ? ` · ${emp.role}` : ""}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-              </div>
-            </section>
-
-            {/* ─── Payment method ─── */}
-            <section className={CARD}>
-              <h2 className="section-head mb-4">Payment method</h2>
-              <div className="mb-4 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  aria-pressed={payment.method === "manual"}
-                  onClick={() => setPayment({ ...payment, method: "manual" })}
-                  className={choiceClass(payment.method === "manual")}
-                >
-                  Manual (default)
+                  <span className="material-symbols-outlined !text-[16px]" aria-hidden>
+                    add
+                  </span>
+                  Add client's key
                 </button>
-                <button
-                  type="button"
-                  aria-pressed={payment.method === "stripe"}
-                  onClick={() => setPayment({ ...payment, method: "stripe" })}
-                  className={choiceClass(payment.method === "stripe")}
-                >
-                  Stripe
-                </button>
-              </div>
+              )}
+            </div>
+          </div>
 
-              {payment.method === "stripe" &&
-                (stripeConfigured === false ? (
-                  <div className="flex gap-2 rounded-lg border border-warning/30 bg-warning-bg px-3 py-3 text-body text-status-warning-text">
-                    <span className="material-symbols-outlined mt-px shrink-0">warning</span>
-                    <div className="flex flex-col items-start gap-3">
-                      <span>
-                        Stripe isn't set up, so this order gets no payment link and no automatic suspend or
-                        delete. Use manual.
-                      </span>
-                      <button
-                        type="button"
-                        className="btn-secondary"
-                        onClick={() => setPayment({ ...payment, method: "manual" })}
-                      >
-                        Switch to manual
-                      </button>
-                    </div>
+          {/* CSV */}
+          <div className="mt-6">
+            <span className="label">
+              CSV file
+              <span className="req" aria-hidden>
+                *
+              </span>
+            </span>
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".csv,text/csv"
+              aria-label="CSV file"
+              className="sr-only"
+              onChange={(e) => {
+                pickFile(e.target.files);
+                // the same file can be chosen again after it is fixed
+                e.target.value = "";
+              }}
+            />
+            {csvFileName ? (
+              <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border-base px-4 py-3">
+                <span className="material-symbols-outlined text-text-muted" aria-hidden>
+                  description
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-body text-text-primary">{csvFileName}</div>
+                  <div className="text-caption tabular-nums text-text-muted">
+                    {plural(totalSeats, "user")} on {plural(builtDomains.length, "domain")}
+                    {csvErrors.length > 0 ? `, ${plural(csvErrors.length, "error")}` : ", no errors"}
                   </div>
-                ) : (
-                  <div className="flex flex-col gap-3">
-                    <div className="flex gap-2 rounded-lg bg-bg-app px-3 py-2.5 text-caption text-text-secondary">
-                      <span className="material-symbols-outlined shrink-0 text-[16px] text-text-muted">schedule</span>
-                      <span>
-                        Stripe orders are suspended after 7 days and deleted after 9 days unless paid through
-                        the Stripe link.
-                      </span>
-                    </div>
-                    {stripeConfigured && (
-                      <p className="text-caption text-text-secondary">
-                        A Stripe payment link is generated after the order is created. Copy it from the order
-                        page.
-                      </p>
-                    )}
-                  </div>
-                ))}
-
-              {payment.method === "manual" && (
-                <div className="flex flex-col gap-4">
-                  <Field label="Payment gateway" required>
-                    <select
-                      className="input"
-                      value={payment.manualGateway}
-                      onChange={(e) =>
-                        setPayment({
-                          ...payment,
-                          manualGateway: e.target.value as ManualPaymentGateway | "",
-                        })
-                      }
-                    >
-                      <option value="">Select a gateway</option>
-                      <option value="bank">Bank transfer</option>
-                      <option value="wise">Wise</option>
-                      <option value="others">Others</option>
-                    </select>
-                  </Field>
-                  <Field label="Billing details">
-                    <textarea
-                      className="input font-mono"
-                      rows={4}
-                      placeholder="Account name, IBAN, reference"
-                      value={payment.manualInfo}
-                      onChange={(e) => setPayment({ ...payment, manualInfo: e.target.value })}
-                    />
-                  </Field>
-                  <label className="flex items-center gap-2 text-body text-text-primary">
-                    <input
-                      type="checkbox"
-                      checked={payment.manuallyPaid}
-                      onChange={(e) => setPayment({ ...payment, manuallyPaid: e.target.checked })}
-                      className="h-4 w-4 accent-brand-primary"
-                    />
-                    Already paid upfront
-                  </label>
                 </div>
-              )}
-            </section>
-
-            {/* ─── DNS ─── */}
-            <section className={CARD}>
-              <h2 className="section-head mb-1">DNS</h2>
-              <p className="mb-4 text-caption text-text-muted">
-                Where each domain's Google verification record is published
-              </p>
-              {dnsAccountList.isError && (
-                <p className="mb-3 text-caption text-status-failed-text">
-                  Couldn't load DNS accounts: {apiErrorMessage(dnsAccountList.error)} Auto-detect still works when the
-                  order is placed.
-                </p>
-              )}
-              <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-                <Field label="Provider">
-                  <select
-                    className="input"
-                    value={dnsProvider}
-                    onChange={(e) => {
-                      setDnsProvider(e.target.value as DnsProviderKind | "");
-                      // the provider's default is picked for it
-                      setDnsAccountId("");
-                    }}
-                  >
-                    <option value="">Auto-detect</option>
-                    {dns.providers.map((p) => (
-                      <option key={p.kind} value={p.kind}>
-                        {p.label}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <Field label="Account">
-                  <select
-                    className="input"
-                    value={orderDnsAccountId}
-                    disabled={!dnsProvider}
-                    onChange={(e) => setDnsAccountId(e.target.value)}
-                  >
-                    {!dnsProvider && <option value="">Found per domain</option>}
-                    {providerAccounts.map((a) => (
-                      <option key={a.id} value={a.id}>
-                        {`${a.label}${a.clientId ? " · client's key" : ""}${a.isDefault ? " · default" : ""}`}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
+                <button type="button" className="btn-secondary" onClick={() => fileInput.current?.click()}>
+                  Replace file
+                </button>
               </div>
-              <p className="mt-2 text-caption text-text-muted">
-                {dnsProvider
-                  ? "Every domain's record goes through this account, unless a domain picks its own under Pool and DNS."
-                  : dnsAccountList.isSuccess && dns.usable.length === 0
-                    ? "No DNS account is saved yet: the client adds each verification record by hand."
-                    : "Each domain's record goes through whichever saved account holds its zone."}
-              </p>
-              <div className="mt-4 flex flex-wrap items-center gap-2">
-                {isAdmin && (
-                  <button
-                    type="button"
-                    className="btn-secondary"
-                    disabled={!dnsProviders.data || dnsAccountList.data?.encryptionReady === false}
-                    onClick={() => setAddKeyOpen(true)}
-                  >
-                    <span className="material-symbols-outlined text-[18px] text-text-muted" aria-hidden>
-                      add
-                    </span>
-                    Add client's key
-                  </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setDragOver(true);
+                }}
+                onDragLeave={() => setDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setDragOver(false);
+                  pickFile(e.dataTransfer.files);
+                }}
+                className={`flex w-full flex-col items-center gap-2 rounded-lg border border-dashed px-4 py-8 text-center transition-colors duration-150 ease-out ${
+                  dragOver ? "border-brand-primary bg-brand-soft" : "border-border-strong bg-bg-app hover:bg-bg-muted"
+                }`}
+              >
+                <span className="material-symbols-outlined !text-[28px] text-text-muted" aria-hidden>
+                  upload_file
+                </span>
+                <span className="text-body text-text-primary">
+                  Drop the CSV here, or <span className="font-medium underline">choose a file</span>
+                </span>
+                <span className="text-caption text-text-muted">
+                  Columns: <span className="font-mono">domain, emailPrefix, fullName, password</span>. An empty password
+                  gives a temporary one, changed at first sign-in.
+                </span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="mt-2 inline-flex items-center gap-1 text-caption font-medium text-text-secondary transition-colors duration-150 ease-out hover:text-text-primary"
+              onClick={downloadExampleCsv}
+            >
+              <span className="material-symbols-outlined !text-[16px]" aria-hidden>
+                download
+              </span>
+              Download template
+            </button>
+            {csvErrors.length > 0 && (
+              <div
+                role="alert"
+                className="mt-3 max-h-48 overflow-auto rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-caption text-status-failed-text"
+              >
+                {csvErrors.slice(0, 50).map((e, i) => (
+                  <div key={i}>{e}</div>
+                ))}
+                {csvErrors.length > 50 && <div>…and {plural(csvErrors.length - 50, "more error")}</div>}
+              </div>
+            )}
+          </div>
+
+          {/* Advanced */}
+          <details className="group mt-5 border-t border-border-base pt-4">
+            <summary className="flex cursor-pointer list-none items-center gap-1 text-label text-text-secondary transition-colors duration-150 ease-out hover:text-text-primary">
+              <span
+                className="material-symbols-outlined !text-[18px] transition-transform duration-150 group-open:rotate-90"
+                aria-hidden
+              >
+                chevron_right
+              </span>
+              Advanced
+              <span className="ml-2 font-normal text-text-muted">Warm-up tool: none</span>
+            </summary>
+            <div className="mt-4 grid gap-x-5 md:grid-cols-2">
+              <Field label="Warm-up tool" hint="Instantly, Smartlead and PlusVibe come in a later update.">
+                <select className="input" disabled value="">
+                  <option value="">None</option>
+                </select>
+              </Field>
+            </div>
+          </details>
+        </section>
+
+        {/* ─── 2 Domains ─── */}
+        <section className={`${CARD} !p-0 overflow-hidden`}>
+          <div className="flex flex-wrap items-start justify-between gap-3 px-6 pb-4 pt-5">
+            <div className="min-w-0">
+              <h2 className="section-head mb-1">
+                <span className="step-badge">2</span>Domains
+                {loaded && (
+                  <span className="font-normal tabular-nums text-text-muted">{builtDomains.length.toLocaleString()}</span>
                 )}
+              </h2>
+              <p
+                className={`text-caption ${candidateList.isError ? "text-status-failed-text" : "text-text-secondary"}`}
+              >
+                {poolSummary}
+                {!loaded && " Upload the CSV to see its domains here."}
+              </p>
+            </div>
+            {loaded && (
+              <div className="flex flex-wrap gap-2">
                 <button
                   type="button"
                   className="btn-secondary"
-                  disabled={!!dnsCheck?.running || !builtDomains.some((d) => d.domain.trim())}
+                  disabled={!!dnsCheck?.running}
                   onClick={() => void runDnsCheck()}
                 >
                   {dnsCheck?.running && (
@@ -2047,452 +1773,203 @@ export default function NewOrder() {
                     ? `Checking ${Math.min(dnsCheck.results.length + 1, dnsCheck.total).toLocaleString()} of ${dnsCheck.total.toLocaleString()}…`
                     : "Check DNS"}
                 </button>
-              </div>
-              {dnsAccountList.data?.encryptionReady === false && (
-                <p className="mt-2 text-caption text-text-muted">
-                  Saving a key needs the server's encryption key (DATA_ENCRYPTION_KEY).
-                </p>
-              )}
-              {dnsCheck && dnsCheck.results.length > 0 && (
-                <ul className="mt-4 divide-y divide-border-base rounded-lg border border-border-base">
-                  {dnsCheck.results.map((r) => (
-                    <li key={r.domain} className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
-                      <span className="truncate font-mono text-caption text-text-primary" title={r.domain}>
-                        {r.domain}
-                      </span>
-                      <DnsCheckLine entry={r} wanted={wantedDnsAccount(r.domain)} />
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {dnsCheck && dnsCheck.skipped > 0 && (
-                <p className="mt-2 text-caption text-text-muted">
-                  Only the first {DNS_CHECK_CAP} domains are checked: {plural(dnsCheck.skipped, "domain")} not checked.
-                </p>
-              )}
-            </section>
-          </div>
-
-          {/* ─── 3 Domains, pools and users ─── */}
-          <section className={`${CARD} min-w-0 min-[1280px]:col-span-2 min-[1400px]:col-span-1`}>
-            <div className="mb-4">
-              <h2 className="section-head mb-1">
-                <span className="step-badge">3</span>Domains, pools and users
-              </h2>
-              <p className="meta pl-8 tabular-nums">
-                {plural(totalSeats, "seat")} · {plural(builtDomains.length, "domain")}
-              </p>
-            </div>
-
-            <div className="flex flex-col gap-5">
-              {/* How users are entered */}
-              <div>
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    aria-pressed={userMode === "template"}
-                    onClick={() => setUserMode("template")}
-                    className={choiceClass(userMode === "template")}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  title="Pick a pool for every domain on auto-pick, as auto-pick would: each pool for one domain only"
+                  disabled={!candidateList.data || autoNamed === 0 || autoPickable === 0 || autoSelect.isPending}
+                  onClick={() => autoSelect.mutate()}
+                >
+                  <span
+                    className={`material-symbols-outlined !text-[18px] text-text-muted ${autoSelect.isPending ? "spinner" : ""}`}
+                    aria-hidden
                   >
-                    Template
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={userMode === "csv"}
-                    onClick={() => setUserMode("csv")}
-                    className={choiceClass(userMode === "csv")}
+                    {autoSelect.isPending ? "progress_activity" : "auto_awesome"}
+                  </span>
+                  Auto-select all
+                </button>
+                <button
+                  type="button"
+                  className="btn-secondary !px-2.5"
+                  title="Read the pools again"
+                  aria-label="Read the pools again"
+                  disabled={candidateList.isFetching}
+                  onClick={() => void candidateList.refetch()}
+                >
+                  <span
+                    className={`material-symbols-outlined !text-[18px] text-text-muted ${candidateList.isFetching ? "spinner" : ""}`}
+                    aria-hidden
                   >
-                    CSV
-                  </button>
-                </div>
-                <p className="mt-2 text-caption text-text-muted">
-                  {userMode === "template"
-                    ? "The same users on every domain"
-                    : "Users per domain, one CSV row each"}
-                </p>
+                    refresh
+                  </span>
+                </button>
               </div>
-
-              {/* Pool availability: one pool holds one client */}
-              <div className="flex flex-col gap-3 rounded-lg bg-bg-app p-4">
-                {candidateList.isLoading ? (
-                  <p className="text-body text-text-secondary">Checking which pools can take this client…</p>
-                ) : candidateList.isError ? (
-                  <p className="text-body text-status-failed-text">
-                    Couldn't load pools. Auto-pick still works when you submit.
-                  </p>
-                ) : (
-                  <div>
-                    <p className="text-body text-text-primary">
-                      <span className="font-medium tabular-nums">{pools.eligible.length.toLocaleString()}</span>{" "}
-                      pool{pools.eligible.length === 1 ? "" : "s"} can take this client
-                    </p>
-                    {(pools.ownCount > 0 || pools.eligible.length > 0) && (
-                      <p className="mt-0.5 text-caption tabular-nums text-text-muted">
-                        {[
-                          pools.ownCount > 0 && `${pools.ownCount.toLocaleString()} of its own`,
-                          pools.eligible.length > 0 && `up to ${plural(pools.maxFree, "free seat")} in one pool`,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </p>
-                    )}
-                  </div>
-                )}
-                <p className="text-caption text-text-secondary">
-                  One pool holds one client, and each domain takes a pool of its own: a new domain goes into an
-                  empty pool of ours the system can act in, and a domain the client already has stays in its pool.
-                </p>
-                {pools.unavailable.length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5 text-caption text-text-muted">
-                    <span className="mr-0.5">Unavailable</span>
-                    {pools.unavailable.slice(0, 4).map((g) => (
-                      <Chip key={g.label} tone="neutral">
-                        {g.label}
-                        <span className="tabular-nums text-text-muted">{g.items.length.toLocaleString()}</span>
-                      </Chip>
-                    ))}
-                    {pools.unavailable.length > 4 && <span>+{pools.unavailable.length - 4} more</span>}
-                  </div>
-                )}
-                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border-base pt-3">
-                  <label className="flex items-center gap-2 text-caption text-text-secondary">
-                    <input
-                      type="checkbox"
-                      className="h-4 w-4 accent-brand-primary"
-                      checked={showUnavailable}
-                      disabled={pools.unavailableCount === 0}
-                      onChange={(e) => setShowUnavailable(e.target.checked)}
-                    />
-                    Show unavailable pools ({pools.unavailableCount.toLocaleString()})
-                  </label>
-                  <button
-                    type="button"
-                    className="inline-flex items-center gap-1 text-caption text-text-secondary transition-colors duration-150 ease-out hover:text-text-primary disabled:opacity-50"
-                    disabled={candidateList.isFetching}
-                    onClick={() => void candidateList.refetch()}
-                  >
-                    <span
-                      className={`material-symbols-outlined text-[16px] text-text-muted ${
-                        candidateList.isFetching ? "spinner" : ""
-                      }`}
-                    >
-                      refresh
-                    </span>
-                    Refresh
-                  </button>
-                </div>
-              </div>
-
-              {userMode === "template" ? (
-                <>
-                  {/* Password mode */}
-                  <div role="radiogroup" aria-label="Passwords" className="flex flex-col gap-2.5">
-                    <SubHead>Passwords</SubHead>
-                    <label className="flex items-start gap-2">
-                      <input
-                        type="radio"
-                        className="mt-0.5 h-4 w-4 accent-brand-primary"
-                        checked={passwordMode === "auto"}
-                        onChange={() => setPasswordMode("auto")}
-                      />
-                      <span>
-                        <span className="block text-body text-text-primary">Temporary password</span>
-                        <span className="block text-caption text-text-muted">
-                          Generated, the user changes it at first sign-in
-                        </span>
-                      </span>
-                    </label>
-                    <label className="flex items-start gap-2">
-                      <input
-                        type="radio"
-                        className="mt-0.5 h-4 w-4 accent-brand-primary"
-                        checked={passwordMode === "common"}
-                        onChange={() => setPasswordMode("common")}
-                      />
-                      <span>
-                        <span className="block text-body text-text-primary">Permanent password</span>
-                        <span className="block text-caption text-text-muted">The same one for every user</span>
-                      </span>
-                    </label>
-                    {passwordMode === "common" && (
-                      <input
-                        className="input"
-                        type="text"
-                        aria-label="Permanent password"
-                        placeholder="At least 8 characters"
-                        value={commonPassword}
-                        onChange={(e) => setCommonPassword(e.target.value)}
-                      />
-                    )}
-                  </div>
-
-                  {/* Domain inputs */}
-                  <div>
-                    <div className="mb-2">{autoSelectHeader(<SubHead count={domainsDraft.length}>Domains</SubHead>)}</div>
-                    <div className="flex flex-col gap-2">
-                      {domainsDraft.map((d, di) => {
-                        const row = poolRow(di, d.domain);
-                        const detecting = detect.isPending && detect.variables?.di === di;
-                        return (
-                          <div key={di} className="flex flex-col gap-2 rounded-lg border border-border-base p-3">
-                            <div className="flex items-center gap-2">
-                              <input
-                                className="input min-w-0 flex-1"
-                                aria-label={`Domain ${di + 1}`}
-                                placeholder={`Domain ${di + 1}`}
-                                value={d.domain}
-                                onChange={(e) =>
-                                  // A new name makes the last Detect result stale.
-                                  setDomainsDraft((prev) =>
-                                    prev.map((x, idx) =>
-                                      idx === di ? { ...x, domain: e.target.value, detectInfo: undefined } : x,
-                                    ),
-                                  )
-                                }
-                              />
-                              <button
-                                type="button"
-                                className="btn-secondary"
-                                disabled={!d.domain || detect.isPending}
-                                onClick={() => detect.mutate({ domain: d.domain, di })}
-                              >
-                                {detecting ? "Detecting…" : "Detect"}
-                              </button>
-                            </div>
-                            {d.detectInfo &&
-                              (d.detectInfo.matches.length > 0 ? (
-                                <StatusDot tone="success" className="!whitespace-normal text-text-secondary">
-                                  Found in {d.detectInfo.matches.map((m) => m.displayName).join(", ")}
-                                </StatusDot>
-                              ) : (
-                                <p className="text-caption text-text-muted">
-                                  Not found in any pool
-                                  {d.detectInfo.errors > 0 &&
-                                    ` · ${d.detectInfo.errors.toLocaleString()} of ${d.detectInfo.scanned.toLocaleString()} pools couldn't be checked`}
-                                </p>
-                              ))}
-                            {detect.isError && detect.variables?.di === di && (
-                              <p className="text-caption text-status-failed-text">{detectErrorText(detect.error)}</p>
-                            )}
-                            <DomainChoice
-                              poolId={d.adminAccountId}
-                              pool={d.adminAccountId ? pools.byId.get(d.adminAccountId) : undefined}
-                              loading={candidateList.isLoading}
-                              dnsLabel={domainDnsLabel(d.dnsAccountId)}
-                              onOpen={() => setSetupIndex(di)}
-                            />
-                            <PoolNotice
-                              entry={row.entry}
-                              seats={row.seats}
-                              candidateById={pools.byId}
-                              detectMatches={d.detectInfo?.matches}
-                              existingClient={existingClient}
-                            />
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Template users */}
-                  <div>
-                    <SubHead count={templateUsers.length}>Users</SubHead>
-                    <p className="mb-2 mt-0.5 text-caption text-text-muted">
-                      {domainsDraft.length === 1
-                        ? "Created on the domain above"
-                        : `Created on each of the ${domainsDraft.length.toLocaleString()} domains`}
-                    </p>
-                    <div className="flex flex-col gap-2">
-                      {templateUsers.map((u, ui) => (
-                        <div key={ui} className="grid grid-cols-2 gap-2">
-                          <input
-                            className="input"
-                            aria-label={`User ${ui + 1} email prefix`}
-                            placeholder="Email prefix"
-                            value={u.emailPrefix}
-                            onChange={(e) =>
-                              setTemplateUsers(
-                                templateUsers.map((x, idx) => (idx === ui ? { ...x, emailPrefix: e.target.value } : x)),
-                              )
-                            }
-                          />
-                          <input
-                            className="input"
-                            aria-label={`User ${ui + 1} full name`}
-                            placeholder="Full name"
-                            value={u.fullName}
-                            onChange={(e) =>
-                              setTemplateUsers(
-                                templateUsers.map((x, idx) => (idx === ui ? { ...x, fullName: e.target.value } : x)),
-                              )
-                            }
-                          />
-                        </div>
-                      ))}
-                    </div>
-                    <p className="mt-2 text-caption text-text-muted">Rows follow accounts per domain in step 2</p>
-                  </div>
-                </>
-              ) : (
-                // CSV mode
-                <>
-                  <div className="rounded-lg bg-bg-app p-4">
-                    <SubHead>CSV columns</SubHead>
-                    <code className="mt-2 block rounded-md border border-border-base bg-bg-surface px-3 py-2 font-mono text-caption text-text-primary">
-                      domain,emailPrefix,fullName,password
-                    </code>
-                    <p className="mt-2 text-caption text-text-secondary">
-                      One row per user. The password column is optional: left empty, the user gets a temporary
-                      password to change at first sign-in; filled in, it becomes a permanent password.
-                    </p>
-                    <button type="button" className="btn-secondary mt-3" onClick={downloadExampleCsv}>
-                      Download example
-                    </button>
-                  </div>
-
-                  <input
-                    type="file"
-                    accept=".csv,text/csv"
-                    aria-label="CSV file"
-                    className="block w-full rounded-lg border border-border-base bg-bg-surface p-1.5 text-body text-text-secondary file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-bg-muted file:px-3 file:py-1.5 file:text-[13px] file:font-medium file:text-text-primary file:transition-colors file:duration-150 hover:file:bg-border-base"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) handleCsvUpload(f);
-                    }}
-                  />
-
-                  {csvErrors.length > 0 && (
-                    <div className="rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-caption text-status-failed-text">
-                      {csvErrors.map((e, i) => (
-                        <div key={i}>{e}</div>
-                      ))}
-                    </div>
-                  )}
-
-                  {csvRows.length > 0 && (
-                    <>
-                      <p className="text-body tabular-nums text-text-primary">
-                        Parsed {plural(csvRows.length, "user")} on {plural(builtDomains.length, "domain")}
-                      </p>
-
-                      <div>
-                        <div className="mb-2">{autoSelectHeader(<SubHead>Admin pool per domain</SubHead>)}</div>
-                        <div className="flex flex-col gap-2">
-                          {domainsDraft.map((d, di) => {
-                            const row = poolRow(di, d.domain);
-                            return (
-                              <div key={di} className="flex flex-col gap-2 rounded-lg border border-border-base p-3">
-                                <div className="flex min-w-0 items-baseline justify-between gap-2">
-                                  <span className="truncate font-mono text-body text-text-primary" title={d.domain}>
-                                    {d.domain}
-                                  </span>
-                                  <span className="meta whitespace-nowrap tabular-nums">
-                                    {plural(row.seats, "user")}
-                                  </span>
-                                </div>
-                                <DomainChoice
-                                  poolId={d.adminAccountId}
-                                  pool={d.adminAccountId ? pools.byId.get(d.adminAccountId) : undefined}
-                                  loading={candidateList.isLoading}
-                                  dnsLabel={domainDnsLabel(d.dnsAccountId)}
-                                  onOpen={() => setSetupIndex(di)}
-                                />
-                                <PoolNotice
-                                  entry={row.entry}
-                                  seats={row.seats}
-                                  candidateById={pools.byId}
-                                  detectMatches={d.detectInfo?.matches}
-                                  existingClient={existingClient}
-                                />
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </div>
-
-                      <div className="max-h-64 overflow-auto rounded-lg border border-border-base">
-                        <table className="w-full border-collapse text-left text-caption">
-                          <thead className="sticky top-0 bg-bg-muted">
-                            <tr>
-                              <th className="px-3 py-2 font-medium text-text-secondary">Domain</th>
-                              <th className="px-3 py-2 font-medium text-text-secondary">Email</th>
-                              <th className="px-3 py-2 font-medium text-text-secondary">Name</th>
-                              <th className="px-3 py-2 font-medium text-text-secondary">Password</th>
-                            </tr>
-                          </thead>
-                          <tbody className="divide-y divide-border-base">
-                            {csvRows.slice(0, 100).map((r, i) => (
-                              <tr key={i}>
-                                <td className="whitespace-nowrap px-3 py-2 font-mono text-text-primary">{r.domain}</td>
-                                <td className="whitespace-nowrap px-3 py-2 font-mono text-text-primary">
-                                  {r.emailPrefix}@{r.domain}
-                                </td>
-                                <td className="whitespace-nowrap px-3 py-2 text-text-secondary">{r.fullName}</td>
-                                <td className="whitespace-nowrap px-3 py-2 text-text-secondary">
-                                  {r.password ? "Permanent" : "Auto-generated"}
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                        {csvRows.length > 100 && (
-                          <div className="border-t border-border-base px-3 py-2 text-center text-caption text-text-muted">
-                            Showing the first 100 of {csvRows.length.toLocaleString()} rows
-                          </div>
-                        )}
-                      </div>
-                    </>
-                  )}
-                </>
-              )}
-            </div>
-          </section>
-        </div>
-
-        {/* Total and actions, always in reach */}
-        <div className="sticky bottom-4 z-10 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 rounded-xl border border-border-base bg-bg-surface px-5 py-3 shadow-[0_8px_24px_rgba(0,0,0,0.06)]">
-          <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-1">
-            <span className="font-display text-h2 tabular-nums text-text-primary">
-              {formatPrice(totalPrice, meta.currency)}
-            </span>
-            <span className="text-body text-text-secondary">per {cycleWord}</span>
-            <span className="text-body text-text-muted" aria-hidden>
-              ·
-            </span>
-            <span className="text-body tabular-nums text-text-secondary">
-              {plural(totalSeats, "user")} on {plural(builtDomains.length, "domain")}
-            </span>
-            {poolProblems > 0 && (
-              <StatusDot tone="warning" className="ml-2 self-center text-status-warning-text">
-                Pool issue on {plural(poolProblems, "domain")}
-              </StatusDot>
             )}
           </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <Link to="/orders" className="btn-secondary">
-              Cancel
-            </Link>
-            <button type="submit" className="btn-primary" disabled={submit.isPending}>
-              {submit.isPending && <span className="material-symbols-outlined spinner">progress_activity</span>}
-              {submit.isPending ? "Creating…" : "Create order"}
-            </button>
+
+          {loaded && (autoSelectResult || autoSelect.isError || (candidateList.data && (autoNamed > freeEligible || autoWithoutPool > 0))) && (
+            <div className="flex flex-col gap-1 px-6 pb-4">
+              {autoSelectResult && (
+                <p className="text-caption text-text-muted">
+                  {autoSelectResult.onAuto === 0
+                    ? "Every domain stays in the pool where this client already runs it."
+                    : `Picked pools for ${autoSelectResult.picked.toLocaleString()} of ${plural(
+                        autoSelectResult.onAuto,
+                        "domain",
+                      )} on auto-pick. Change any of them from its row.`}
+                </p>
+              )}
+              {candidateList.data && autoNamed > freeEligible ? (
+                <StatusDot tone="warning" className="!whitespace-normal text-status-warning-text">
+                  Not enough eligible pools: {plural(autoNamed, "domain")} still {autoNamed === 1 ? "needs" : "need"} a
+                  pool, and{" "}
+                  {freeEligible === 0 ? "none is" : `only ${plural(freeEligible, "pool")} ${freeEligible === 1 ? "is" : "are"}`}{" "}
+                  left. The order is refused until enough pools are free.
+                </StatusDot>
+              ) : (
+                autoWithoutPool > 0 && (
+                  <StatusDot tone="warning" className="!whitespace-normal text-status-warning-text">
+                    {plural(autoWithoutPool, "domain")} {autoWithoutPool === 1 ? "needs" : "need"} more free seats than
+                    any eligible pool left has.
+                  </StatusDot>
+                )
+              )}
+              {autoSelect.isError && (
+                <p className="text-caption text-status-failed-text">
+                  Auto-select failed: {apiErrorMessage(autoSelect.error)}
+                </p>
+              )}
+            </div>
+          )}
+
+          {loaded && (
+            <div className="overflow-x-auto">
+              <table className="w-full border-collapse text-left">
+                <thead className="border-y border-border-base bg-bg-muted">
+                  <tr>
+                    <th className={TH}>Domain</th>
+                    <th className={TH}>Users</th>
+                    <th className={TH}>Admin pool</th>
+                    <th className={TH}>DNS</th>
+                    <th className={`${TH} w-10`}>
+                      <span className="sr-only">Users</span>
+                    </th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border-base text-[13px]">
+                  {builtDomains.map((d, di) => {
+                    const draft = domainsDraft[di];
+                    const entry = poolPlan?.[di];
+                    const open = openDomain === d.domain;
+                    const check = dnsCheck?.results.find((r) => r.domain === d.domain);
+                    const pending = !!dnsCheck?.running && !check && dnsCheck.results.length < dnsCheck.total;
+                    const problem = !!entry && entry.kind !== "ok" && entry.kind !== "pinned";
+                    return (
+                      <DomainRows
+                        key={d.domain}
+                        domain={d.domain}
+                        users={d.users}
+                        open={open}
+                        onToggle={() => setOpenDomain(open ? null : d.domain)}
+                        pool={
+                          <PoolButton
+                            domain={d.domain}
+                            poolId={draft?.adminAccountId ?? ""}
+                            pool={draft?.adminAccountId ? pools.byId.get(draft.adminAccountId) : undefined}
+                            entry={entry}
+                            loading={candidateList.isLoading}
+                            candidateById={pools.byId}
+                            onOpen={() => setSetupIndex(di)}
+                          />
+                        }
+                        dns={
+                          <>
+                            <div className="text-text-primary">{domainDnsLabel(draft?.dnsAccountId) ?? orderDnsLabel}</div>
+                            {check ? (
+                              <div className="mt-0.5 flex flex-col gap-0.5">
+                                <DnsCheckLine entry={check} wanted={wantedDnsAccount(di)} />
+                              </div>
+                            ) : (
+                              pending && <div className="mt-0.5 text-caption text-text-muted">Checking…</div>
+                            )}
+                          </>
+                        }
+                        notice={
+                          problem ? (
+                            <PoolNotice
+                              entry={entry}
+                              seats={d.users.length}
+                              candidateById={pools.byId}
+                              existingClient={existingClient}
+                            />
+                          ) : null
+                        }
+                      />
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {dnsCheck && dnsCheck.skipped > 0 && (
+            <p className="px-6 pt-3 text-caption text-text-muted">
+              Only the first {DNS_CHECK_CAP} domains are checked: {plural(dnsCheck.skipped, "domain")} not checked.
+            </p>
+          )}
+
+          {error && (
+            <div
+              role="alert"
+              className="mx-6 mt-4 rounded-lg border border-danger/20 bg-danger-bg px-4 py-3 text-body text-status-failed-text"
+            >
+              {error}
+            </div>
+          )}
+
+          <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-border-base px-6 py-4">
+            <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-caption text-text-muted">
+              {loaded ? (
+                <>
+                  <span className="tabular-nums text-text-secondary">
+                    {plural(totalSeats, "user")} on {plural(builtDomains.length, "domain")}
+                  </span>
+                  {poolProblems > 0 && (
+                    <StatusDot tone="warning" className="text-status-warning-text">
+                      Pool issue on {plural(poolProblems, "domain")}
+                    </StatusDot>
+                  )}
+                  <span>Each domain gets its Google records: verification, MX, SPF and DMARC.</span>
+                </>
+              ) : (
+                <span>Each domain gets its Google records: verification, MX, SPF and DMARC.</span>
+              )}
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <Link to="/orders" className="btn-secondary">
+                Cancel
+              </Link>
+              <button type="submit" className="btn-primary" disabled={submit.isPending}>
+                {submit.isPending && <span className="material-symbols-outlined spinner">progress_activity</span>}
+                {submit.isPending ? "Creating…" : "Create order"}
+              </button>
+            </div>
           </div>
-        </div>
+        </section>
       </form>
 
       {setupDraft && setupIndex !== null && (
         <DomainSetupModal
           key={setupIndex}
-          title={setupDraft.domain || `Domain ${setupIndex + 1}`}
-          seats={poolRow(setupIndex, setupDraft.domain).seats}
+          title={setupDraft.domain}
+          seats={builtDomains[setupIndex]?.users.length ?? 0}
           poolId={setupDraft.adminAccountId}
           dnsAccountId={setupDraft.dnsAccountId ?? ""}
           candidates={candidateList.data ?? []}
           loading={candidateList.isLoading}
           takenBy={setupTakenBy}
           autoPool={setupAutoPool}
-          detectMatches={setupDraft.detectInfo?.matches}
-          pinnedPool={pinned.get(setupDraft.domain.toLowerCase())}
+          pinnedPool={pinned.get(setupDraft.domain)}
           showUnavailable={showUnavailable}
           onShowUnavailable={setShowUnavailable}
           dnsAccounts={dns.usable}

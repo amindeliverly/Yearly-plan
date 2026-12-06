@@ -7895,9 +7895,14 @@ async function fePoolTypeSections(fe: FeKit): Promise<void> {
       const L = await mkLegacyPool("frontend-pt-legacy", 4);
       for (const p of [N1, N2, L]) fe.track(p.id);
       await open("/orders/new", /pools? can take this client/);
-      await page.getByLabel("Number of domains").fill("2");
-      // New Order (2026-12-07): each domain picks its pool in a popup ("Pool and DNS"), not a <select>.
-      const openers = page.getByRole("button", { name: /^Pool and DNS$/ });
+      // New Order (2026-12-07 redesign): the domains come from the CSV only (no template mode), and each
+      // domain row's pool button ("Pool and DNS for <domain>") opens the same popup as before.
+      await page.locator("input[type=file]").setInputFiles({
+        name: "fe19.csv",
+        mimeType: "text/csv",
+        buffer: Buffer.from("domain,emailPrefix,fullName,password\nfe19-a.test,amy,Amy Tester,\nfe19-b.test,bob,Bob Tester,\n"),
+      });
+      const openers = page.getByRole("button", { name: /^Pool and DNS for / });
       await until(async () => (await openers.count()) >= 2, 10000);
       const rowsOf = async (i: number) => {
         await openers.nth(i).click();
@@ -8385,6 +8390,8 @@ async function progressSections(): Promise<void> {
   const zones = new Set<string>();
   const refuseTxt = new Set<string>();
   const txt = new Map<string, string[]>();
+  // (records 2026-12-07) the other record types (MX) by "TYPE name"
+  const other = new Map<string, Array<{ content: string; priority?: number }>>();
   const cfCalls: string[] = [];
   const cfSettings = async (on: boolean) => {
     if (!on) {
@@ -8405,8 +8412,12 @@ async function progressSections(): Promise<void> {
         return json({ success: true, result: zones.has(name) ? [{ id: `z-${name}`, name, status: "active" }] : [] });
       }
       const zone = decodeURIComponent(u.pathname.split("/zones/")[1]?.split("/")[0] ?? "").replace(/^z-/, "");
+      // (records 2026-12-07) answered per type asked, as Cloudflare does: the mail records (MX,
+      // SPF, DMARC) are listed and written here too now; answers still leave out type and name
       if (u.pathname.endsWith("/dns_records") && (init?.method ?? "GET") === "GET") {
         const name = u.searchParams.get("name") ?? "";
+        const type = u.searchParams.get("type") ?? "TXT";
+        if (type !== "TXT") return json({ success: true, result: (other.get(`${type} ${name}`) ?? []).map((r, i) => ({ id: `${type}${i}`, ...r })) });
         return json({ success: true, result: (txt.get(name) ?? []).map((c, i) => ({ id: `r${i}`, content: `"${c}"` })) });
       }
       if (u.pathname.endsWith("/dns_records")) {
@@ -8415,7 +8426,13 @@ async function progressSections(): Promise<void> {
           cfCalls.push(`refused ${b.name}`);
           return json({ success: false, errors: [{ code: 10000, message: "Authentication error" }] }, 403);
         }
-        cfCalls.push(`txt ${b.name}`);
+        // "txt <name>" stays the verification TXT; a mail record is logged with its type and value
+        if (b.type !== "TXT") {
+          cfCalls.push(`${String(b.type).toLowerCase()} ${b.name} ${b.content}`);
+          other.set(`${b.type} ${b.name}`, [...(other.get(`${b.type} ${b.name}`) ?? []), { content: b.content, priority: b.priority }]);
+          return json({ success: true, result: { id: "r-new" } });
+        }
+        cfCalls.push(/^google-site-verification=/.test(b.content) ? `txt ${b.name}` : `txt ${b.name} ${b.content}`);
         txt.set(b.name, [...(txt.get(b.name) ?? []), b.content]);
         return json({ success: true, result: { id: "r-new" } });
       }
@@ -8505,7 +8522,8 @@ async function progressSections(): Promise<void> {
       if (typeof pr.live !== "boolean") problems.push("live not a boolean");
       if (Object.keys(pr).filter((k) => k !== "status").sort().join() !== "activity,domains,live") problems.push(`top keys ${Object.keys(pr)}`);
       for (const d of pr.domains ?? []) {
-        if (Object.keys(d).sort().join() !== "domain,domainId,phase,poolId,poolName,steps") problems.push(`domain keys ${Object.keys(d)}`);
+        // (records 2026-12-07) each domain also lists its DNS records for Google mail
+        if (Object.keys(d).sort().join() !== "domain,domainId,phase,poolId,poolName,records,steps") problems.push(`domain keys ${Object.keys(d)}`);
         if (!PHASES.has(d.phase)) problems.push(`phase ${d.phase}`);
         for (const s of d.steps ?? []) {
           if (Object.keys(s).sort().join() !== "at,key,label,note,state") problems.push(`step keys ${Object.keys(s)}`);
@@ -8516,8 +8534,11 @@ async function progressSections(): Promise<void> {
           if (s.note !== null && typeof s.note !== "string") problems.push(`note of ${s.key}`);
         }
       }
-      const liveNow = (pr.domains ?? []).some((d: any) => d.steps.some((s: any) => s.state === "running" || s.state === "waiting"));
-      if (pr.live !== liveNow) problems.push(`live ${pr.live} but a step runs or waits: ${liveNow}`);
+      // (records 2026-12-07) a record still pending (the sweep writes it within minutes) keeps the page live too
+      const liveNow = (pr.domains ?? []).some(
+        (d: any) => d.steps.some((s: any) => s.state === "running" || s.state === "waiting") || (["placing", "active"].includes(d.phase) && (d.records ?? []).some((r: any) => r.state === "pending")),
+      );
+      if (pr.live !== liveNow) problems.push(`live ${pr.live} but a step runs or waits (or a record is pending): ${liveNow}`);
       const acts = pr.activity ?? [];
       if (acts.length > 30) problems.push(`activity ${acts.length}`);
       for (let i = 0; i < acts.length; i++) {

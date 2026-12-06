@@ -65,7 +65,7 @@ export const DNS_RECORD_NOT_PUBLISHED = "order_domain.dns_record_not_published";
  * `account`: the DNS account that published it or was asked.
  */
 export type TxtPublishResult =
-  | { outcome: "published"; account: DnsAccountRefData; error?: undefined }
+  | { outcome: "published"; account: DnsAccountRefData; error?: undefined; /** this call added the record */ created?: boolean }
   | { outcome: "not_configured" | "no_zone"; account?: DnsAccountRefData; error?: undefined }
   | { outcome: "error"; error: unknown; account?: DnsAccountRefData };
 
@@ -109,6 +109,18 @@ export async function publishVerificationTxt(
   token: string,
   adminAccountId: string | null,
 ): Promise<TxtPublishResult> {
+  const result = await publishAndNote(od, token, adminAccountId);
+  // the domain's record rows (a new order domain's MX, SPF and DMARC start here); never throws
+  const { noteVerificationRecord } = await import("./domainRecords.service.js");
+  await noteVerificationRecord(od, token, result);
+  return result;
+}
+
+async function publishAndNote(
+  od: { id: string; domain: string; dnsAccountId?: string | null },
+  token: string,
+  adminAccountId: string | null,
+): Promise<TxtPublishResult> {
   let result: TxtPublishResult;
   let found = false;
   try {
@@ -120,7 +132,7 @@ export async function publishVerificationTxt(
     if (!chosen && !(await isDnsConfigured())) return { outcome: "not_configured" };
     const r = await ensureGoogleVerificationTxt(od.domain, token, { accountId: chosen });
     if (r.ok) {
-      result = { outcome: "published", account: r.account };
+      result = { outcome: "published", account: r.account, created: r.created };
       // remember the account that holds the zone (the cancel removes the record through
       // it), in place of a found one that was turned off; never the in-memory Settings
       // account, whose id names no row

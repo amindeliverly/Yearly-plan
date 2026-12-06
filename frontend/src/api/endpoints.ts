@@ -17,6 +17,7 @@ import type {
   Employee,
   LicenseSummary,
   ListResult,
+  OrderDomainRecord,
   OrderProgress,
   OrderRow,
   CreateOrderInput,
@@ -319,6 +320,8 @@ export const settings = {
     cloudflare_api_email?: string;
     cloudflare_api_key?: string;
     migration_concurrency?: number | string;
+    /** must start with v=DMARC1; {admin} becomes the domain's admin mailbox */
+    dmarc_template?: string;
   }) => api.patch<Record<string, string>>("/api/settings", data).then((r) => r.data),
 };
 
@@ -497,6 +500,20 @@ export const orders = {
     api.post<DomainSearchResult[]>("/api/orders/search", { domains }).then((r) => r.data),
   retry: (id: string) =>
     api.post<{ jobId: string }>(`/api/orders/${id}/retry`).then((r) => r.data),
+  /** Staff confirm an MX conflict: the other mail servers listed are replaced by Google's MX. */
+  replaceMx: (orderId: string, domainId: string) =>
+    api
+      .post<{ records: OrderDomainRecord[] }>(`/api/orders/${orderId}/domains/${domainId}/records/mx/replace`, undefined, {
+        timeout: VERIFY_TIMEOUT_MS,
+      })
+      .then((r) => r.data),
+  /** One records pass for the domain now: each record written or checked again. */
+  retryRecords: (orderId: string, domainId: string) =>
+    api
+      .post<{ records: OrderDomainRecord[] }>(`/api/orders/${orderId}/domains/${domainId}/records/retry`, undefined, {
+        timeout: VERIFY_TIMEOUT_MS,
+      })
+      .then((r) => r.data),
   verifyDomain: (domainId: string) =>
     api
       .post<VerifyDomainResult>(`/api/orders/domains/${domainId}/verify`, undefined, {

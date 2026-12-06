@@ -9,6 +9,7 @@ export default function Settings() {
   const qc = useQueryClient();
   const [graceDays, setGraceDays] = useState("");
   const [concurrency, setConcurrency] = useState("");
+  const [dmarc, setDmarc] = useState("");
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -18,6 +19,7 @@ export default function Settings() {
     if (!q.data) return;
     if (q.data.cancel_grace_days !== undefined) setGraceDays(String(q.data.cancel_grace_days));
     if (q.data.migration_concurrency !== undefined) setConcurrency(String(q.data.migration_concurrency));
+    if (q.data.dmarc_template !== undefined) setDmarc(q.data.dmarc_template);
   }, [q.data]);
 
   const save = useMutation({
@@ -25,6 +27,7 @@ export default function Settings() {
       settings.update({
         cancel_grace_days: Number(graceDays),
         migration_concurrency: Number(concurrency),
+        ...(dmarc.trim() ? { dmarc_template: dmarc.trim() } : {}),
       }),
     onSuccess: () => {
       setSaved(true);
@@ -85,6 +88,28 @@ export default function Settings() {
               className="input w-40 tabular-nums"
               value={concurrency}
               onChange={(e) => setConcurrency(e.target.value)}
+            />
+          </div>
+        </section>
+
+        <section className="card">
+          <h2 className="text-h3 text-text-primary">DMARC record</h2>
+          <p className="mt-1 text-[13px] leading-5 text-text-secondary">
+            Written at <span className="font-mono text-text-primary">_dmarc.&lt;domain&gt;</span> for a new order
+            domain that has no DMARC record yet. One already there is never changed.{" "}
+            <span className="font-mono text-text-primary">{"{admin}"}</span> becomes the domain's admin mailbox.
+          </p>
+          <div className="mt-4">
+            <label htmlFor="dmarc-template" className="label">
+              Record value
+            </label>
+            <input
+              id="dmarc-template"
+              className="input font-mono"
+              maxLength={500}
+              spellCheck={false}
+              value={dmarc}
+              onChange={(e) => setDmarc(e.target.value)}
             />
           </div>
         </section>

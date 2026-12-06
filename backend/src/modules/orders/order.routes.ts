@@ -9,6 +9,8 @@ import {
   latestOrderForClientController,
   listOrdersController,
   regenerateTokenController,
+  replaceDomainMxController,
+  retryDomainRecordsController,
   retryOrderController,
   searchByDomainsController,
   updateOrderController,
@@ -53,4 +55,15 @@ orderRouter.post(
   "/domains/:domainId/regenerate-token",
   requireRole("support"),
   asyncHandler(regenerateTokenController),
+);
+// A new order domain's DNS records for Google mail (domainRecords.service.ts)
+orderRouter.post(
+  "/:orderId/domains/:domainId/records/mx/replace",
+  requireRole("support"),
+  asyncHandler(replaceDomainMxController),
+);
+orderRouter.post(
+  "/:orderId/domains/:domainId/records/retry",
+  requireRole("support"),
+  asyncHandler(retryDomainRecordsController),
 );

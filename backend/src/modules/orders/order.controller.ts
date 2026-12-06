@@ -12,6 +12,7 @@ import { enqueueOrderProvisioning } from "./orderProvisioningEngine.js";
 import { getOrderProgress } from "./orderProgress.service.js";
 import { scheduleStripeNewOrder } from "../billing/billing-lifecycle.service.js";
 import { regenerateToken, verifyOrderDomain } from "./domainVerify.service.js";
+import { replaceDomainMx, retryDomainRecords } from "./domainRecords.service.js";
 import {
   cancelOrder,
   cancelOrderDomain,
@@ -53,7 +54,8 @@ export const createOrderSchema = z.object({
       phone: z.string().optional(),
     })
     .optional(),
-  subscriptionType: z.string().min(1),
+  // the plan lives on the order website; absent = the default plan
+  subscriptionType: z.string().trim().min(1).optional(),
   billingCycle: z.enum(["monthly", "yearly"]).optional(),
   costPerSeat: z.number().min(0).optional(),
   currency: z.string().length(3).optional(),
@@ -66,8 +68,15 @@ export const createOrderSchema = z.object({
   groupName: z.string().optional(),
   groupLink: z.string().optional(),
   dealClosedById: z.string().uuid().optional(),
-  // found or created by name (empty = none); the pools the order takes are stamped with it
+  // found or created by name (empty = none); labels the order only
   projectName: z.string().trim().max(120).optional(),
+  // the order's reference on the order website (empty = none); unique
+  externalId: z
+    .string()
+    .trim()
+    .max(100)
+    .optional()
+    .transform((v) => v || undefined),
 
   // DNS account for the verification records (null or absent = auto-detect per domain)
   dnsAccountId: dnsAccountIdSchema.nullable().optional(),
@@ -94,6 +103,7 @@ export async function createOrderController(req: Request, res: Response): Promis
       domains: data.domains.length,
       seats: data.domains.reduce((s, d) => s + d.users.length, 0),
       ...(data.projectName ? { projectName: data.projectName } : {}),
+      ...(data.externalId ? { externalId: data.externalId } : {}),
       ...(data.dnsAccountId ? { dnsAccountId: data.dnsAccountId } : {}),
     },
     ip: req.ip,
@@ -172,6 +182,18 @@ export async function regenerateTokenController(req: Request, res: Response): Pr
     targetId: req.params.domainId!,
   });
   res.json({ token });
+}
+
+/** Staff confirm an MX conflict: the other MX listed are replaced by Google's. Answers the domain's records. */
+export async function replaceDomainMxController(req: Request, res: Response): Promise<void> {
+  const records = await replaceDomainMx(req.params.orderId!, req.params.domainId!, { actorEmail: req.user?.email });
+  res.json({ records });
+}
+
+/** One records pass for the domain now (every record checked again). Answers the domain's records. */
+export async function retryDomainRecordsController(req: Request, res: Response): Promise<void> {
+  const records = await retryDomainRecords(req.params.orderId!, req.params.domainId!, { actorEmail: req.user?.email });
+  res.json({ records });
 }
 
 export async function retryOrderController(req: Request, res: Response): Promise<void> {

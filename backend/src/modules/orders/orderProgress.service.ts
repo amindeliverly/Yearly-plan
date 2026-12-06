@@ -8,6 +8,15 @@ import { ADD_BUSY_NOTE, BILLING_HOLD_STATUSES, CLOSED_ORDER_STATUSES, holdKindOf
 import { DNS_RECORD_NOT_PUBLISHED, DNS_RECORD_PUBLISHED } from "./domainVerify.service.js";
 import { describeAccount, dnsAccountRef, isDnsConfigured } from "../../lib/dns/index.js";
 import { SWEEP_WINDOW_MS } from "./domainAutoVerify.service.js";
+import {
+  DNS_RECORD_ADDED,
+  DNS_RECORD_CONFLICT,
+  DNS_RECORD_EXISTS,
+  DNS_RECORD_FAILED,
+  progressRecord,
+  sortRecords,
+  type ProgressRecord,
+} from "./domainRecords.service.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
 // An order's progress, for its page while it is set up or cancelled (GET
@@ -31,6 +40,11 @@ import { SWEEP_WINDOW_MS } from "./domainAutoVerify.service.js";
 //   ready          the order is active
 // Cancel: the steps of the domain's migration task (a hand-back or a pool recycle) while
 // that task tells where the cancel stands, or one step for a cancel done at once.
+//
+// Records (a new order domain being placed or active): its DNS records for Google mail
+// (verification TXT, MX, SPF, DMARC: domainRecords.service.ts), each with its state.
+// One more query for all of them. A record still pending keeps the page live while the
+// domain-verify sweep would write it (an open domain up to 3 days old).
 // ─────────────────────────────────────────────────────────────────────────────
 
 export type StepState = "done" | "running" | "waiting" | "failed" | "todo" | "skipped";
@@ -54,6 +68,8 @@ export interface DomainProgress {
   poolName: string | null;
   phase: DomainPhase;
   steps: ProgressStep[];
+  /** the domain's DNS records for Google mail (none for a cancel, or a domain the client already had) */
+  records: ProgressRecord[];
 }
 
 export type ActivityTone = "info" | "success" | "warning" | "danger";
@@ -138,6 +154,9 @@ function loadOrder(id: string) {
               deletedAt: true,
               updatedAt: true,
             },
+          },
+          records: {
+            select: { kind: true, type: true, name: true, value: true, priority: true, state: true, note: true, addedAt: true, checkedAt: true },
           },
         },
       },
@@ -294,7 +313,7 @@ export async function getOrderProgress(orderId: string): Promise<OrderProgress> 
   };
 
   const domains = order.domains.map((d) => domainProgress(d, ctx));
-  const live = domains.some((d) => d.steps.some((s) => s.state === "running" || s.state === "waiting"));
+  const live = domains.some((d) => d.steps.some((s) => s.state === "running" || s.state === "waiting")) || order.domains.some((d) => recordsPending(d, ctx));
   return { live, domains, activity: activityOf(order, ctx) };
 }
 
@@ -346,12 +365,23 @@ function domainProgress(d: Dom, x: Ctx): DomainProgress {
     poolName: d.adminAccount?.displayName ?? null,
   };
   const closedOrder = CLOSED_ORDER_STATUSES.includes(x.order.status);
-  if (d.status === "cancelled") return { ...base, phase: "cancelled", steps: cancelSteps(d, x) };
-  if (d.status === "cancelling") return { ...base, phase: "cancelling", steps: cancelSteps(d, x) };
+  if (d.status === "cancelled") return { ...base, phase: "cancelled", steps: cancelSteps(d, x), records: [] };
+  if (d.status === "cancelling") return { ...base, phase: "cancelling", steps: cancelSteps(d, x), records: [] };
   // the order is cancelled but this domain was not (a legacy pool Google refused, say)
-  if (closedOrder) return { ...base, phase: "failed", steps: cancelSteps(d, x) };
+  if (closedOrder) return { ...base, phase: "failed", steps: cancelSteps(d, x), records: [] };
   const phase: DomainPhase = d.status === "active" ? "active" : d.status === "failed" ? "failed" : "placing";
-  return { ...base, phase, steps: placementSteps(d, x, phase) };
+  return { ...base, phase, steps: placementSteps(d, x, phase), records: sortRecords(d.records).map(progressRecord) };
+}
+
+/** A record of the domain still pending that the domain-verify sweep will write (sweepDomainRecords' domains). */
+function recordsPending(d: Dom, x: Ctx): boolean {
+  return (
+    ["pending_provision", "provisioning", "active"].includes(d.status) &&
+    d.removedAt === null &&
+    !CLOSED_ORDER_STATUSES.includes(x.order.status) &&
+    x.now - d.createdAt.getTime() < SWEEP_WINDOW_MS &&
+    d.records.some((r) => r.state === "pending")
+  );
 }
 
 function placementSteps(d: Dom, x: Ctx, phase: DomainPhase): ProgressStep[] {
@@ -957,6 +987,11 @@ function auditText(a: Audit, firstQueued: number | null): { text: string; tone: 
           ? { text: `${who} did not take the DNS record for ${label}: ${clip(String(p.error ?? "an error"), 200)}`, tone: "warning" }
           : { text: `The DNS record for ${label} could not be published: ${clip(String(p.error ?? "an error"), 200)}`, tone: "warning" };
     }
+    case DNS_RECORD_ADDED:
+    case DNS_RECORD_EXISTS:
+    case DNS_RECORD_FAILED:
+    case DNS_RECORD_CONFLICT:
+      return recordText(a.eventType, p, label, by);
     case "order_domain.verified":
       return { text: `Google verified ${label} (Verify now${by})`, tone: "success" };
     case "order_domain.verify_failed":
@@ -983,6 +1018,34 @@ function auditText(a: Audit, firstQueued: number | null): { text: string; tone: 
       return { text: `Order details edited${by}`, tone: "info" };
     default:
       return { text: `${sentence(a.eventType.replace(/^order(_domain|_user)?\./, ""))}${by}`, tone: /fail|incomplete/.test(a.eventType) ? "warning" : "info" };
+  }
+}
+
+/** A journaled change of a domain's MX, SPF or DMARC record (domainRecords.service.ts). */
+function recordText(eventType: string, p: Record<string, unknown>, domain: string, by: string): { text: string; tone: ActivityTone } {
+  const kind = typeof p.kind === "string" ? p.kind : "";
+  const what = kind === "mx" ? "MX" : kind === "spf" ? "SPF" : kind === "dmarc" ? "DMARC" : "DNS";
+  const through = journaledAccount(p);
+  const note = typeof p.note === "string" ? clip(p.note, 200) : "";
+  switch (eventType) {
+    case DNS_RECORD_ADDED:
+      if (p.replaced === true) return { text: `Other mail servers on ${domain} replaced with Google MX${by}`, tone: "success" };
+      if (p.merged === true) return { text: `SPF for ${domain} merged with the existing record`, tone: "success" };
+      return { text: `${what} record added for ${domain}${through ? ` through ${through}` : ""}`, tone: "success" };
+    case DNS_RECORD_EXISTS:
+      return kind === "mx"
+        ? { text: `${domain} already has Google's MX records`, tone: "info" }
+        : kind === "spf"
+          ? { text: `${domain} already has an SPF record that includes Google`, tone: "info" }
+          : { text: `${domain} already has a ${what} record`, tone: "info" };
+    case DNS_RECORD_CONFLICT:
+      return kind === "mx"
+        ? { text: `Other mail servers on ${domain}: confirm Replace with Google MX`, tone: "warning" }
+        : { text: `${domain} has more than one SPF record: merge them at its DNS host`, tone: "warning" };
+    default:
+      return p.spfLost === true
+        ? { text: `SPF of ${domain} lost: add it back by hand now. ${note}`.trim(), tone: "danger" }
+        : { text: `${what} record for ${domain} not added: ${note || "an error"}`, tone: "warning" };
   }
 }
 

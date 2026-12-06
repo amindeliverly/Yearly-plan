@@ -7,6 +7,8 @@ const updateSchema = z.object({
   cloudflare_api_email: z.string().optional(),
   cloudflare_api_key: z.string().optional(),
   migration_concurrency: z.union([z.string(), z.number()]).optional(),
+  // the DMARC record written for a new order domain that has none; must start with v=DMARC1
+  dmarc_template: z.string().max(500).optional(),
 });
 
 export async function getSettingsController(_req: Request, res: Response): Promise<void> {
@@ -22,6 +24,10 @@ export async function updateSettingsController(req: Request, res: Response): Pro
       return;
     }
     await setSetting("cancel_grace_days", String(n));
+  }
+  if (body.dmarc_template !== undefined) {
+    // setSetting refuses a value that is not a DMARC record (400)
+    await setSetting("dmarc_template", body.dmarc_template);
   }
   if (body.cloudflare_api_email !== undefined) {
     await setSetting("cloudflare_api_email", body.cloudflare_api_email.trim());

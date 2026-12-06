@@ -3,6 +3,7 @@ import { ConflictError, NotFoundError, CapacityError, ValidationError } from "..
 import { describeAccount, dnsAccountRef, type DnsAccountRefData } from "../../lib/dns/refs.js";
 import { listPoolCandidates, type PoolCandidate } from "../admins/poolEligibility.js";
 import { poolCancelUnfinished } from "./orderCancellation.service.js";
+import { sortRecords } from "./domainRecords.service.js";
 import { operatorOnSubdomain } from "../admins/poolOperator.js";
 import { findOrCreateProject } from "../projects/project.repo.js";
 import type {
@@ -55,8 +56,8 @@ export interface CreateOrderInput {
     phone?: string;
   };
 
-  // Order metadata
-  subscriptionType: string;
+  // Order metadata (the plan lives on the order website; absent = DEFAULT_PLAN)
+  subscriptionType?: string;
   billingCycle?: BillingCycle;
   costPerSeat?: number;
   currency?: string;
@@ -70,6 +71,8 @@ export interface CreateOrderInput {
   dealClosedById?: string;
   /** found or created by name; labels the order (its pools are not stamped) */
   projectName?: string;
+  /** the order's reference on the order website; unique across orders */
+  externalId?: string;
 
   // DNS account for every domain's verification record (null/absent = auto-detect)
   dnsAccountId?: string | null;
@@ -88,6 +91,20 @@ export interface CreateOrderInput {
   initiatedByEmail?: string;
 }
 
+/** The plan an order gets when the form sends none (plans live on the order website). */
+export const DEFAULT_PLAN = "Google Workspace Business Starter";
+
+/** One order per order-website reference: a second one names the order that has it. */
+async function assertExternalIdFree(externalId: string): Promise<void> {
+  const taken = await prisma.order.findFirst({
+    where: { externalId: { equals: externalId, mode: "insensitive" } },
+    select: { orderNumber: true },
+  });
+  if (taken) {
+    throw new ConflictError(`External ID ${externalId} is already on order ${taken.orderNumber}`);
+  }
+}
+
 /**
  * Build the order shell + nested rows. Does NOT call Google APIs — that's
  * done by the worker. Performs upfront validation and admin-pool selection.
@@ -96,6 +113,7 @@ export async function createOrder(input: CreateOrderInput) {
   // Before anything is written (a new client included): a DNS account that is gone or
   // disabled would only fail later, when the verification record is published.
   await assertDnsAccountsUsable([input.dnsAccountId, ...input.domains.map((d) => d.dnsAccountId)]);
+  if (input.externalId) await assertExternalIdFree(input.externalId);
 
   // Resolve client
   let clientId = input.clientId;
@@ -125,13 +143,22 @@ export async function createOrder(input: CreateOrderInput) {
   // Everything from here runs under one transaction-scoped lock shared by every
   // writer of pool placements (createOrder, adopt). Without it, two orders for two
   // new clients could read the same empty pool and both land in it.
-  return prisma.$transaction(
-    async (tx) => {
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(${POOL_PLACEMENT_LOCK})`;
-      return placeOrder(tx, input, clientId!);
-    },
-    { maxWait: 10_000, timeout: 30_000 },
-  );
+  try {
+    return await prisma.$transaction(
+      async (tx) => {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(${POOL_PLACEMENT_LOCK})`;
+        return placeOrder(tx, input, clientId!);
+      },
+      { maxWait: 10_000, timeout: 30_000 },
+    );
+  } catch (e) {
+    // two orders sent at once with the same external ID: the unique index lets one in
+    const err = e as { code?: string; meta?: { target?: unknown } };
+    if (input.externalId && err.code === "P2002" && /external_?id/i.test(String(err.meta?.target ?? ""))) {
+      await assertExternalIdFree(input.externalId);
+    }
+    throw e;
+  }
 }
 
 /** Advisory-lock key serialising pool placement (createOrder and adopt). */
@@ -350,7 +377,7 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
       data: {
         orderNumber,
         clientId: clientId!,
-        subscriptionType: input.subscriptionType,
+        subscriptionType: input.subscriptionType ?? DEFAULT_PLAN,
         billingCycle: input.billingCycle ?? "yearly",
         totalSeats,
         costPerSeat: input.costPerSeat,
@@ -365,6 +392,7 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
         groupLink: input.groupLink,
         dealClosedById: input.dealClosedById,
         projectId: project?.id ?? null,
+        externalId: input.externalId ?? null,
         dnsAccountId: input.dnsAccountId ?? null,
         paymentMethod: input.paymentMethod ?? "manual",
         manualPaymentGateway: input.manualPaymentGateway,
@@ -471,6 +499,7 @@ export async function listOrders(q: ListOrdersQuery = {}) {
     ...(q.search && {
       OR: [
         { orderNumber: { contains: q.search, mode: "insensitive" } },
+        { externalId: { contains: q.search.trim(), mode: "insensitive" } },
         { client: { fullName: { contains: q.search, mode: "insensitive" } } },
         { client: { email: { contains: q.search, mode: "insensitive" } } },
         { client: { companyName: { contains: q.search, mode: "insensitive" } } },
@@ -528,6 +557,8 @@ export async function getOrder(id: string) {
           adminAccount: { select: { id: true, displayName: true, domain: true, impersonationEmail: true } },
           dnsAccount: DNS_ACCOUNT_REF,
           users: { orderBy: { emailPrefix: "asc" } },
+          // its DNS records for Google mail (domainRecords.service.ts), shown as ticks
+          records: { select: { kind: true, state: true, name: true, value: true, priority: true, note: true, addedAt: true } },
         },
         orderBy: { domain: "asc" },
       },
@@ -571,6 +602,7 @@ export async function getOrder(id: string) {
     domains: order.domains.map((d) => ({
       ...withDnsRef(d),
       cancelUnfinished: d.status === "cancelled" && !!d.removedAt && !!d.adminAccountId && unfinished.has(d.adminAccountId),
+      records: sortRecords(d.records),
     })),
   };
 }

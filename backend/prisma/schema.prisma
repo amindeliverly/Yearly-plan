@@ -194,6 +194,9 @@ model Order {
   autoRenew           Boolean  @default(true) @map("auto_renew")
   notes               String?
 
+  // The order's reference on the order website (shown and searchable, to match the two)
+  externalId          String?  @unique @map("external_id")
+
   // Sales context
   platform            String?
   groupName           String?  @map("group_name")
@@ -291,6 +294,7 @@ model OrderDomain {
   adminAccount          AdminAccount? @relation(fields: [adminAccountId], references: [id])
   dnsAccount            DnsAccount?   @relation(fields: [dnsAccountId], references: [id], onDelete: SetNull)
   users                 OrderUser[]
+  records               OrderDomainRecord[]
 
   @@unique([orderId, domain])
   @@index([domain])
@@ -396,6 +400,45 @@ model ClientDomain {
 // ours, or a client's own key. Credentials are encrypted with lib/secretBox.ts
 // (DATA_ENCRYPTION_KEY) and never returned by the API. One default per provider.
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// OrderDomainRecord — the DNS records a new order domain needs for Google mail:
+// the verification TXT, MX, SPF and DMARC. One row per kind and domain, with its live
+// state (written through a DNS account, found already there, waiting to be added by
+// hand, a conflict for staff, or failed). Powers the order's record progress and ticks.
+// ─────────────────────────────────────────────────────────────────────────────
+model OrderDomainRecord {
+  id               String    @id @default(uuid())
+  orderDomainId    String    @map("order_domain_id")
+  /// verification | mx | spf | dmarc
+  kind             String
+  /// TXT | MX
+  type             String
+  /// full lower-case name, e.g. "example.com" or "_dmarc.example.com"
+  name             String
+  /// the value ALMS wants live (SPF: the merged value)
+  value            String
+  priority         Int?
+  /// pending | added | exists | manual | conflict | failed
+  state            String    @default("pending")
+  note             String?
+  /// what was there before ALMS wrote (SPF merge, a replaced MX), for the record
+  previousValue    String?   @map("previous_value")
+  dnsAccountId     String?   @map("dns_account_id")
+  providerRecordId String?   @map("provider_record_id")
+  /// true when ALMS created or changed it (false when it was already right)
+  addedByUs        Boolean   @default(false) @map("added_by_us")
+  addedAt          DateTime? @map("added_at")
+  checkedAt        DateTime? @map("checked_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
+
+  orderDomain      OrderDomain @relation(fields: [orderDomainId], references: [id], onDelete: Cascade)
+
+  @@unique([orderDomainId, kind])
+  @@index([state])
+  @@map("order_domain_records")
+}
+
 model DnsAccount {
   id            String    @id @default(uuid())
   /// lib/dns/types.ts DnsProviderKind: cloudflare, godaddy, namecheap, porkbun,

@@ -688,6 +688,48 @@ export interface OrderDomainRow {
   dnsAccountId?: string | null;
   dnsAccount?: DnsAccountRef | null;
   users: OrderUserRow[];
+  /** its DNS records for Google mail, verification first (none for an older order; absent from an older API) */
+  records?: OrderDomainRecord[];
+}
+
+/** A DNS record a new order domain needs for Google mail. */
+export type OrderRecordKind = "verification" | "mx" | "spf" | "dmarc";
+
+/**
+ * pending  — not written yet (the domain-verify sweep writes it within minutes)
+ * added    — we added it (SPF: merged into the record that was there)
+ * exists   — it was already there (Google's MX, an SPF that includes Google, any DMARC)
+ * manual   — no DNS account of ours holds the zone: added by hand (value), then found in public DNS
+ * conflict — staff must decide: other mail servers (Replace with Google MX), or two SPF records
+ * failed   — the provider refused it (note: why)
+ */
+export type OrderRecordState = "pending" | "added" | "exists" | "manual" | "conflict" | "failed";
+
+/** One record on the order page (GET /api/orders/:id). */
+export interface OrderDomainRecord {
+  kind: OrderRecordKind;
+  state: OrderRecordState;
+  /** full name, e.g. "example.com" or "_dmarc.example.com" */
+  name: string;
+  value: string;
+  priority: number | null;
+  note: string | null;
+  addedAt: string | null;
+}
+
+/** One record on the Progress card. */
+export interface OrderProgressRecord {
+  kind: OrderRecordKind;
+  /** "Google verification", "MX", "SPF" or "DMARC" */
+  label: string;
+  type: string;
+  name: string;
+  value: string;
+  priority: number | null;
+  state: OrderRecordState;
+  note: string | null;
+  /** when it was added, else last checked */
+  at: string | null;
 }
 
 /** The project an order belongs to (its pools are stamped with it). */
@@ -719,6 +761,8 @@ export interface OrderRow {
   /** absent from an older API */
   projectId?: string | null;
   project?: OrderProjectRef | null;
+  /** the order's reference on the order website (absent from an older API) */
+  externalId?: string | null;
   /** the order-level DNS account chosen on New Order; null = auto-detect (absent from an older API) */
   dnsAccountId?: string | null;
   dnsAccount?: DnsAccountRef | null;
@@ -762,8 +806,10 @@ export interface OrderRow {
 /** POST /api/orders: what New Order sends. */
 export interface CreateOrderInput {
   clientId?: string;
+  /** an existing client is found by email */
   newClient?: { fullName: string; email: string; companyName?: string; phone?: string };
-  subscriptionType: string;
+  /** absent: the default plan (plans live on the order website) */
+  subscriptionType?: string;
   billingCycle?: "monthly" | "yearly";
   costPerSeat?: number;
   currency?: string;
@@ -780,8 +826,10 @@ export interface CreateOrderInput {
   groupName?: string;
   groupLink?: string;
   dealClosedById?: string;
-  /** found or created by name (case ignored); the pools the order takes are stamped with it */
+  /** found or created by name (case ignored); labels the order only */
   projectName?: string;
+  /** the order's reference on the order website; a duplicate is refused (409) */
+  externalId?: string;
   /** absent or null: auto-detect each domain's DNS account */
   dnsAccountId?: string | null;
   paymentMethod?: PaymentMethod;
@@ -827,6 +875,8 @@ export interface OrderProgressDomain {
    * when the cancel was done at once
    */
   steps: OrderProgressStep[];
+  /** its DNS records for Google mail (empty for a cancel, or a domain the client already had; absent from an older API) */
+  records?: OrderProgressRecord[];
 }
 
 export type OrderActivityTone = "info" | "success" | "warning" | "danger";

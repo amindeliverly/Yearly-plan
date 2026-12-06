@@ -94,8 +94,8 @@ export default function Orders() {
             </span>
             <input
               className="input pl-10"
-              placeholder="Search orders, clients or domains"
-              aria-label="Search by order number, client, email or domain"
+              placeholder="Search orders, external IDs, clients or domains"
+              aria-label="Search by order number, external ID, client, email or domain"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
             />
@@ -121,6 +121,7 @@ export default function Orders() {
             <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
                 <th className="px-4 py-2.5 font-medium">Order</th>
+                <th className="px-4 py-2.5 font-medium">External ID</th>
                 <th className="px-4 py-2.5 font-medium">Client</th>
                 <th className="px-4 py-2.5 font-medium">Domains</th>
                 <th className="px-4 py-2.5 text-right font-medium">Seats</th>
@@ -150,6 +151,18 @@ export default function Orders() {
                         </Link>
                         <CopyButton value={o.orderNumber} label="Copy order number" />
                       </span>
+                    </td>
+                    <td className="whitespace-nowrap px-4 py-2.5">
+                      {o.externalId ? (
+                        <span className="inline-flex items-center gap-1 font-mono text-[13px] text-text-secondary">
+                          {o.externalId}
+                          <CopyButton value={o.externalId} label="Copy external ID" />
+                        </span>
+                      ) : (
+                        <span className="text-text-muted" aria-label="None">
+                          —
+                        </span>
+                      )}
                     </td>
                     <td className="px-4 py-2.5">
                       <Link

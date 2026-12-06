@@ -25,12 +25,15 @@ import type {
   DomainVerifyStatus,
   OrderActivityEntry,
   OrderActivityTone,
+  OrderDomainRecord,
   OrderDomainStatus,
   OrderProgress,
   OrderProgressDomain,
   OrderProgressPhase,
+  OrderProgressRecord,
   OrderProgressStep,
   OrderProgressStepState,
+  OrderRecordState,
   OrderRow,
   OrderStatus,
   OrderUserStatus,
@@ -202,6 +205,9 @@ function readProgress(raw: unknown): OrderProgress | null {
       .map((d) => ({
         ...d,
         steps: (Array.isArray(d.steps) ? d.steps : []).filter((s) => s && typeof s.key === "string"),
+        records: (Array.isArray(d.records) ? d.records : []).filter(
+          (r) => r && typeof r.kind === "string" && typeof r.state === "string",
+        ),
       })),
     activity: (Array.isArray(r.activity) ? r.activity : []).filter(
       (a) => a && typeof a.text === "string" && typeof a.at === "string",
@@ -441,6 +447,17 @@ export default function OrderDetail() {
               ·
             </span>
             <Status map={ORDER_STATUS} value={o.status} />
+            {o.externalId && (
+              <>
+                <span className="text-text-muted" aria-hidden>
+                  ·
+                </span>
+                <span className="inline-flex items-center gap-1">
+                  External ID <span className="font-mono text-text-primary">{o.externalId}</span>
+                  <CopyButton value={o.externalId} label="Copy external ID" />
+                </span>
+              </>
+            )}
           </span>
         }
         actions={
@@ -498,6 +515,8 @@ export default function OrderDetail() {
         {progress.data && progress.data.domains.length > 0 && (
           <ProgressCard
             key={o.id}
+            orderId={o.id}
+            canAct={perm.hasRole("support")}
             progress={progress.data}
             polling={polling}
             readFailed={progress.isRefetchError}
@@ -518,6 +537,9 @@ export default function OrderDetail() {
               <div className="truncate font-mono text-caption text-text-muted" title={o.client.email}>
                 {o.client.email}
               </div>
+            </Row>
+            <Row k="External ID">
+              {o.externalId ? <span className="font-mono">{o.externalId}</span> : <span className="text-text-muted">None</span>}
             </Row>
             <Row k="Plan">{o.subscriptionType}</Row>
             <Row k="Total seats">
@@ -632,6 +654,7 @@ export default function OrderDetail() {
                   <h3 className="font-mono text-h3 text-text-primary">{d.domain}</h3>
                   <Status map={DOMAIN_STATUS} value={d.status} />
                   <Status map={VERIFY_STATUS} value={d.verificationStatus} />
+                  {d.status !== "cancelled" && <RecordTicks records={d.records} />}
                   <span className="ml-auto text-caption tabular-nums text-text-muted">
                     {d.adminAccount?.displayName ?? "No admin pool"} · {plural(d.users.length, "user")}
                     {/* the domain's DNS account, where it is not the order's */}
@@ -688,8 +711,18 @@ export default function OrderDetail() {
                   <div className="mx-6 mb-4 rounded-lg border border-border-base bg-bg-app p-4">
                     <div className="text-label text-text-primary">DNS verification required</div>
                     <p className="mt-1 text-caption text-text-secondary">
-                      Send this TXT record to the client. They must add it at their DNS provider for{" "}
-                      <span className="font-mono text-text-primary">{d.domain}</span>.
+                      {RECORD_DONE.has(d.records?.find((r) => r.kind === "verification")?.state ?? "") ? (
+                        <>
+                          This TXT record is already in the DNS of{" "}
+                          <span className="font-mono text-text-primary">{d.domain}</span>. Google checks it every few
+                          minutes; Verify now asks at once.
+                        </>
+                      ) : (
+                        <>
+                          Send this TXT record to the client. They must add it at their DNS provider for{" "}
+                          <span className="font-mono text-text-primary">{d.domain}</span>.
+                        </>
+                      )}
                     </p>
                     <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 rounded-md border border-border-base bg-bg-surface px-3 py-2.5 text-caption">
                       <dt className="text-text-muted">Host</dt>
@@ -1072,11 +1105,16 @@ function useTick(ms: number) {
  * step stays in sight.
  */
 function ProgressCard({
+  orderId,
+  canAct,
   progress,
   polling,
   readFailed,
   readAt,
 }: {
+  orderId: string;
+  /** support and up: confirm Replace with Google MX, check the records again */
+  canAct: boolean;
   progress: OrderProgress;
   /** the page reads the progress again by itself */
   polling: boolean;
@@ -1125,6 +1163,9 @@ function ProgressCard({
           return (
             <ProgressDomainBlock
               key={d.domainId}
+              orderId={orderId}
+              canAct={canAct}
+              live={polling}
               d={d}
               open={open}
               onToggle={done ? () => setUnfolded((prev) => ({ ...prev, [d.domainId]: !open })) : undefined}
@@ -1145,10 +1186,17 @@ function ProgressCard({
 
 /** One domain: its name, phase and pool, then its steps (onToggle: they can be folded). */
 function ProgressDomainBlock({
+  orderId,
+  canAct,
+  live,
   d,
   open,
   onToggle,
 }: {
+  orderId: string;
+  canAct: boolean;
+  /** the page reads the progress again by itself (a pending record is being added) */
+  live: boolean;
   d: OrderProgressDomain;
   open: boolean;
   onToggle?: () => void;
@@ -1156,6 +1204,11 @@ function ProgressDomainBlock({
   const steps = shownSteps(d);
   const done = steps.filter((s) => s.state === "done").length;
   const current = currentStep(steps);
+  const records = d.records ?? [];
+  const recordsDone = records.filter((r) => RECORD_DONE.has(r.state)).length;
+  // A record staff or the client must act on shows even while the finished steps are folded.
+  const showRecords = records.length > 0 && (open || records.some((r) => RECORD_NEEDS_YOU.has(r.state)));
+  const showSteps = open && steps.length > 0;
   return (
     <div className="px-6 py-4">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1164,6 +1217,11 @@ function ProgressDomainBlock({
         {steps.length > 0 && (
           <span className="text-caption tabular-nums text-text-muted">
             {done.toLocaleString()} of {plural(steps.length, "step")} done
+          </span>
+        )}
+        {records.length > 0 && (
+          <span className="text-caption tabular-nums text-text-muted">
+            {recordsDone.toLocaleString()} of {plural(records.length, "DNS record")} in
           </span>
         )}
         {onToggle && steps.length > 0 && (
@@ -1188,14 +1246,269 @@ function ProgressDomainBlock({
           </span>
         )}
       </div>
-      {open && steps.length > 0 && (
-        <ol className="-mx-3 mt-3 flex flex-col gap-0.5">
-          {steps.map((s, i) => (
-            <ProgressStepRow key={`${s.key}-${i}`} step={s} current={s === current} />
-          ))}
-        </ol>
+      {(showSteps || showRecords) && (
+        <div className={`mt-3 grid items-start gap-4 ${showSteps && showRecords ? "lg:grid-cols-2" : ""}`}>
+          {showSteps && (
+            <ol className="-mx-3 flex flex-col gap-0.5">
+              {steps.map((s, i) => (
+                <ProgressStepRow key={`${s.key}-${i}`} step={s} current={s === current} />
+              ))}
+            </ol>
+          )}
+          {showRecords && (
+            <RecordsPanel
+              orderId={orderId}
+              domainId={d.domainId}
+              domain={d.domain}
+              records={records}
+              live={live}
+              canAct={canAct}
+            />
+          )}
+        </div>
       )}
     </div>
+  );
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// DNS records for Google mail (verification TXT, MX, SPF, DMARC): each new order domain's,
+// written through its DNS account by the domain-verify sweep, or added by hand.
+// ─────────────────────────────────────────────────────────────────────────────
+
+/** In the domain's DNS: we added it, or it was already there. */
+const RECORD_DONE = new Set<string>(["added", "exists"]);
+/** Staff (or the client) must act: add it by hand, choose, or see why it failed. */
+const RECORD_NEEDS_YOU = new Set<string>(["manual", "conflict", "failed"]);
+
+const RECORD_SHORT: Record<string, string> = { verification: "TXT", mx: "MX", spf: "SPF", dmarc: "DMARC" };
+const RECORD_LABEL: Record<string, string> = {
+  verification: "Google verification",
+  mx: "MX",
+  spf: "SPF",
+  dmarc: "DMARC",
+};
+
+const RECORD_LOOK: Record<OrderRecordState, { icon: string; color: string; word: string }> = {
+  added: { icon: "check_circle", color: "text-success", word: "Added" },
+  exists: { icon: "check_circle", color: "text-success", word: "Already there" },
+  pending: { icon: "progress_activity", color: "spinner text-text-secondary", word: "Adding" },
+  manual: { icon: "schedule", color: "text-warning", word: "Add by hand" },
+  conflict: { icon: "error", color: "text-warning", word: "Needs a choice" },
+  failed: { icon: "cancel", color: "text-danger", word: "Failed" },
+};
+/** A pending record while nothing is writing it (the page no longer reads the progress again). */
+const RECORD_NOT_YET = { icon: "radio_button_unchecked", color: "text-text-muted/50", word: "Not added yet" };
+
+function recordLook(state: string, live: boolean): { icon: string; color: string; word: string } {
+  if (state === "pending" && !live) return RECORD_NOT_YET;
+  return RECORD_LOOK[state as OrderRecordState] ?? RECORD_NOT_YET;
+}
+
+/** The host to type at a DNS provider: "@" for the domain itself, else the part before it. */
+function hostOf(name: string, domain: string): string {
+  const n = name.toLowerCase();
+  const d = domain.toLowerCase();
+  if (n === d) return "@";
+  return n.endsWith(`.${d}`) ? n.slice(0, -(d.length + 1)) : n;
+}
+
+function recordType(kind: string): string {
+  return kind === "mx" ? "MX" : "TXT";
+}
+
+/** One domain's records on the Progress card: each one's state, and what staff can do about it. */
+function RecordsPanel({
+  orderId,
+  domainId,
+  domain,
+  records,
+  live,
+  canAct,
+}: {
+  orderId: string;
+  domainId: string;
+  domain: string;
+  records: OrderProgressRecord[];
+  live: boolean;
+  canAct: boolean;
+}) {
+  const qc = useQueryClient();
+  const [confirmMx, setConfirmMx] = useState(false);
+  const reload = () => qc.invalidateQueries({ queryKey: ["order", orderId] });
+  const retry = useMutation({ mutationFn: () => orders.retryRecords(orderId, domainId), onSettled: reload });
+  const replace = useMutation({
+    mutationFn: () => orders.replaceMx(orderId, domainId),
+    onSuccess: () => setConfirmMx(false),
+    onSettled: reload,
+  });
+  const done = records.filter((r) => RECORD_DONE.has(r.state)).length;
+  const open = records.some((r) => !RECORD_DONE.has(r.state));
+  const mx = records.find((r) => r.kind === "mx");
+
+  return (
+    <div className="rounded-lg border border-border-base">
+      <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-border-base px-3 py-2">
+        <span className="text-label text-text-primary">DNS records</span>
+        <span className="inline-flex items-center gap-3">
+          <span className="text-caption tabular-nums text-text-muted">
+            {done.toLocaleString()} of {records.length.toLocaleString()} in
+          </span>
+          {canAct && open && (
+            <button
+              type="button"
+              className={TEXT_BUTTON}
+              disabled={retry.isPending}
+              title="Write or look up each record now, instead of at the next sweep"
+              onClick={() => retry.mutate()}
+            >
+              {retry.isPending && (
+                <span className="material-symbols-outlined spinner !text-[14px] text-text-secondary" aria-hidden>
+                  progress_activity
+                </span>
+              )}
+              {retry.isPending ? "Checking…" : "Check again"}
+            </button>
+          )}
+        </span>
+      </div>
+      <ul className="divide-y divide-border-base">
+        {records.map((r) => {
+          const look = recordLook(r.state, live);
+          const at = validIso(r.at);
+          const byHand = r.state === "manual" || r.state === "failed";
+          return (
+            <li key={r.kind} className="flex gap-3 px-3 py-2">
+              <span className={`material-symbols-outlined mt-px shrink-0 !text-[20px] ${look.color}`} aria-hidden>
+                {look.icon}
+              </span>
+              <div className="min-w-0 flex-1">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4">
+                  <span className="text-body text-text-primary">
+                    {r.label || RECORD_LABEL[r.kind] || r.kind}
+                    <span className="ml-2 text-caption text-text-muted">{look.word}</span>
+                  </span>
+                  {at && RECORD_DONE.has(r.state) && (
+                    <time
+                      dateTime={at}
+                      title={formatDateTime(at)}
+                      className="shrink-0 whitespace-nowrap text-caption tabular-nums text-text-muted"
+                    >
+                      {formatTimeAgo(at)}
+                    </time>
+                  )}
+                </div>
+                {byHand ? (
+                  <dl className="mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-caption">
+                    <dt className="text-text-muted">Host</dt>
+                    <dd className="font-mono text-text-primary">{hostOf(r.name, domain)}</dd>
+                    <dt className="text-text-muted">Type</dt>
+                    <dd className="font-mono text-text-primary">
+                      {r.type || recordType(r.kind)}
+                      {r.priority !== null && ` · priority ${r.priority}`}
+                    </dd>
+                    <dt className="text-text-muted">Value</dt>
+                    <dd className="flex min-w-0 items-center gap-1">
+                      <span className="select-all break-all font-mono text-text-primary">{r.value}</span>
+                      <CopyButton value={r.value} label={`Copy the ${r.label || r.kind} value`} />
+                    </dd>
+                  </dl>
+                ) : (
+                  r.value &&
+                  r.state !== "conflict" && (
+                    <div className="mt-0.5 truncate font-mono text-caption text-text-secondary" title={r.value}>
+                      {r.value}
+                      {r.priority !== null && `, priority ${r.priority}`}
+                    </div>
+                  )
+                )}
+                {r.note && (
+                  <p
+                    className={`mt-0.5 break-words text-caption ${
+                      r.state === "failed" ? "text-status-failed-text" : "text-text-secondary"
+                    }`}
+                  >
+                    {r.note}
+                  </p>
+                )}
+                {canAct && r.kind === "mx" && r.state === "conflict" && (
+                  <button type="button" className="btn-secondary mt-2" onClick={() => setConfirmMx(true)}>
+                    Replace with Google MX
+                  </button>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {retry.isError && (
+        <p className="border-t border-border-base px-3 py-2 text-caption text-status-failed-text">
+          Could not check: {apiErrorMessage(retry.error)}
+        </p>
+      )}
+      <ConfirmModal
+        open={confirmMx}
+        title={`Replace the mail servers of ${domain}?`}
+        message={
+          <>
+            The MX records there now{mx?.note ? ` (${mx.note})` : ""} are deleted, and Google's MX ({mx?.value || "smtp.google.com"}
+            {mx?.priority !== null && mx?.priority !== undefined ? `, priority ${mx.priority}` : ""}) is added. Mail for{" "}
+            {domain} then goes to Google Workspace. The old values are kept on the order.
+          </>
+        }
+        confirmLabel="Replace with Google MX"
+        busy={replace.isPending}
+        errorMessage={replace.isError ? apiErrorMessage(replace.error) : undefined}
+        onConfirm={() => replace.mutate()}
+        onClose={() => {
+          setConfirmMx(false);
+          replace.reset();
+        }}
+      />
+    </div>
+  );
+}
+
+/** A domain's records as ticks on its card: a tick once the record is in its DNS. */
+function RecordTicks({ records }: { records?: OrderDomainRecord[] }) {
+  if (!records || records.length === 0) return null;
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-3 gap-y-1 border-l border-border-base pl-3">
+      <span className="sr-only">DNS records:</span>
+      {records.map((r) => {
+        const done = RECORD_DONE.has(r.state);
+        const problem = r.state === "conflict" || r.state === "failed";
+        const look = recordLook(r.state, false);
+        const added = validIso(r.addedAt);
+        const title = [
+          `${RECORD_LABEL[r.kind] ?? r.kind}: ${look.word}`,
+          `${recordType(r.kind)} ${r.name}${r.priority !== null ? ` (priority ${r.priority})` : ""}`,
+          r.value,
+          added ? `Added ${formatDateTime(added)}` : null,
+          r.note,
+        ]
+          .filter(Boolean)
+          .join("\n");
+        return (
+          <span
+            key={r.kind}
+            title={title}
+            className={`inline-flex items-center gap-1 text-caption ${done ? "text-text-primary" : "text-text-muted"}`}
+          >
+            <span
+              className={`material-symbols-outlined !text-[16px] ${
+                done ? "text-success" : problem ? "text-warning" : "text-text-muted/50"
+              }`}
+              aria-hidden
+            >
+              {done ? "check_circle" : problem ? "error" : "radio_button_unchecked"}
+            </span>
+            {RECORD_SHORT[r.kind] ?? r.kind}
+            <span className="sr-only">: {look.word}</span>
+          </span>
+        );
+      })}
+    </span>
   );
 }
 
@@ -1374,8 +1687,44 @@ function Row({ k, children }: { k: string; children: ReactNode }) {
 
 interface DomainWithToken {
   domain: string;
+  status: string;
   verificationToken: string | null;
   verificationStatus: string;
+  records?: OrderDomainRecord[];
+}
+
+interface HandRecord {
+  domain: string;
+  host: string;
+  type: string;
+  priority: number | null;
+  value: string;
+}
+
+/**
+ * The records to add by hand (no DNS account of ours holds the zone): for each domain its
+ * records in state manual. An older order without records: its verification TXT, until verified.
+ */
+function handRecords(domains: DomainWithToken[]): HandRecord[] {
+  return domains
+    .filter((d) => d.status !== "cancelled")
+    .flatMap((d): HandRecord[] => {
+      const recs = d.records ?? [];
+      if (recs.length === 0) {
+        return d.verificationToken && d.verificationStatus !== "verified"
+          ? [{ domain: d.domain, host: "@", type: "TXT", priority: null, value: d.verificationToken }]
+          : [];
+      }
+      return recs
+        .filter((r) => r.state === "manual" && !(r.kind === "verification" && d.verificationStatus === "verified"))
+        .map((r) => ({
+          domain: d.domain,
+          host: hostOf(r.name, d.domain),
+          type: recordType(r.kind),
+          priority: r.priority,
+          value: r.value,
+        }));
+    });
 }
 
 function DnsRecordsBlock({
@@ -1385,27 +1734,32 @@ function DnsRecordsBlock({
   domains: DomainWithToken[];
   orderNumber: string;
 }) {
-  const records = domains.filter(
-    (d) => d.verificationToken && d.verificationStatus !== "verified",
-  );
+  const [copied, setCopied] = useState(false);
+  const records = handRecords(domains);
   if (records.length === 0) return null;
+  const domainCount = new Set(records.map((r) => r.domain)).size;
 
   const text = records
     .map(
-      (d) =>
-        `Domain: ${d.domain}\n  Host: @\n  Type: TXT\n  Value: ${d.verificationToken}\n`,
+      (r) =>
+        `Domain: ${r.domain}\n  Host: ${r.host}\n  Type: ${r.type}\n${
+          r.priority !== null ? `  Priority: ${r.priority}\n` : ""
+        }  Value: ${r.value}\n`,
     )
     .join("\n");
 
   const csv =
-    "domain,host,type,value\n" +
-    records
-      .map((d) => `${d.domain},@,TXT,"${d.verificationToken}"`)
-      .join("\n");
+    "domain,host,type,priority,value\n" +
+    records.map((r) => [r.domain, r.host, r.type, r.priority ?? "", r.value].map(csvEscape).join(",")).join("\n");
 
   const copy = async () => {
-    await navigator.clipboard.writeText(text);
-    alert(`Copied ${records.length} TXT record${records.length === 1 ? "" : "s"} to the clipboard`);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      // the browser refused the clipboard: the table can still be selected and copied
+    }
   };
 
   const download = () => {
@@ -1413,7 +1767,7 @@ function DnsRecordsBlock({
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `${orderNumber}-dns-verification.csv`;
+    a.download = `${orderNumber}-dns-records.csv`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -1423,17 +1777,18 @@ function DnsRecordsBlock({
       <div className="flex flex-wrap items-start justify-between gap-4 px-6 pb-4 pt-5">
         <div className="min-w-0">
           <h2 className="text-h3 text-text-primary">
-            DNS verification records
+            DNS records to add by hand
             <span className="ml-2 font-normal tabular-nums text-text-muted">{records.length.toLocaleString()}</span>
           </h2>
           <p className="mt-1 max-w-3xl text-caption text-text-secondary">
-            Send these TXT records to the client. They must add each one at the DNS provider for that domain. Once
-            the record has propagated, click Verify now beside that domain below.
+            No DNS account of ours holds {domainCount === 1 ? "this domain" : `these ${domainCount.toLocaleString()} domains`}.
+            Send these records to the client to add at their DNS provider. Each one is found by itself once it is live, and
+            gets its tick below.
           </p>
         </div>
         <div className="flex gap-2">
-          <button type="button" className="btn-secondary" onClick={copy}>
-            Copy all
+          <button type="button" className="btn-secondary" onClick={() => void copy()}>
+            {copied ? "Copied" : "Copy all"}
           </button>
           <button type="button" className="btn-secondary" onClick={download}>
             Download CSV
@@ -1447,16 +1802,21 @@ function DnsRecordsBlock({
               <th className={TH}>Domain</th>
               <th className={TH}>Host</th>
               <th className={TH}>Type</th>
+              <th className={TH}>Priority</th>
               <th className={TH}>Value</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border-base text-[13px]">
-            {records.map((d) => (
-              <tr key={d.domain} className="h-10 transition-colors duration-150 ease-out hover:bg-bg-muted/60">
-                <td className={`${TD} whitespace-nowrap font-mono text-text-primary`}>{d.domain}</td>
-                <td className={`${TD} font-mono text-text-secondary`}>@</td>
-                <td className={`${TD} font-mono text-text-secondary`}>TXT</td>
-                <td className={`${TD} select-all break-all font-mono text-text-secondary`}>{d.verificationToken}</td>
+            {records.map((r) => (
+              <tr
+                key={`${r.domain}|${r.type}|${r.host}`}
+                className="h-10 transition-colors duration-150 ease-out hover:bg-bg-muted/60"
+              >
+                <td className={`${TD} whitespace-nowrap font-mono text-text-primary`}>{r.domain}</td>
+                <td className={`${TD} font-mono text-text-secondary`}>{r.host}</td>
+                <td className={`${TD} font-mono text-text-secondary`}>{r.type}</td>
+                <td className={`${TD} font-mono tabular-nums text-text-secondary`}>{r.priority ?? ""}</td>
+                <td className={`${TD} select-all break-all font-mono text-text-secondary`}>{r.value}</td>
               </tr>
             ))}
           </tbody>

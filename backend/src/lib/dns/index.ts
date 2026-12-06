@@ -42,7 +42,7 @@ export async function ensureGoogleVerificationTxt(
   domain: string,
   token: string,
   opts: { accountId?: string | null } = {},
-): Promise<{ ok: true; account: DnsAccountRefData; legacy?: boolean } | { ok: false; reason: "not_configured" | "no_zone" }> {
+): Promise<{ ok: true; account: DnsAccountRefData; created: boolean; legacy?: boolean } | { ok: false; reason: "not_configured" | "no_zone" }> {
   const d = normName(domain);
   const value = token.trim();
   if (!value) throw new DnsProviderError(`No verification token for ${d}.`, "invalid");
@@ -62,19 +62,21 @@ export async function ensureGoogleVerificationTxt(
     return { ok: false, reason: "no_zone" };
   }
   const ttl = Math.max(providerInfo(account.provider).minTtl, VERIFICATION_TTL);
-  await withDnsLock(`${account.id}:${d}`, async () => {
+  // created: this call added the record (false: it was there already)
+  const created = await withDnsLock(`${account.id}:${d}`, async () => {
     const existing = await account.adapter.listRecords(zone, { type: "TXT", name: d });
-    if (existing.some((x) => unquoteTxt(x.content) === value)) return;
+    if (existing.some((x) => unquoteTxt(x.content) === value)) return false;
     try {
       await account.adapter.createRecord(zone, { type: "TXT", name: d, content: value, ttl });
       logger.info({ domain: d, dnsAccountId: account.id }, "dns: verification TXT added");
+      return true;
     } catch (e) {
       // added meanwhile (another process, or the listing lagged): the record is there
-      if (e instanceof DnsProviderError && e.kind === "duplicate") return;
+      if (e instanceof DnsProviderError && e.kind === "duplicate") return false;
       throw e;
     }
   });
-  return { ok: true, account: dnsAccountRef(account), ...(account.legacy ? { legacy: true } : {}) };
+  return { ok: true, account: dnsAccountRef(account), created, ...(account.legacy ? { legacy: true } : {}) };
 }
 
 /**
