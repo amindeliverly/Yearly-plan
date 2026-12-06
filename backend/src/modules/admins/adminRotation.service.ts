@@ -15,7 +15,7 @@ import {
   operatorOnSubdomain,
 } from "./poolOperator.js";
 import { generateVerificationToken, verifyDomain } from "../orders/domainVerify.service.js";
-import { ensureGoogleVerificationTxt, isCloudflareConfigured } from "../../lib/cloudflare.js";
+import { ensureGoogleVerificationTxt, isDnsConfigured } from "../../lib/dns/index.js";
 
 interface Actor {
   actorId?: string;
@@ -397,14 +397,15 @@ export async function purgeDomainUsers(
 }
 
 /**
- * Add the sub-domain to the workspace + publish a live Cloudflare verification
- * TXT + prove ownership (idempotent). "no_cloudflare" means DNS automation is not
- * configured so the record can't be published automatically.
+ * Add the sub-domain to the workspace + publish a live verification TXT through the DNS
+ * account that holds the System Domain's zone + prove ownership (idempotent). "no_dns"
+ * means no DNS account is set up (Settings → DNS accounts), so the record can't be
+ * published automatically; "no_zone" that none of them holds the zone.
  */
 export async function ensureSubdomainAddedAndTxt(
   admin: AdminRow,
   sub: string,
-): Promise<"ready" | "no_cloudflare" | "no_zone"> {
+): Promise<"ready" | "no_dns" | "no_zone"> {
   const cust = admin.customerId ?? "my_customer";
   await callGoogleApi(admin.impersonationEmail, async ({ directory }) =>
     directory.domains.insert({ customer: cust, requestBody: { domainName: sub } }),
@@ -416,11 +417,12 @@ export async function ensureSubdomainAddedAndTxt(
     }
   });
 
-  if (!(await isCloudflareConfigured())) return "no_cloudflare";
+  if (!(await isDnsConfigured())) return "no_dns";
   const token = await generateVerificationToken(admin.impersonationEmail, sub);
-  // false = the system domain's zone isn't in our Cloudflare account; without the
+  // not ok = the system domain's zone is in none of our DNS accounts; without the
   // record the sub-domain never verifies, so stop here instead of waiting forever.
-  if (!(await ensureGoogleVerificationTxt(sub, token))) return "no_zone";
+  const txt = await ensureGoogleVerificationTxt(sub, token);
+  if (!txt.ok) return txt.reason === "not_configured" ? "no_dns" : "no_zone";
   await verifyDomain(admin.impersonationEmail, sub).catch(() => {});
   return "ready";
 }

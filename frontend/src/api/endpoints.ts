@@ -19,6 +19,8 @@ import type {
   ListResult,
   OrderProgress,
   OrderRow,
+  CreateOrderInput,
+  OrderProjectRef,
   ProjectRow,
   ProjectDetail,
   ProvisioningJob,
@@ -28,6 +30,12 @@ import type {
   StaffRole,
   StaffUser,
   SystemDomain,
+  DnsAccount,
+  DnsAccountInput,
+  DnsAccountList,
+  DnsAccountPatch,
+  DnsLookupResult,
+  DnsProviderInfo,
   Subscription,
   MigrationRunSummary,
   MigrationRunDetail,
@@ -289,6 +297,21 @@ export const systemDomains = {
     api.delete<{ ok: boolean }>(`/api/system-domains/${id}`).then((r) => r.data),
 };
 
+export const dnsAccounts = {
+  providers: () => api.get<DnsProviderInfo[]>("/api/dns-accounts/providers").then((r) => r.data),
+  list: () => api.get<DnsAccountList>("/api/dns-accounts").then((r) => r.data),
+  /** The key is tested with the provider first; a failed test is a 400 with the reason. */
+  create: (data: DnsAccountInput) => api.post<DnsAccount>("/api/dns-accounts", data).then((r) => r.data),
+  update: (id: string, data: DnsAccountPatch) =>
+    api.patch<DnsAccount>(`/api/dns-accounts/${id}`, data).then((r) => r.data),
+  test: (id: string) => api.post<DnsAccount>(`/api/dns-accounts/${id}/test`).then((r) => r.data),
+  /** 409 while order domains that are not cancelled use it: disable it instead. */
+  remove: (id: string) => api.delete<{ ok: boolean }>(`/api/dns-accounts/${id}`).then((r) => r.data),
+  /** Which accounts hold a domain's zone (asks every active account). */
+  lookup: (domain: string) =>
+    api.post<DnsLookupResult>("/api/dns-accounts/lookup", { domain }).then((r) => r.data),
+};
+
 export const settings = {
   get: () => api.get<Record<string, string>>("/api/settings").then((r) => r.data),
   update: (data: {
@@ -467,7 +490,8 @@ export const orders = {
    */
   progress: (id: string) =>
     api.get<OrderProgress>(`/api/orders/${id}/progress`).then((r) => r.data),
-  create: (data: Record<string, unknown>) =>
+  /** 400 when a DNS account it names is gone or disabled; 409 when the project holds another client's domain */
+  create: (data: CreateOrderInput) =>
     api.post<{ order: OrderRow; jobId: string }>("/api/orders", data).then((r) => r.data),
   search: (domains: string[]) =>
     api.post<DomainSearchResult[]>("/api/orders/search", { domains }).then((r) => r.data),
@@ -531,6 +555,8 @@ export const orders = {
           currency: string;
           paymentMethod: "stripe" | "manual";
           platform: string | null;
+          /** absent from an older API */
+          project?: OrderProjectRef | null;
         } | null;
       }>(`/api/orders/latest-for-client/${clientId}`)
       .then((r) => r.data),

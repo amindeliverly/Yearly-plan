@@ -20,6 +20,7 @@ import {
 import { writeAudit } from "../audit/audit.service.js";
 import { prisma } from "../../lib/database.js";
 import { NotFoundError } from "../../lib/errors.js";
+import { LEGACY_SETTINGS_ACCOUNT_ID } from "../../lib/dns/accounts.js";
 
 const userInputSchema = z.object({
   emailPrefix: z.string().min(1).regex(/^[a-z0-9._-]+$/i, "Invalid email prefix"),
@@ -27,13 +28,22 @@ const userInputSchema = z.object({
   password: z.string().min(8).optional(),
 });
 
+// A DnsAccount id: a uuid, or the fixed id of the account imported from the old Settings key.
+const dnsAccountIdSchema = z
+  .string()
+  .refine((v) => v === LEGACY_SETTINGS_ACCOUNT_ID || z.string().uuid().safeParse(v).success, {
+    message: "Not a DNS account id",
+  });
+
 const domainInputSchema = z.object({
   domain: z.string().min(3),
   users: z.array(userInputSchema).min(1),
   adminAccountId: z.string().uuid().optional(),
+  // null or absent: the order's DNS account
+  dnsAccountId: dnsAccountIdSchema.nullable().optional(),
 });
 
-const createOrderSchema = z.object({
+export const createOrderSchema = z.object({
   clientId: z.string().uuid().optional(),
   newClient: z
     .object({
@@ -56,6 +66,11 @@ const createOrderSchema = z.object({
   groupName: z.string().optional(),
   groupLink: z.string().optional(),
   dealClosedById: z.string().uuid().optional(),
+  // found or created by name (empty = none); the pools the order takes are stamped with it
+  projectName: z.string().trim().max(120).optional(),
+
+  // DNS account for the verification records (null or absent = auto-detect per domain)
+  dnsAccountId: dnsAccountIdSchema.nullable().optional(),
 
   // Billing
   paymentMethod: z.enum(["stripe", "manual"]).optional(),
@@ -78,6 +93,8 @@ export async function createOrderController(req: Request, res: Response): Promis
     payload: {
       domains: data.domains.length,
       seats: data.domains.reduce((s, d) => s + d.users.length, 0),
+      ...(data.projectName ? { projectName: data.projectName } : {}),
+      ...(data.dnsAccountId ? { dnsAccountId: data.dnsAccountId } : {}),
     },
     ip: req.ip,
   });

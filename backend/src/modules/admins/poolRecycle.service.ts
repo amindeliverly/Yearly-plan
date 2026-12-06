@@ -2,7 +2,7 @@ import type { AdminAccount } from "@prisma/client";
 import { prisma } from "../../lib/database.js";
 import { callGoogleApi, forgetGoogleClient } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
-import { checkZone } from "../../lib/cloudflare.js";
+import { checkZone, describeAccount, type ZoneCheck } from "../../lib/dns/index.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { syncAdminLicense } from "../licenses/license.service.js";
 import { USERS_SETTLING_MAX_MS } from "../migrations/migrationKinds.js";
@@ -184,7 +184,7 @@ export type RecycleSubdomainPick =
  * The sub-domain a recycle of `admin`'s workspace uses: a sub-domain of ours already in
  * the workspace (the primary one first, then a verified one), else a new one from an
  * active System Domain (resolveSystemSubdomain). A sub-domain that still has to be
- * verified needs its DNS zone live in the Cloudflare account saved in Settings. Reads
+ * verified needs its DNS zone live in one of our DNS accounts (Settings → DNS accounts). Reads
  * the workspace's domains acting as the pool's admin: a Google failure is thrown (the
  * caller says plainly when Google refused that account).
  */
@@ -201,7 +201,7 @@ export async function pickRecycleSubdomain(admin: AdminAccount): Promise<Recycle
     if (zone.state !== "active") {
       return {
         ok: false,
-        reason: `The recycle would reuse ${reuse.domain}, our sub-domain already in this workspace, but it is not verified and its DNS zone is not live in the Cloudflare account saved in Settings (${zone.state}). Fix that first; nothing was deleted.`,
+        reason: `The recycle would reuse ${reuse.domain}, our sub-domain already in this workspace, but it is not verified and ${zoneNotLive(zone)}. Fix that first; nothing was deleted.`,
       };
     }
     return { ok: true, sub: reuse.domain, inWorkspace: true, verified: false, primary: reuse.isPrimary };
@@ -211,17 +211,33 @@ export async function pickRecycleSubdomain(admin: AdminAccount): Promise<Recycle
     return {
       ok: false,
       reason:
-        "The recycle needs a sub-domain of ours to become this workspace's primary domain, and there is no active System Domain whose DNS zone is live in the Cloudflare account saved in Settings. Add one first; nothing was deleted.",
+        "The recycle needs a sub-domain of ours to become this workspace's primary domain, and there is no active System Domain whose DNS zone is live in one of our DNS accounts (Settings → DNS accounts). Add one first; nothing was deleted.",
     };
   }
   const zone = await checkZone(sub);
   if (zone.state !== "active") {
     return {
       ok: false,
-      reason: `The recycle needs ${sub}, but its DNS zone is not live in the Cloudflare account saved in Settings (${zone.state}). Fix that first; nothing was deleted.`,
+      reason: `The recycle needs ${sub}, but ${zoneNotLive(zone)}. Fix that first; nothing was deleted.`,
     };
   }
   return { ok: true, sub, inWorkspace: false, verified: false, primary: false };
+}
+
+/** Why a zone the recycle needs is not live, in a few words for staff. */
+function zoneNotLive(zone: ZoneCheck): string {
+  switch (zone.state) {
+    case "pending":
+      return `its DNS zone ${zone.zoneName} in ${describeAccount(zone.account)} is not live yet (${zone.zoneStatus})`;
+    case "missing":
+      return "its DNS zone is in none of our DNS accounts (Settings → DNS accounts)";
+    case "not_configured":
+      return "no DNS account is set up (Settings → DNS accounts)";
+    case "error":
+      return `its DNS zone could not be checked (${zone.error})`;
+    default:
+      return `its DNS zone is not live (${zone.state})`;
+  }
 }
 
 // ── prepare ─────────────────────────────────────────────────────────────────
@@ -233,13 +249,13 @@ export async function recyclePrepare(admin: AdminAccount, sub: string): Promise<
     return { status: "done", message: `${sub} is already in the workspace and verified` };
   }
   const r = await ensureSubdomainAddedAndTxt(admin, sub);
-  if (r === "no_cloudflare") {
-    return { status: "failed", message: "Cloudflare DNS not configured — cannot publish verification TXT" };
+  if (r === "no_dns") {
+    return { status: "failed", message: "No DNS account is set up (Settings → DNS accounts), so the verification TXT can't be published" };
   }
   if (r === "no_zone") {
     return {
       status: "failed",
-      message: `The DNS zone for ${sub} is not in the Cloudflare account saved in Settings — cannot publish verification TXT`,
+      message: `The DNS zone for ${sub} is in none of our DNS accounts (Settings → DNS accounts), so the verification TXT can't be published`,
     };
   }
   return { status: "done", message: `${sub} added + verification TXT live` };

@@ -1,11 +1,11 @@
-import express, { type ErrorRequestHandler } from "express";
+import express, { type ErrorRequestHandler, type RequestHandler } from "express";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import pinoHttp from "pino-http";
 import { ZodError } from "zod";
 import { config, corsOrigins } from "./lib/config.js";
-import { logger } from "./lib/logger.js";
+import { logger, redactSecrets } from "./lib/logger.js";
 import { AppError } from "./lib/errors.js";
 import { isJobPoll, isOrderProgressPoll } from "./lib/consoleJobs.js";
 
@@ -21,6 +21,7 @@ import { auditRouter } from "./modules/audit/audit.routes.js";
 import { orderRouter } from "./modules/orders/order.routes.js";
 import { projectsRouter } from "./modules/projects/projects.routes.js";
 import { systemDomainsRouter } from "./modules/systemDomains/systemDomain.routes.js";
+import { dnsAccountsRouter } from "./modules/dnsAccounts/dnsAccount.routes.js";
 import { settingsRouter } from "./modules/settings/settings.routes.js";
 import { migrationsRouter } from "./modules/migrations/migration.routes.js";
 import { proxiesRouter } from "./modules/proxies/proxy.routes.js";
@@ -79,6 +80,17 @@ export function createApp() {
     skip: (req) => isOrderProgressPoll(req.method, req.originalUrl),
   });
 
+  // DNS accounts: writes share the write budget; reads only count toward the global
+  // limit. A lookup asks every account's provider, so it has a budget of its own: New
+  // Order's "Check DNS" asks up to 50 domains in a row, and must not use up the write
+  // budget the order itself needs a moment later.
+  const dnsLookupLimiter = rateLimit({ windowMs: 60 * 1000, max: 60 });
+  const dnsAccountsLimiter: RequestHandler = (req, res, next) => {
+    if (req.method === "GET") return next();
+    if (req.method === "POST" && req.path === "/lookup") return dnsLookupLimiter(req, res, next);
+    return writeLimiter(req, res, next);
+  };
+
   app.get("/healthz", (_req, res) => {
     res.json({ status: "ok", env: config.NODE_ENV });
   });
@@ -99,6 +111,7 @@ export function createApp() {
   app.use("/api/notifications", notificationRouter);
   app.use("/api/audit", auditRouter);
   app.use("/api/system-domains", writeLimiter, systemDomainsRouter);
+  app.use("/api/dns-accounts", dnsAccountsLimiter, dnsAccountsRouter);
   app.use("/api/settings", writeLimiter, settingsRouter);
   app.use("/api/migrations", migrationsRouter);
   app.use("/api/proxies", writeLimiter, proxiesRouter);
@@ -128,7 +141,8 @@ export function createApp() {
       });
       return;
     }
-    logger.error({ err, url: req.url, body: req.body }, "unhandled error");
+    // bodies can carry passwords and DNS account keys: never logged as sent
+    logger.error({ err, url: req.url, body: redactSecrets(req.body) }, "unhandled error");
     const errAny = err as { message?: string; code?: string; meta?: unknown };
     if (config.NODE_ENV === "development") {
       res.status(500).json({

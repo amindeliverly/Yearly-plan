@@ -13,6 +13,7 @@ import DomainHealth from "./pages/DomainHealth";
 import Staff from "./pages/Staff";
 import Permissions from "./pages/Permissions";
 import SystemDomains from "./pages/SystemDomains";
+import DnsAccounts from "./pages/DnsAccounts";
 import Settings from "./pages/Settings";
 import Employees from "./pages/Employees";
 import BillingDashboard from "./pages/BillingDashboard";
@@ -60,6 +61,10 @@ export default function App() {
           <Route
             path="system-domains"
             element={<RequireRole min="admin"><SystemDomains /></RequireRole>}
+          />
+          <Route
+            path="dns-accounts"
+            element={<RequireRole min="support"><DnsAccounts /></RequireRole>}
           />
           <Route
             path="settings"

@@ -1,14 +1,27 @@
-import { memo, useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import Papa from "papaparse";
-import { admins, billing, clients, employees, orders } from "../api/endpoints";
-import type { AccessStatus, ManualPaymentGateway, PaymentMethod, PoolCandidate } from "../api/types";
+import { admins, billing, clients, dnsAccounts, employees, orders, projects } from "../api/endpoints";
+import type {
+  AccessStatus,
+  DnsAccount,
+  DnsAccountList,
+  DnsLookupResult,
+  DnsProviderInfo,
+  DnsProviderKind,
+  ManualPaymentGateway,
+  PaymentMethod,
+  PoolCandidate,
+} from "../api/types";
 import Chip from "../components/Chip";
+import DnsAccountForm from "../components/DnsAccountForm";
 import PageHeader from "../components/PageHeader";
 import SeatSlots, { ourAdminSeat } from "../components/SeatSlots";
 import StatusDot from "../components/StatusDot";
+import { usePermission } from "../hooks/usePermission";
+import { apiErrorMessage } from "../lib/apiError";
 import { formatPrice, plural } from "../lib/format";
 
 interface UserDraft {
@@ -23,7 +36,10 @@ interface DetectMatch {
 }
 interface DomainDraft {
   domain: string;
+  /** "" = auto-pick */
   adminAccountId: string;
+  /** "" or absent = the order's DNS account */
+  dnsAccountId?: string;
   detectInfo?: {
     matches: DetectMatch[];
     errors: number;
@@ -116,6 +132,23 @@ function poolLabel(c: PoolCandidate): string {
 
 const CARD = "rounded-xl border border-border-base bg-bg-surface p-5";
 
+/** Check DNS asks every account about each domain, one domain at a time: at most this many. */
+const DNS_CHECK_CAP = 50;
+
+interface DnsCheckEntry {
+  domain: string;
+  result?: DnsLookupResult;
+  error?: string;
+}
+
+interface DnsCheckState {
+  running: boolean;
+  total: number;
+  /** domains over the cap, not asked about */
+  skipped: number;
+  results: DnsCheckEntry[];
+}
+
 /** One side of a two-way choice: the chosen side takes the selection tint, never a solid fill. */
 function choiceClass(selected: boolean): string {
   return selected
@@ -192,7 +225,9 @@ type PoolPlanEntry =
   /** the chosen pool already takes another domain of this order (`byDomain`, "" while unnamed) */
   | { kind: "taken"; poolId: string; byDomain: string }
   /** the chosen pool is not active */
-  | { kind: "inactive"; poolId: string };
+  | { kind: "inactive"; poolId: string }
+  /** the client already runs this domain: the server keeps it in that pool (`poolName`) */
+  | { kind: "pinned"; poolName: string };
 
 /**
  * Mirror of the server's pool assignment (createOrder): chosen pools first, then
@@ -244,7 +279,8 @@ function planPools(
   const autoDomains = domains
     .map((d, i) => ({ i, domain: d.domain, seats: d.seats, auto: !d.adminAccountId }))
     .filter((d) => d.auto)
-    .sort((a, b) => b.seats - a.seats);
+    // a row not named yet takes what is left, so it never holds a pool a named domain needs
+    .sort((a, b) => b.seats - a.seats || Number(a.domain === "") - Number(b.domain === ""));
   for (const { i, domain, seats } of autoDomains) {
     const pick = candidates
       .filter((c) => c.eligible && !c.sameClient && !takenBy.has(c.id) && c.freeLicenses >= seats)
@@ -261,91 +297,494 @@ function planPools(
   return out;
 }
 
-interface PoolSelectProps {
-  index: number;
-  value: string;
-  onPick: (index: number, adminAccountId: string) => void;
-  className: string;
-  eligible: PoolCandidate[];
-  /** the pools domains of this order picked: pool id → the first domain row that picked it */
-  picks: ReadonlyMap<string, number>;
-  candidateById: Map<string, PoolCandidate>;
-  /** <optgroup>s of pools that can't take this client, built once and shared by every select */
-  unavailableOptions: ReactNode;
-  showUnavailable: boolean;
+/**
+ * planPools for the domains the client does not run yet. A domain it already runs
+ * (`pinned`: domain → its pool) stays in that pool on the server and takes no other.
+ */
+function planWithPins(
+  domains: Array<{ domain: string; adminAccountId?: string; users: unknown[] }>,
+  candidates: PoolCandidate[],
+  pinned: ReadonlyMap<string, string>,
+): PoolPlanEntry[] {
+  const open = domains.map((d, i) => ({ d, i })).filter(({ d }) => !pinned.has(d.domain));
+  const plan = planPools(
+    open.map(({ d }) => ({ domain: d.domain, adminAccountId: d.adminAccountId, seats: d.users.length })),
+    candidates,
+  );
+  const out: PoolPlanEntry[] = domains.map((d) => ({ kind: "pinned", poolName: pinned.get(d.domain) ?? "" }));
+  open.forEach(({ i }, k) => {
+    out[i] = plan[k]!;
+  });
+  return out;
+}
+
+/** A pool's seats: the slots and "{free} free". */
+function PoolSeats({ c }: { c: PoolCandidate }) {
+  const used = c.totalLicenses - c.freeLicenses;
+  return (
+    <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-caption tabular-nums text-text-secondary">
+      <SeatSlots used={used} total={c.totalLicenses} ours={ourAdminSeat(used, c.workspaceUserCount)} />
+      {c.freeLicenses.toLocaleString()} free
+    </span>
+  );
+}
+
+function AccessDot({ status }: { status: AccessStatus | null }) {
+  if (!status) return <StatusDot tone="neutral">Not checked</StatusDot>;
+  const tone = status === "ok" ? "success" : status === "error" ? "warning" : "danger";
+  return <StatusDot tone={tone}>{ACCESS_LABEL[status]}</StatusDot>;
+}
+
+/** "Our Cloudflare · Cloudflare", or the label alone when it already names the provider. */
+function dnsAccountText(a: { label: string; providerLabel: string }): string {
+  return a.label.toLowerCase().includes(a.providerLabel.toLowerCase()) ? a.label : `${a.label} · ${a.providerLabel}`;
+}
+
+/** DNS accounts grouped by provider for a <select>: our accounts and this client's keys. */
+function DnsAccountOptions({ accounts }: { accounts: DnsAccount[] }) {
+  const groups = new Map<string, DnsAccount[]>();
+  for (const a of accounts) {
+    const list = groups.get(a.providerLabel);
+    if (list) list.push(a);
+    else groups.set(a.providerLabel, [a]);
+  }
+  return (
+    <>
+      {[...groups.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([label, items]) => (
+          <optgroup key={label} label={label}>
+            {items.map((a) => (
+              <option key={a.id} value={a.id}>
+                {`${a.label}${a.clientId ? " · client's key" : ""}${a.isDefault ? " · default" : ""}`}
+              </option>
+            ))}
+          </optgroup>
+        ))}
+    </>
+  );
+}
+
+/** A quiet panel over a neutral scrim, with a header and a scrolling body (as on Admin pools). */
+function Modal({
+  title,
+  subtitle,
+  onClose,
+  width = "max-w-2xl",
+  footer,
+  children,
+}: {
+  title: string;
+  subtitle?: ReactNode;
+  onClose: () => void;
+  width?: string;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  // Escape closes, as the close button does.
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close.current();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-text-primary/40 p-4">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        className={`flex max-h-[90vh] w-full ${width} flex-col rounded-xl bg-bg-surface shadow-[0_8px_24px_rgba(0,0,0,0.06)]`}
+      >
+        <div className="flex items-start gap-4 border-b border-border-base px-6 pb-4 pt-6">
+          <div className="min-w-0 flex-1">
+            <h2 id={titleId} className="break-words text-h3 text-text-primary">
+              {title}
+            </h2>
+            {subtitle && <p className="mt-1 text-body text-text-secondary">{subtitle}</p>}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            title="Close"
+            aria-label="Close"
+            className="-mr-1 rounded-lg p-1 text-text-muted transition-colors duration-150 ease-out hover:bg-bg-muted hover:text-text-primary"
+          >
+            <span className="material-symbols-outlined">close</span>
+          </button>
+        </div>
+        <div className="flex flex-col gap-5 overflow-y-auto px-6 py-5">{children}</div>
+        {footer && (
+          <div className="flex items-center justify-end gap-2 border-t border-border-base px-6 py-4">{footer}</div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Rows the pool popup draws at most (there can be ~1,600 active pools); search narrows them. */
+const POPUP_ROW_CAP = 200;
+
+/** One pool in the popup: a radio row with its access, seats and project. */
+function PoolOption({
+  c,
+  checked,
+  disabled,
+  note,
+  hasDomain,
+  onPick,
+}: {
+  c: PoolCandidate;
+  checked: boolean;
+  disabled: boolean;
+  note?: string;
+  hasDomain: boolean;
+  onPick: () => void;
+}) {
+  return (
+    <label
+      className={`flex items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150 ease-out ${
+        checked ? "border-brand-primary bg-brand-soft" : "border-border-base"
+      } ${disabled ? "cursor-not-allowed" : "cursor-pointer hover:bg-bg-app"}`}
+    >
+      <input
+        type="radio"
+        name="pool-choice"
+        className="mt-0.5 h-4 w-4 shrink-0 accent-brand-primary"
+        checked={checked}
+        disabled={disabled}
+        onChange={onPick}
+      />
+      <span className="min-w-0 flex-1">
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+          <span className={`truncate text-body ${disabled ? "text-text-secondary" : "text-text-primary"}`}>
+            {c.displayName}
+          </span>
+          <span className="truncate font-mono text-caption text-text-muted">{c.domain}</span>
+        </span>
+        <span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          <AccessDot status={c.accessStatus} />
+          <PoolSeats c={c} />
+          {c.projectName && (
+            <span className="truncate text-caption text-text-secondary" title={c.projectName}>
+              Project {c.projectName}
+            </span>
+          )}
+          {c.sameClient && <Chip>This client's pool</Chip>}
+          {hasDomain && <Chip>Has this domain</Chip>}
+        </span>
+        {note && <span className="mt-1 block break-words text-caption text-text-muted">{note}</span>}
+      </span>
+    </label>
+  );
+}
+
+interface DomainSetupProps {
+  /** the domain, or "Domain 3" while it has no name */
+  title: string;
+  seats: number;
+  poolId: string;
+  dnsAccountId: string;
+  candidates: PoolCandidate[];
   loading: boolean;
+  /** pools other domains of this order picked: pool id → that domain */
+  takenBy: ReadonlyMap<string, string>;
+  /** the pool auto-pick would likely use for this domain */
+  autoPool?: PoolCandidate;
   detectMatches?: DetectMatch[];
+  /** set when the client already runs this domain: the server keeps it in that pool */
+  pinnedPool?: string;
+  showUnavailable: boolean;
+  onShowUnavailable: (v: boolean) => void;
+  dnsAccounts: DnsAccount[];
+  /** what "Same as order" means now */
+  orderDnsLabel: string;
+  onApply: (poolId: string, dnsAccountId: string) => void;
+  onClose: () => void;
 }
 
 /**
- * Pool picker for one domain: auto-pick, the pools that can take this client, and on
- * request the rest (disabled). Each domain takes a pool of its own, so a pool another
- * domain of this order picked is not offered here.
+ * One domain's pool and DNS account. Lists the pools that can take this client (each
+ * domain takes a pool of its own, so one another domain of this order picked is not
+ * offered), and on request the rest with why they can't.
  */
-const PoolSelect = memo(function PoolSelect({
-  index,
-  value,
-  onPick,
-  className,
-  eligible,
-  picks,
-  candidateById,
-  unavailableOptions,
-  showUnavailable,
-  loading,
-  detectMatches,
-}: PoolSelectProps) {
-  const found = new Set(detectMatches?.map((m) => m.adminId));
-  const takenElsewhere = (id: string) => {
-    const by = picks.get(id);
-    return by !== undefined && by !== index;
+function DomainSetupModal(p: DomainSetupProps) {
+  const [pool, setPool] = useState(p.poolId);
+  const [dnsId, setDnsId] = useState(p.dnsAccountId);
+  const [q, setQ] = useState("");
+
+  const needle = q.trim().toLowerCase();
+  const matches = (c: PoolCandidate) =>
+    !needle ||
+    c.displayName.toLowerCase().includes(needle) ||
+    c.domain.toLowerCase().includes(needle) ||
+    (c.projectName ?? "").toLowerCase().includes(needle);
+  const found = new Set(p.detectMatches?.map((m) => m.adminId));
+  const eligible = p.candidates.filter((c) => c.eligible && matches(c));
+  const unavailable = p.showUnavailable ? p.candidates.filter((c) => !c.eligible && matches(c)) : [];
+  const room = Math.max(0, POPUP_ROW_CAP - eligible.length);
+  const shownUnavailable = unavailable.slice(0, room);
+  const unavailableTotal = p.candidates.filter((c) => !c.eligible).length;
+  const chosen = pool ? p.candidates.find((c) => c.id === pool) : undefined;
+  // A pick the list does not show (hidden as unavailable, filtered out, or no longer active) stays named.
+  const pickListed = !!chosen && (chosen.eligible ? eligible.includes(chosen) : shownUnavailable.includes(chosen));
+  const knownDns = new Set(p.dnsAccounts.map((a) => a.id));
+
+  const eligibleNote = (c: PoolCandidate): { disabled: boolean; note?: string } => {
+    const by = p.takenBy.get(c.id);
+    if (by !== undefined) return { disabled: true, note: `Taken by ${by || "another domain"} in this order` };
+    if (c.freeLicenses < p.seats) {
+      return { disabled: true, note: `${plural(c.freeLicenses, "free seat")}, this domain needs ${p.seats.toLocaleString()}` };
+    }
+    return { disabled: false };
   };
-  const offered = eligible.filter((c) => !takenElsewhere(c.id));
-  const selected = value ? candidateById.get(value) : undefined;
-  // Keep the current pick visible when it isn't listed: a pool another domain took
-  // first, an unavailable pool while those are hidden (e.g. set by Detect), or a pool
-  // that is no longer active.
-  const taken = !!value && takenElsewhere(value);
-  const listed = !!selected && (selected.eligible ? !taken : showUnavailable);
-  const pickHidden = !!value && !listed;
-  let hiddenLabel = "";
-  if (pickHidden) {
-    const detected = detectMatches?.find((m) => m.adminId === value)?.displayName ?? "Chosen pool";
-    hiddenLabel = selected
-      ? `${poolLabel(selected)} · ${selected.eligible && taken ? "taken by another domain of this order" : reasonDetail(selected.reason)}`
-      : loading
-        ? detected
-        : `${detected} (not active)`;
-  }
+
   return (
-    <select
-      className={className}
-      aria-label="Admin pool"
-      // the whole text of the pick, which a narrow select cuts off (a long name or reason)
-      title={pickHidden ? hiddenLabel : selected ? poolLabel(selected) : undefined}
-      value={value}
-      onChange={(e) => onPick(index, e.target.value)}
+    <Modal
+      title={p.title}
+      subtitle={`${plural(p.seats, "user")} · its pool and DNS account`}
+      onClose={p.onClose}
+      footer={
+        <>
+          <button type="button" className="btn-secondary" onClick={p.onClose}>
+            Cancel
+          </button>
+          <button type="button" className="btn-primary" onClick={() => p.onApply(pool, dnsId)}>
+            Apply
+          </button>
+        </>
+      }
     >
-      <option value="">Auto-pick a pool</option>
-      {loading && <option disabled>Loading pools…</option>}
-      {offered.length > 0 && (
-        <optgroup label={`Can take this client (${offered.length.toLocaleString()})`}>
-          {offered.map((c) => (
-            <option key={c.id} value={c.id}>
-              {`${poolLabel(c)}${c.sameClient ? " · this client's pool" : ""}${found.has(c.id) ? " · has this domain" : ""}`}
+      {p.pinnedPool && (
+        <div className="flex gap-2 rounded-lg bg-bg-app px-3 py-2.5 text-caption text-text-secondary">
+          <span className="material-symbols-outlined shrink-0 text-[16px] text-text-muted">info</span>
+          <span>
+            This client already runs this domain in {p.pinnedPool}, so its new users go there. Leave it on auto-pick: another
+            pool picked here is refused.
+          </span>
+        </div>
+      )}
+
+      <div className="flex flex-col gap-2">
+        <SubHead>Admin pool</SubHead>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <input
+            className="input min-w-0 flex-1"
+            aria-label="Search pools"
+            placeholder="Search pools by name, domain or project"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+          />
+          <label className="flex items-center gap-2 text-caption text-text-secondary">
+            <input
+              type="checkbox"
+              className="h-4 w-4 accent-brand-primary"
+              checked={p.showUnavailable}
+              disabled={unavailableTotal === 0}
+              onChange={(e) => p.onShowUnavailable(e.target.checked)}
+            />
+            Show unavailable ({unavailableTotal.toLocaleString()})
+          </label>
+        </div>
+
+        <label
+          className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3 py-2.5 transition-colors duration-150 ease-out hover:bg-bg-app ${
+            pool === "" ? "border-brand-primary bg-brand-soft" : "border-border-base"
+          }`}
+        >
+          <input
+            type="radio"
+            name="pool-choice"
+            className="mt-0.5 h-4 w-4 shrink-0 accent-brand-primary"
+            checked={pool === ""}
+            onChange={() => setPool("")}
+          />
+          <span className="min-w-0 flex-1">
+            <span className="block text-body text-text-primary">Auto-pick</span>
+            <span className="mt-0.5 block text-caption text-text-muted">
+              {p.pinnedPool
+                ? `Goes to ${p.pinnedPool}, where the client already runs it`
+                : p.autoPool
+                  ? `Likely ${p.autoPool.displayName} · ${p.autoPool.domain}, the tightest empty pool that fits`
+                  : p.loading
+                    ? "Loading pools…"
+                    : "No pool left for this domain: the order is refused until one is free"}
+            </span>
+          </span>
+        </label>
+
+        {chosen === undefined && pool !== "" && (
+          <p className="text-caption text-status-warning-text">
+            The chosen pool is no longer active. Pick another pool or use auto-pick.
+          </p>
+        )}
+        {chosen && !pickListed && (
+          <PoolOption
+            c={chosen}
+            checked
+            disabled={false}
+            note={chosen.eligible ? "Current pick" : `Current pick, which can't take this client: ${reasonDetail(chosen.reason)}`}
+            hasDomain={found.has(chosen.id)}
+            onPick={() => setPool(chosen.id)}
+          />
+        )}
+
+        <p className="mt-2 text-caption text-text-muted">
+          Can take this client <span className="tabular-nums">{eligible.length.toLocaleString()}</span>
+        </p>
+        {eligible.length === 0 && !p.loading && (
+          <p className="text-caption text-text-secondary">
+            {needle ? "No pool that can take this client matches the search." : "No pool can take this client right now."}
+          </p>
+        )}
+        {eligible.map((c) => {
+          const { disabled, note } = eligibleNote(c);
+          return (
+            <PoolOption
+              key={c.id}
+              c={c}
+              checked={pool === c.id}
+              disabled={disabled}
+              note={note}
+              hasDomain={found.has(c.id)}
+              onPick={() => setPool(c.id)}
+            />
+          );
+        })}
+
+        {p.showUnavailable && unavailable.length > 0 && (
+          <>
+            <p className="mt-2 text-caption text-text-muted">
+              Can't take this client <span className="tabular-nums">{unavailable.length.toLocaleString()}</span>
+            </p>
+            {shownUnavailable.map((c) => (
+              <PoolOption
+                key={c.id}
+                c={c}
+                checked={pool === c.id}
+                disabled
+                note={`${unavailableGroup(c)}: ${reasonDetail(c.reason)}`}
+                hasDomain={found.has(c.id)}
+                onPick={() => undefined}
+              />
+            ))}
+            {unavailable.length > shownUnavailable.length && (
+              <p className="text-caption text-text-muted">
+                Showing {shownUnavailable.length.toLocaleString()} of {unavailable.length.toLocaleString()}. Search to narrow
+                the list.
+              </p>
+            )}
+          </>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-2 border-t border-border-base pt-4">
+        <SubHead>DNS account</SubHead>
+        <select className="input" aria-label="DNS account" value={dnsId} onChange={(e) => setDnsId(e.target.value)}>
+          <option value="">Same as order ({p.orderDnsLabel})</option>
+          {dnsId && !knownDns.has(dnsId) && (
+            <option value={dnsId} disabled>
+              Chosen account (no longer offered)
             </option>
-          ))}
-        </optgroup>
-      )}
-      {pickHidden && (
-        <option value={value} disabled>
-          {hiddenLabel}
-        </option>
-      )}
-      {showUnavailable && unavailableOptions}
-    </select>
+          )}
+          <DnsAccountOptions accounts={p.dnsAccounts} />
+        </select>
+        <p className="text-caption text-text-muted">
+          The domain's Google verification record is published through this account.
+        </p>
+      </div>
+    </Modal>
   );
-});
+}
+
+/** A domain row's current choice (pool, and the DNS account when it has its own) and the button that opens the popup. */
+function DomainChoice({
+  poolId,
+  pool,
+  loading,
+  dnsLabel,
+  onOpen,
+}: {
+  poolId: string;
+  pool?: PoolCandidate;
+  loading: boolean;
+  /** the domain's own DNS account; absent = the order's */
+  dnsLabel?: string;
+  onOpen: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+      <div className="flex min-w-0 flex-col gap-0.5 text-caption">
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="text-text-muted">Pool</span>
+          {!poolId ? (
+            <span className="text-text-primary">Auto-pick</span>
+          ) : pool ? (
+            <>
+              <span className="min-w-0 truncate text-text-primary" title={poolLabel(pool)}>
+                {pool.displayName} · {pool.domain}
+              </span>
+              <PoolSeats c={pool} />
+            </>
+          ) : (
+            <span className="text-text-primary">{loading ? "Loading pools…" : "Chosen pool (not active)"}</span>
+          )}
+        </div>
+        {dnsLabel && (
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+            <span className="text-text-muted">DNS</span>
+            <span className="min-w-0 truncate text-text-primary" title={dnsLabel}>
+              {dnsLabel}
+            </span>
+          </div>
+        )}
+      </div>
+      <button type="button" className="btn-secondary" onClick={onOpen}>
+        Pool and DNS
+      </button>
+    </div>
+  );
+}
+
+/** Check DNS's answer for one domain: the account that holds its zone, or that none does. */
+function DnsCheckLine({ entry, wanted }: { entry: DnsCheckEntry; wanted?: DnsAccount }) {
+  if (entry.error || !entry.result) {
+    return (
+      <StatusDot tone="danger" className="!whitespace-normal text-status-failed-text">
+        Check failed: {entry.error ?? "no answer"}
+      </StatusDot>
+    );
+  }
+  const r = entry.result;
+  const unasked = r.errors.length > 0 ? ` · ${plural(r.errors.length, "account")} could not be asked` : "";
+  const first = r.matches[0];
+  if (!first) {
+    return (
+      <StatusDot tone="neutral" className="!whitespace-normal text-text-secondary">
+        Not found in any account{unasked}
+      </StatusDot>
+    );
+  }
+  const inWanted = !wanted || r.matches.some((m) => m.account.id === wanted.id);
+  return (
+    <>
+      <StatusDot tone={first.zoneStatus === "active" ? "success" : "warning"} className="!whitespace-normal text-text-secondary">
+        {dnsAccountText(first.account)}
+        {first.zoneName.toLowerCase() !== entry.domain.toLowerCase() && ` · zone ${first.zoneName}`}
+        {first.zoneStatus !== "active" && ` · zone ${first.zoneStatus}`}
+        {r.matches.length > 1 && ` · ${r.matches.length - 1} more`}
+        {unasked}
+      </StatusDot>
+      {wanted && !inWanted && (
+        <span className="text-caption text-status-warning-text">Not in the chosen account ({dnsAccountText(wanted)})</span>
+      )}
+    </>
+  );
+}
 
 /** What happens to one domain's pool: a warning, or the pool auto-pick will likely use. */
 function PoolNotice({
@@ -362,6 +801,13 @@ function PoolNotice({
   existingClient: boolean;
 }) {
   if (!entry) return null;
+  if (entry.kind === "pinned") {
+    return (
+      <p className="text-caption text-text-muted">
+        This client already runs this domain in {entry.poolName || "a pool"}: its new users go there.
+      </p>
+    );
+  }
   const pool = entry.kind === "no_pool" ? undefined : candidateById.get(entry.poolId);
 
   if (entry.kind === "ok") {
@@ -372,14 +818,7 @@ function PoolNotice({
         <span className="min-w-0 max-w-full truncate text-text-secondary" title={`${pool.displayName} · ${pool.domain}`}>
           {pool.displayName} · {pool.domain}
         </span>
-        <span className="inline-flex items-center gap-1.5 whitespace-nowrap tabular-nums">
-          <SeatSlots
-            used={pool.totalLicenses - pool.freeLicenses}
-            total={pool.totalLicenses}
-            ours={ourAdminSeat(pool.totalLicenses - pool.freeLicenses, pool.workspaceUserCount)}
-          />
-          {pool.freeLicenses.toLocaleString()} free
-        </span>
+        <PoolSeats c={pool} />
         {pool.sameClient && <span>· this client's pool</span>}
       </p>
     );
@@ -440,10 +879,16 @@ function PoolNotice({
 
 export default function NewOrder() {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
+  // saving a DNS key is admin-only on the server; support can still place the order
+  const { isAdmin } = usePermission();
+  const projectListId = useId();
 
   // Step 1 — Client
   const [clientMode, setClientMode] = useState<"existing" | "new">("new");
   const [clientId, setClientId] = useState("");
+  /** the selected existing client's name (the search list can change under it) */
+  const [clientName, setClientName] = useState("");
   const [clientSearch, setClientSearch] = useState("");
   const [newClient, setNewClient] = useState({ fullName: "", email: "", companyName: "", phone: "" });
 
@@ -464,7 +909,19 @@ export default function NewOrder() {
     groupName: "",
     groupLink: "",
     dealClosedById: "",
+    projectName: "",
   });
+  /** the existing client's last project, offered on the project field */
+  const [lastProject, setLastProject] = useState<string | null>(null);
+
+  // DNS: "" = auto-detect (each domain's zone is found among the saved accounts)
+  const [dnsProvider, setDnsProvider] = useState<DnsProviderKind | "">("");
+  const [dnsAccountId, setDnsAccountId] = useState("");
+  const [addKeyOpen, setAddKeyOpen] = useState(false);
+  /** keys added here before the client existed: linked to it once the order is created */
+  const [keysForNewClient, setKeysForNewClient] = useState<string[]>([]);
+  const [dnsCheck, setDnsCheck] = useState<DnsCheckState | null>(null);
+  const dnsCheckRun = useRef(0);
 
   // Step 2c — Payment method. Manual is the default: unpaid Stripe orders are
   // suspended and deleted automatically.
@@ -491,6 +948,11 @@ export default function NewOrder() {
   const [passwordMode, setPasswordMode] = useState<PasswordMode>("auto");
   const [commonPassword, setCommonPassword] = useState("");
   const [showUnavailable, setShowUnavailable] = useState(false);
+  /** the domain row whose pool and DNS popup is open */
+  const [setupIndex, setSetupIndex] = useState<number | null>(null);
+  /** domains this client already runs (found by Auto-select all): domain → its pool */
+  const [pinned, setPinned] = useState<ReadonlyMap<string, string>>(new Map());
+  const [autoSelectResult, setAutoSelectResult] = useState<{ picked: number; onAuto: number } | null>(null);
 
   // CSV mode state
   const [csvRows, setCsvRows] = useState<CsvRow[]>([]);
@@ -552,21 +1014,6 @@ export default function NewOrder() {
     };
   }, [candidateList.data]);
 
-  // Built once per candidate list and shared by every pool select (can be ~1,500 options).
-  const unavailableOptions = useMemo(
-    () =>
-      pools.unavailable.map((g) => (
-        <optgroup key={g.label} label={`${g.label} (${g.items.length.toLocaleString()})`}>
-          {g.items.map((c) => (
-            <option key={c.id} value={c.id} disabled>
-              {`${poolLabel(c)} · ${reasonDetail(c.reason)}`}
-            </option>
-          ))}
-        </optgroup>
-      )),
-    [pools],
-  );
-
   const clientList = useQuery({
     queryKey: ["clients", "for-order", clientSearch],
     queryFn: () => clients.list({ search: clientSearch, limit: 20 }),
@@ -577,6 +1024,82 @@ export default function NewOrder() {
     queryKey: ["employees", "for-order"],
     queryFn: () => employees.list({ active: true }),
   });
+
+  // Existing projects, suggested on the project field.
+  const projectList = useQuery({
+    queryKey: ["projects", "for-order"],
+    queryFn: () => projects.list(),
+    staleTime: 60_000,
+  });
+  const projectOptions = useMemo(
+    () => (projectList.data?.items ?? []).filter((p) => p.projectName !== "(Unassigned)"),
+    [projectList.data],
+  );
+  const typedProject = sales.projectName.trim();
+  const projectMatch = typedProject
+    ? projectOptions.find((p) => p.projectName.toLowerCase() === typedProject.toLowerCase())
+    : undefined;
+
+  // Saved DNS accounts and the providers they can be at.
+  const dnsProviders = useQuery({
+    queryKey: ["dns-providers"],
+    queryFn: () => dnsAccounts.providers(),
+    staleTime: 5 * 60_000,
+    retry: false,
+  });
+  const dnsAccountList = useQuery({
+    queryKey: ["dns-accounts"],
+    queryFn: () => dnsAccounts.list(),
+    retry: false,
+  });
+  const dns = useMemo(() => {
+    const all = dnsAccountList.data?.items ?? [];
+    // Our accounts and this client's own keys; another client's key is never offered.
+    const usable = all
+      .filter((a) => a.active && (!a.clientId || a.clientId === poolClientId))
+      .sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || a.label.localeCompare(b.label));
+    const labels = new Map((dnsProviders.data ?? []).map((p) => [p.kind, p.label]));
+    const providers = [...new Set(usable.map((a) => a.provider))]
+      .map((kind) => ({ kind, label: labels.get(kind) ?? usable.find((a) => a.provider === kind)!.providerLabel }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    return { usable, providers, byId: new Map(all.map((a) => [a.id, a])) };
+  }, [dnsAccountList.data, dnsProviders.data, poolClientId]);
+  const providerAccounts = useMemo(
+    () => (dnsProvider ? dns.usable.filter((a) => a.provider === dnsProvider) : []),
+    [dns, dnsProvider],
+  );
+  /** the account every domain uses unless it has its own; "" = auto-detect */
+  const orderDnsAccountId = dnsProvider ? dnsAccountId : "";
+  const orderDnsAccount = orderDnsAccountId ? dns.byId.get(orderDnsAccountId) : undefined;
+  const orderDnsLabel = orderDnsAccount ? dnsAccountText(orderDnsAccount) : "Auto-detect";
+
+  // Keep the account valid for the provider: its default when none (or one of another
+  // provider, or a key of a client no longer selected) is picked.
+  useEffect(() => {
+    if (!dnsProvider || !dnsAccountList.data) return;
+    if (providerAccounts.some((a) => a.id === dnsAccountId)) return;
+    const pick = providerAccounts.find((a) => a.isDefault) ?? providerAccounts[0];
+    if (pick) {
+      setDnsAccountId(pick.id);
+    } else {
+      setDnsProvider("");
+      setDnsAccountId("");
+    }
+  }, [dnsProvider, dnsAccountId, providerAccounts, dnsAccountList.data]);
+
+  // Another client: the domains it runs (found by Auto-select all) are not this one's.
+  useEffect(() => {
+    setPinned(new Map());
+    setAutoSelectResult(null);
+  }, [poolClientId]);
+
+  // A Check DNS still running stops when the page closes.
+  useEffect(
+    () => () => {
+      dnsCheckRun.current++;
+    },
+    [],
+  );
 
   // Whether Stripe is set up (server-wide). null = unknown (the lookup failed).
   const stripeSetup = useQuery({
@@ -605,6 +1128,7 @@ export default function NewOrder() {
       if (r.order!.platform) {
         setSales((s) => ({ ...s, platform: r.order!.platform ?? "" }));
       }
+      setLastProject(r.order!.project?.name ?? null);
     });
     return () => {
       cancelled = true;
@@ -632,9 +1156,7 @@ export default function NewOrder() {
     },
   });
 
-  // The pools staff picked, by the first domain row that picked each: every pool select
-  // leaves out the ones other rows took. Keyed on the picks alone, so typing a domain name
-  // doesn't re-render the memoized selects.
+  // The pools staff picked, by the first domain row that picked each.
   const pickKey = domainsDraft.map((d) => d.adminAccountId).join("|");
   const picks = useMemo(() => {
     const m = new Map<string, number>();
@@ -644,9 +1166,11 @@ export default function NewOrder() {
     return m;
   }, [pickKey]);
 
-  // Stable so the memoized pool selects don't re-render on unrelated edits.
-  const setPool = useCallback((di: number, adminAccountId: string) => {
-    setDomainsDraft((prev) => prev.map((x, idx) => (idx === di ? { ...x, adminAccountId } : x)));
+  const applySetup = useCallback((di: number, adminAccountId: string, domainDnsAccountId: string) => {
+    setDomainsDraft((prev) =>
+      prev.map((x, idx) => (idx === di ? { ...x, adminAccountId, dnsAccountId: domainDnsAccountId } : x)),
+    );
+    setSetupIndex(null);
   }, []);
 
   // ────────────────────────────────────────────────────────────────────
@@ -654,13 +1178,14 @@ export default function NewOrder() {
   // ────────────────────────────────────────────────────────────────────
   const builtDomains = useMemo(() => {
     if (userMode === "csv") {
-      const grouped = new Map<string, { adminAccountId: string; users: UserDraft[] }>();
-      const adminLookup = new Map(domainsDraft.map((d) => [d.domain.toLowerCase(), d.adminAccountId]));
+      const grouped = new Map<string, { adminAccountId: string; dnsAccountId: string; users: UserDraft[] }>();
+      const draftLookup = new Map(domainsDraft.map((d) => [d.domain.toLowerCase(), d]));
       for (const row of csvRows) {
         const key = row.domain.toLowerCase();
         if (!grouped.has(key)) {
           grouped.set(key, {
-            adminAccountId: adminLookup.get(key) ?? "",
+            adminAccountId: draftLookup.get(key)?.adminAccountId ?? "",
+            dnsAccountId: draftLookup.get(key)?.dnsAccountId ?? "",
             users: [],
           });
         }
@@ -673,6 +1198,7 @@ export default function NewOrder() {
       return [...grouped.entries()].map(([domain, v]) => ({
         domain: domain.toLowerCase(),
         adminAccountId: v.adminAccountId || undefined,
+        dnsAccountId: v.dnsAccountId || undefined,
         users: v.users.map((u) => ({
           emailPrefix: u.emailPrefix.toLowerCase(),
           fullName: u.fullName,
@@ -684,6 +1210,7 @@ export default function NewOrder() {
     return domainsDraft.map((d) => ({
       domain: d.domain.toLowerCase(),
       adminAccountId: d.adminAccountId || undefined,
+      dnsAccountId: d.dnsAccountId || undefined,
       users: templateUsers.map((u) => ({
         emailPrefix: u.emailPrefix.toLowerCase(),
         fullName: u.fullName,
@@ -703,18 +1230,71 @@ export default function NewOrder() {
   const totalPrice = totalSeats * (meta.costPerSeat || 0);
 
   // Where each domain's users will go (same order as builtDomains); null until pools load.
+  // A domain the client already runs stays in its pool and takes none of the others.
   const poolPlan = useMemo(
-    () =>
-      candidateList.data
-        ? planPools(
-            builtDomains.map((d) => ({ domain: d.domain, adminAccountId: d.adminAccountId, seats: d.users.length })),
-            candidateList.data,
-          )
-        : null,
-    [candidateList.data, builtDomains],
+    () => (candidateList.data ? planWithPins(builtDomains, candidateList.data, pinned) : null),
+    [candidateList.data, builtDomains, pinned],
   );
-  const poolProblems = poolPlan?.filter((p) => p.kind !== "ok").length ?? 0;
+  const poolProblems = poolPlan?.filter((p) => p.kind !== "ok" && p.kind !== "pinned").length ?? 0;
   const existingClient = clientMode === "existing" && !!clientId;
+
+  // Named domains still on auto-pick (a domain the client runs excluded), the eligible
+  // pools no staff pick holds, and the auto domains left without a pool.
+  const autoNamed = builtDomains.filter((d) => d.domain && !d.adminAccountId && !pinned.has(d.domain)).length;
+  const freeEligible = pools.eligible.filter((c) => !c.sameClient && !picks.has(c.id)).length;
+  const autoWithoutPool = poolPlan
+    ? builtDomains.filter((d, i) => d.domain && !d.adminAccountId && poolPlan[i]?.kind === "no_pool").length
+    : 0;
+  const autoPickable = poolPlan
+    ? builtDomains.filter((d, i) => {
+        const e = poolPlan[i];
+        return d.domain && !d.adminAccountId && e?.kind === "ok" && e.auto;
+      }).length
+    : 0;
+
+  const autoSelect = useMutation({
+    // A domain this client already runs goes back to its own pool on the server, so it
+    // is found first and left on auto.
+    mutationFn: async () => {
+      const found = new Map<string, string>();
+      const names = [...new Set(builtDomains.filter((d) => d.domain && !d.adminAccountId).map((d) => d.domain))];
+      if (existingClient && names.length > 0) {
+        const res = await orders.search(names.slice(0, 500));
+        for (const r of res) {
+          const live = r.matches.find(
+            (m) => m.order.client.id === clientId && m.status !== "cancelled" && m.adminAccount,
+          );
+          if (live) found.set(r.domain, live.adminAccount!.displayName);
+        }
+      }
+      return { found, built: builtDomains, mode: userMode };
+    },
+    onSuccess: ({ found, built, mode }) => {
+      setPinned(found);
+      if (!candidateList.data) return;
+      // The same plan the preview shows: each pool goes to one domain only.
+      const plan = planWithPins(built, candidateList.data, found);
+      const pickFor = new Map<number, string>();
+      built.forEach((d, i) => {
+        const e = plan[i];
+        if (d.domain && !d.adminAccountId && e?.kind === "ok" && e.auto) pickFor.set(i, e.poolId);
+      });
+      // A row gets its pick only while it still holds the same domain (it may have been
+      // edited while the search ran). Template rows match by position, CSV rows by name.
+      setDomainsDraft((prev) =>
+        prev.map((x, idx) => {
+          const name = x.domain.toLowerCase();
+          const i = mode === "template" ? idx : built.findIndex((b) => b.domain === name);
+          const id = pickFor.get(i);
+          return id && !x.adminAccountId && built[i]?.domain === name ? { ...x, adminAccountId: id } : x;
+        }),
+      );
+      setAutoSelectResult({
+        picked: pickFor.size,
+        onAuto: built.filter((d) => d.domain && !d.adminAccountId && !found.has(d.domain)).length,
+      });
+    },
+  });
 
   /** Plan entry and seat need for one pool-picker row: by position in template mode, by name in CSV mode. */
   const poolRow = (di: number, domain: string): { entry?: PoolPlanEntry; seats: number } => {
@@ -739,6 +1319,8 @@ export default function NewOrder() {
         groupName: sales.groupName || undefined,
         groupLink: sales.groupLink || undefined,
         dealClosedById: sales.dealClosedById || undefined,
+        projectName: typedProject || undefined,
+        dnsAccountId: orderDnsAccountId || undefined,
         paymentMethod: payment.method,
         ...(payment.method === "manual" && {
           manualPaymentGateway: payment.manualGateway || undefined,
@@ -746,11 +1328,55 @@ export default function NewOrder() {
           manuallyPaid: payment.manuallyPaid,
         }),
       }),
-    onSuccess: (data) => navigate(`/orders/${data.order.id}`),
+    onSuccess: async (data) => {
+      // Keys added here for a client that did not exist yet now belong to it (best effort:
+      // the order stands either way, and the DNS accounts page can link them too).
+      if (keysForNewClient.length > 0) {
+        await Promise.allSettled(
+          keysForNewClient.map((id) => dnsAccounts.update(id, { clientId: data.order.clientId })),
+        );
+      }
+      navigate(`/orders/${data.order.id}`);
+    },
     onError: (err: { response?: { data?: { message?: string } }; message: string }) => {
       setError(err.response?.data?.message ?? err.message);
     },
   });
+
+  // ────────────────────────────────────────────────────────────────────
+  // DNS: the client's own key, and where each domain's zone is
+  // ────────────────────────────────────────────────────────────────────
+  const onKeySaved = (account: DnsAccount) => {
+    // In the list at once (the select keeps it), then read again from the server.
+    queryClient.setQueryData<DnsAccountList>(["dns-accounts"], (old) =>
+      old ? { ...old, items: [...old.items.filter((a) => a.id !== account.id), account] } : old,
+    );
+    void queryClient.invalidateQueries({ queryKey: ["dns-accounts"] });
+    setDnsProvider(account.provider);
+    setDnsAccountId(account.id);
+    if (!account.clientId) setKeysForNewClient((prev) => [...prev, account.id]);
+    setAddKeyOpen(false);
+  };
+
+  /** Asks the server which saved accounts hold each domain's zone, one domain at a time. */
+  const runDnsCheck = async () => {
+    const names = [...new Set(builtDomains.map((d) => d.domain.trim()).filter(Boolean))];
+    const list = names.slice(0, DNS_CHECK_CAP);
+    const run = ++dnsCheckRun.current;
+    setDnsCheck({ running: true, total: list.length, skipped: names.length - list.length, results: [] });
+    for (const domain of list) {
+      let entry: DnsCheckEntry;
+      try {
+        entry = { domain, result: await dnsAccounts.lookup(domain) };
+      } catch (e) {
+        entry = { domain, error: apiErrorMessage(e) };
+      }
+      // a newer check started, or the page closed
+      if (dnsCheckRun.current !== run) return;
+      setDnsCheck((prev) => prev && { ...prev, results: [...prev.results, entry] });
+    }
+    setDnsCheck((prev) => prev && { ...prev, running: false });
+  };
 
   // ────────────────────────────────────────────────────────────────────
   // CSV handling
@@ -797,6 +1423,7 @@ export default function NewOrder() {
         // Auto-create the domains list for admin pool selection
         const uniqueDomains = [...new Set(rows.map((r) => r.domain.toLowerCase()))];
         setDomainsDraft(uniqueDomains.map((d) => ({ domain: d, adminAccountId: "" })));
+        setAutoSelectResult(null);
       },
       error: (err) => setCsvErrors([err.message]),
     });
@@ -815,6 +1442,15 @@ export default function NewOrder() {
     }
     if (clientMode === "new" && (!newClient.fullName || !newClient.email)) {
       setError("New client needs full name and email");
+      return;
+    }
+
+    if (typedProject.length > 120) {
+      setError("Project name can be at most 120 characters");
+      return;
+    }
+    if (dnsProvider && !dnsAccountId) {
+      setError("Pick a DNS account, or set the provider to auto-detect");
       return;
     }
 
@@ -847,6 +1483,109 @@ export default function NewOrder() {
   };
 
   const cycleWord = meta.billingCycle === "yearly" ? "year" : "month";
+
+  const projectHint: ReactNode = projectMatch ? (
+    `Existing project${projectMatch.code ? ` ${projectMatch.code}` : ""}. The order is filed under it.`
+  ) : typedProject ? (
+    "A new project. The order is filed under it."
+  ) : lastProject ? (
+    <>
+      Optional. This client's last order is in {lastProject}.{" "}
+      <button
+        type="button"
+        className="font-medium text-text-primary underline transition-colors duration-150 ease-out hover:text-brand-primary"
+        onClick={() => setSales((s) => ({ ...s, projectName: lastProject }))}
+      >
+        Use it
+      </button>
+    </>
+  ) : (
+    "Optional. Files the order under a project name."
+  );
+
+  /** A domain's own DNS account, for its row; undefined = the order's. */
+  const domainDnsLabel = (id: string | undefined): string | undefined => {
+    if (!id) return undefined;
+    const a = dns.byId.get(id);
+    return a ? dnsAccountText(a) : "Chosen account";
+  };
+  /** The account a domain's record will go through, when one is chosen (for Check DNS). */
+  const wantedDnsAccount = (domain: string): DnsAccount | undefined => {
+    const own = builtDomains.find((b) => b.domain === domain.toLowerCase())?.dnsAccountId;
+    const id = own || orderDnsAccountId;
+    return id ? dns.byId.get(id) : undefined;
+  };
+
+  // The client's own key: its provider, and "<client> – <provider>" as the label.
+  const keyProvider: DnsProviderKind | undefined =
+    dnsProvider ||
+    (dnsProviders.data?.some((p) => p.kind === "cloudflare") ? "cloudflare" : dnsProviders.data?.[0]?.kind);
+  const keyClient = existingClient ? clientName : newClient.companyName.trim() || newClient.fullName.trim();
+  // a function, so the label follows a provider switch inside the form
+  const keyLabel = (p: DnsProviderInfo) => (keyClient ? `${keyClient} – ${p.label}` : undefined);
+
+  // The open pool popup: the pools other rows took, and what auto-pick would give this domain.
+  const setupDraft = setupIndex !== null ? domainsDraft[setupIndex] : undefined;
+  const setupTakenBy = new Map<string, string>();
+  let setupAutoPool: PoolCandidate | undefined;
+  if (setupDraft && setupIndex !== null) {
+    domainsDraft.forEach((x, i) => {
+      if (i !== setupIndex && x.adminAccountId && !setupTakenBy.has(x.adminAccountId)) {
+        setupTakenBy.set(x.adminAccountId, x.domain);
+      }
+    });
+    const idx =
+      userMode === "template" ? setupIndex : builtDomains.findIndex((b) => b.domain === setupDraft.domain.toLowerCase());
+    if (candidateList.data && idx >= 0) {
+      const asAuto = builtDomains.map((b, i) => (i === idx ? { ...b, adminAccountId: undefined } : b));
+      const e = planWithPins(asAuto, candidateList.data, pinned)[idx];
+      if (e?.kind === "ok") setupAutoPool = pools.byId.get(e.poolId);
+    }
+  }
+
+  /** A domain list's heading with "Auto-select all", and what it left on auto-pick. */
+  const autoSelectHeader = (heading: ReactNode) => (
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {heading}
+        <button
+          type="button"
+          className="btn-secondary"
+          title="Pick a pool for every domain on auto-pick, as auto-pick would: each pool for one domain only"
+          disabled={!candidateList.data || autoNamed === 0 || autoPickable === 0 || autoSelect.isPending}
+          onClick={() => autoSelect.mutate()}
+        >
+          {autoSelect.isPending && (
+            <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
+          )}
+          Auto-select all
+        </button>
+      </div>
+      {autoSelectResult && (
+        <p className="text-caption text-text-muted">
+          Picked pools for {autoSelectResult.picked.toLocaleString()} of {plural(autoSelectResult.onAuto, "domain")} on
+          auto-pick. Change any of them under Pool and DNS.
+        </p>
+      )}
+      {candidateList.data && autoNamed > freeEligible ? (
+        <StatusDot tone="warning" className="!whitespace-normal text-status-warning-text">
+          Not enough eligible pools: {plural(autoNamed, "domain")} still {autoNamed === 1 ? "needs" : "need"} a pool,
+          and {freeEligible === 0 ? "none is" : `only ${plural(freeEligible, "pool")} ${freeEligible === 1 ? "is" : "are"}`}{" "}
+          left. The order is refused until enough pools are free.
+        </StatusDot>
+      ) : (
+        autoWithoutPool > 0 && (
+          <StatusDot tone="warning" className="!whitespace-normal text-status-warning-text">
+            {plural(autoWithoutPool, "domain")} {autoWithoutPool === 1 ? "needs" : "need"} more free seats than any
+            eligible pool left has.
+          </StatusDot>
+        )
+      )}
+      {autoSelect.isError && (
+        <p className="text-caption text-status-failed-text">Auto-select failed: {apiErrorMessage(autoSelect.error)}</p>
+      )}
+    </div>
+  );
 
   return (
     <div>
@@ -941,7 +1680,11 @@ export default function NewOrder() {
                     className="input"
                     aria-label="Client"
                     value={clientId}
-                    onChange={(e) => setClientId(e.target.value)}
+                    onChange={(e) => {
+                      setClientId(e.target.value);
+                      setClientName(clientList.data?.items.find((c) => c.id === e.target.value)?.fullName ?? "");
+                      setLastProject(null);
+                    }}
                   >
                     <option value="">Select a client</option>
                     {clientList.data?.items.map((c) => (
@@ -1059,7 +1802,24 @@ export default function NewOrder() {
             <section className={CARD}>
               <h2 className="section-head mb-4">Sales context</h2>
               <div className="grid grid-cols-2 gap-x-3 gap-y-4">
-                <Field label="Platform">
+                <Field label="Project name" className="col-span-2" hint={projectHint}>
+                  <input
+                    className="input"
+                    list={projectListId}
+                    maxLength={120}
+                    autoComplete="off"
+                    value={sales.projectName}
+                    onChange={(e) => setSales({ ...sales, projectName: e.target.value })}
+                  />
+                  <datalist id={projectListId}>
+                    {projectOptions.map((p) => (
+                      <option key={p.projectName} value={p.projectName}>
+                        {[p.code, plural(p.adminCount, "pool")].filter(Boolean).join(" · ")}
+                      </option>
+                    ))}
+                  </datalist>
+                </Field>
+                <Field label="Source platform">
                   <input
                     className="input"
                     value={sales.platform}
@@ -1203,6 +1963,112 @@ export default function NewOrder() {
                     Already paid upfront
                   </label>
                 </div>
+              )}
+            </section>
+
+            {/* ─── DNS ─── */}
+            <section className={CARD}>
+              <h2 className="section-head mb-1">DNS</h2>
+              <p className="mb-4 text-caption text-text-muted">
+                Where each domain's Google verification record is published
+              </p>
+              {dnsAccountList.isError && (
+                <p className="mb-3 text-caption text-status-failed-text">
+                  Couldn't load DNS accounts: {apiErrorMessage(dnsAccountList.error)} Auto-detect still works when the
+                  order is placed.
+                </p>
+              )}
+              <div className="grid grid-cols-2 gap-x-3 gap-y-4">
+                <Field label="Provider">
+                  <select
+                    className="input"
+                    value={dnsProvider}
+                    onChange={(e) => {
+                      setDnsProvider(e.target.value as DnsProviderKind | "");
+                      // the provider's default is picked for it
+                      setDnsAccountId("");
+                    }}
+                  >
+                    <option value="">Auto-detect</option>
+                    {dns.providers.map((p) => (
+                      <option key={p.kind} value={p.kind}>
+                        {p.label}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label="Account">
+                  <select
+                    className="input"
+                    value={orderDnsAccountId}
+                    disabled={!dnsProvider}
+                    onChange={(e) => setDnsAccountId(e.target.value)}
+                  >
+                    {!dnsProvider && <option value="">Found per domain</option>}
+                    {providerAccounts.map((a) => (
+                      <option key={a.id} value={a.id}>
+                        {`${a.label}${a.clientId ? " · client's key" : ""}${a.isDefault ? " · default" : ""}`}
+                      </option>
+                    ))}
+                  </select>
+                </Field>
+              </div>
+              <p className="mt-2 text-caption text-text-muted">
+                {dnsProvider
+                  ? "Every domain's record goes through this account, unless a domain picks its own under Pool and DNS."
+                  : dnsAccountList.isSuccess && dns.usable.length === 0
+                    ? "No DNS account is saved yet: the client adds each verification record by hand."
+                    : "Each domain's record goes through whichever saved account holds its zone."}
+              </p>
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                {isAdmin && (
+                  <button
+                    type="button"
+                    className="btn-secondary"
+                    disabled={!dnsProviders.data || dnsAccountList.data?.encryptionReady === false}
+                    onClick={() => setAddKeyOpen(true)}
+                  >
+                    <span className="material-symbols-outlined text-[18px] text-text-muted" aria-hidden>
+                      add
+                    </span>
+                    Add client's key
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  disabled={!!dnsCheck?.running || !builtDomains.some((d) => d.domain.trim())}
+                  onClick={() => void runDnsCheck()}
+                >
+                  {dnsCheck?.running && (
+                    <span className="material-symbols-outlined spinner text-text-secondary">progress_activity</span>
+                  )}
+                  {dnsCheck?.running
+                    ? `Checking ${Math.min(dnsCheck.results.length + 1, dnsCheck.total).toLocaleString()} of ${dnsCheck.total.toLocaleString()}…`
+                    : "Check DNS"}
+                </button>
+              </div>
+              {dnsAccountList.data?.encryptionReady === false && (
+                <p className="mt-2 text-caption text-text-muted">
+                  Saving a key needs the server's encryption key (DATA_ENCRYPTION_KEY).
+                </p>
+              )}
+              {dnsCheck && dnsCheck.results.length > 0 && (
+                <ul className="mt-4 divide-y divide-border-base rounded-lg border border-border-base">
+                  {dnsCheck.results.map((r) => (
+                    <li key={r.domain} className="flex min-w-0 flex-col gap-0.5 px-3 py-2">
+                      <span className="truncate font-mono text-caption text-text-primary" title={r.domain}>
+                        {r.domain}
+                      </span>
+                      <DnsCheckLine entry={r} wanted={wantedDnsAccount(r.domain)} />
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {dnsCheck && dnsCheck.skipped > 0 && (
+                <p className="mt-2 text-caption text-text-muted">
+                  Only the first {DNS_CHECK_CAP} domains are checked: {plural(dnsCheck.skipped, "domain")} not checked.
+                </p>
               )}
             </section>
           </div>
@@ -1362,9 +2228,7 @@ export default function NewOrder() {
 
                   {/* Domain inputs */}
                   <div>
-                    <div className="mb-2">
-                      <SubHead count={domainsDraft.length}>Domains</SubHead>
-                    </div>
+                    <div className="mb-2">{autoSelectHeader(<SubHead count={domainsDraft.length}>Domains</SubHead>)}</div>
                     <div className="flex flex-col gap-2">
                       {domainsDraft.map((d, di) => {
                         const row = poolRow(di, d.domain);
@@ -1410,18 +2274,12 @@ export default function NewOrder() {
                             {detect.isError && detect.variables?.di === di && (
                               <p className="text-caption text-status-failed-text">{detectErrorText(detect.error)}</p>
                             )}
-                            <PoolSelect
-                              index={di}
-                              value={d.adminAccountId}
-                              onPick={setPool}
-                              className="input"
-                              eligible={pools.eligible}
-                              picks={picks}
-                              candidateById={pools.byId}
-                              unavailableOptions={unavailableOptions}
-                              showUnavailable={showUnavailable}
+                            <DomainChoice
+                              poolId={d.adminAccountId}
+                              pool={d.adminAccountId ? pools.byId.get(d.adminAccountId) : undefined}
                               loading={candidateList.isLoading}
-                              detectMatches={d.detectInfo?.matches}
+                              dnsLabel={domainDnsLabel(d.dnsAccountId)}
+                              onOpen={() => setSetupIndex(di)}
                             />
                             <PoolNotice
                               entry={row.entry}
@@ -1518,9 +2376,7 @@ export default function NewOrder() {
                       </p>
 
                       <div>
-                        <div className="mb-2">
-                          <SubHead>Admin pool per domain</SubHead>
-                        </div>
+                        <div className="mb-2">{autoSelectHeader(<SubHead>Admin pool per domain</SubHead>)}</div>
                         <div className="flex flex-col gap-2">
                           {domainsDraft.map((d, di) => {
                             const row = poolRow(di, d.domain);
@@ -1534,18 +2390,12 @@ export default function NewOrder() {
                                     {plural(row.seats, "user")}
                                   </span>
                                 </div>
-                                <PoolSelect
-                                  index={di}
-                                  value={d.adminAccountId}
-                                  onPick={setPool}
-                                  className="input"
-                                  eligible={pools.eligible}
-                                  picks={picks}
-                                  candidateById={pools.byId}
-                                  unavailableOptions={unavailableOptions}
-                                  showUnavailable={showUnavailable}
+                                <DomainChoice
+                                  poolId={d.adminAccountId}
+                                  pool={d.adminAccountId ? pools.byId.get(d.adminAccountId) : undefined}
                                   loading={candidateList.isLoading}
-                                  detectMatches={d.detectInfo?.matches}
+                                  dnsLabel={domainDnsLabel(d.dnsAccountId)}
+                                  onOpen={() => setSetupIndex(di)}
                                 />
                                 <PoolNotice
                                   entry={row.entry}
@@ -1629,6 +2479,47 @@ export default function NewOrder() {
           </div>
         </div>
       </form>
+
+      {setupDraft && setupIndex !== null && (
+        <DomainSetupModal
+          key={setupIndex}
+          title={setupDraft.domain || `Domain ${setupIndex + 1}`}
+          seats={poolRow(setupIndex, setupDraft.domain).seats}
+          poolId={setupDraft.adminAccountId}
+          dnsAccountId={setupDraft.dnsAccountId ?? ""}
+          candidates={candidateList.data ?? []}
+          loading={candidateList.isLoading}
+          takenBy={setupTakenBy}
+          autoPool={setupAutoPool}
+          detectMatches={setupDraft.detectInfo?.matches}
+          pinnedPool={pinned.get(setupDraft.domain.toLowerCase())}
+          showUnavailable={showUnavailable}
+          onShowUnavailable={setShowUnavailable}
+          dnsAccounts={dns.usable}
+          orderDnsLabel={orderDnsLabel}
+          onApply={(poolId, domainDns) => applySetup(setupIndex, poolId, domainDns)}
+          onClose={() => setSetupIndex(null)}
+        />
+      )}
+
+      {addKeyOpen && dnsProviders.data && (
+        <Modal
+          title="Add client's DNS key"
+          subtitle="The key is tested with the provider before it is saved, and kept as this client's."
+          width="max-w-xl"
+          onClose={() => setAddKeyOpen(false)}
+        >
+          <DnsAccountForm
+            providers={dnsProviders.data}
+            initialProvider={keyProvider}
+            clientId={existingClient ? clientId : null}
+            defaultLabel={keyLabel}
+            allowDefault={false}
+            onSaved={onKeySaved}
+            onCancel={() => setAddKeyOpen(false)}
+          />
+        </Modal>
+      )}
     </div>
   );
 }

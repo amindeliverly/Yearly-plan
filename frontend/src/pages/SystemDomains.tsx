@@ -3,17 +3,18 @@ import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { systemDomains } from "../api/endpoints";
 import ConfirmModal from "../components/ConfirmModal";
+import { describeDnsAccount } from "../components/DnsAccountForm";
 import PageHeader from "../components/PageHeader";
 import RowActionsMenu from "../components/RowActionsMenu";
 import StatusDot from "../components/StatusDot";
 import { formatDateStrict } from "../lib/format";
 import type { SystemDomain } from "../api/types";
 
-const settingsLink = (label: string) => (
-  <Link
-    to="/settings"
-    className="text-text-primary underline decoration-border-strong underline-offset-2 transition-colors duration-150 ease-out hover:text-brand-primary hover:decoration-brand-primary"
-  >
+const LINK =
+  "text-text-primary underline decoration-border-strong underline-offset-2 transition-colors duration-150 ease-out hover:text-brand-primary hover:decoration-brand-primary";
+
+const dnsAccountsLink = (label: string) => (
+  <Link to="/dns-accounts" className={LINK}>
     {label}
   </Link>
 );
@@ -22,52 +23,73 @@ const TH = "px-4 py-2.5 font-medium";
 const TD = "px-4 py-2.5";
 
 /**
- * The domain's zone state in the Cloudflare account saved in Settings. The recycle
- * adds each pool's sub-domain verification record through that account, so only a
- * "Ready" domain can be used end to end.
+ * Which of our DNS accounts holds the domain's zone, and is it live? The recycle adds
+ * each pool's sub-domain verification record through that account, so only a "Ready"
+ * domain can be used end to end.
  */
-function CloudflareState({ cf }: { cf: SystemDomain["cloudflare"] }) {
-  if (!cf) return <span className="text-text-muted">—</span>;
-  switch (cf.state) {
+function DnsState({ dns }: { dns: SystemDomain["dns"] }) {
+  if (!dns) return <span className="text-text-muted">—</span>;
+  switch (dns.state) {
     case "active":
-      return <StatusDot tone="success">Ready</StatusDot>;
-    case "pending":
+      return (
+        <div>
+          <StatusDot tone="success">Ready</StatusDot>
+          <div className="mt-0.5 pl-3 text-caption text-text-muted">{describeDnsAccount(dns.account)}</div>
+        </div>
+      );
+    case "pending": {
+      const elsewhere = dns.zoneStatus === "external_ns";
       return (
         <div>
           <StatusDot
             tone="warning"
-            title="Cloudflare has the domain but does not see its nameservers yet. After the nameservers are changed at the registrar, this can take a few hours."
+            title={
+              elsewhere
+                ? `${dns.account.providerLabel} holds the domain, but its nameservers point at another DNS host, so records added there have no effect.`
+                : `${dns.account.providerLabel} has the domain but does not see its nameservers yet. After the nameservers are changed at the registrar, this can take a few hours.`
+            }
+            className="cursor-help"
           >
-            Waiting for nameservers
+            {elsewhere ? "Nameservers point elsewhere" : "Waiting for nameservers"}
           </StatusDot>
           <div className="mt-0.5 pl-3 text-caption text-text-muted">
-            Cloudflare status: {cf.zoneStatus}
+            {describeDnsAccount(dns.account)}
+            {elsewhere ? `: point the nameservers at ${dns.account.providerLabel}` : ""}
           </div>
         </div>
       );
+    }
     case "missing":
       return (
         <div>
           <StatusDot tone="danger" className="text-status-failed-text">
-            Not in the Cloudflare account saved in Settings
+            Not in any DNS account
           </StatusDot>
           <div className="mt-0.5 pl-3 text-caption text-text-muted">
-            Add the domain to that account, or check the login in {settingsLink("Settings")}
+            Add the domain to one of the accounts, or add the account that holds it in{" "}
+            {dnsAccountsLink("DNS accounts")}
           </div>
         </div>
       );
     case "not_configured":
       return (
         <div>
-          <StatusDot tone="warning">Cloudflare login not set in Settings</StatusDot>
-          <div className="mt-0.5 pl-3 text-caption text-text-muted">{settingsLink("Open Settings")}</div>
+          <StatusDot tone="warning">No DNS account yet</StatusDot>
+          <div className="mt-0.5 pl-3 text-caption text-text-muted">
+            Add the one that holds this domain in {dnsAccountsLink("DNS accounts")}
+          </div>
         </div>
       );
     case "error":
       return (
-        <StatusDot tone="danger" title={cf.error} className="cursor-help text-status-failed-text">
-          Check failed
-        </StatusDot>
+        <div>
+          <StatusDot tone="danger" className="text-status-failed-text">
+            Could not check
+          </StatusDot>
+          <div className="mt-0.5 line-clamp-3 max-w-xs break-words pl-3 text-caption text-status-failed-text" title={dns.error}>
+            {dns.error}
+          </div>
+        </div>
       );
     default:
       return <span className="text-text-muted">—</span>;
@@ -80,7 +102,7 @@ export default function SystemDomains() {
   const [error, setError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<SystemDomain | null>(null);
 
-  // Each load also re-checks every domain's Cloudflare state.
+  // Each load also re-checks which DNS account holds every domain's zone.
   const list = useQuery({ queryKey: ["system-domains"], queryFn: () => systemDomains.list() });
 
   const onError = (err: { response?: { data?: { message?: string } }; message: string }) =>
@@ -132,7 +154,7 @@ export default function SystemDomains() {
             <span className={`material-symbols-outlined text-text-muted ${rechecking ? "spinner" : ""}`}>
               refresh
             </span>
-            {rechecking ? "Checking…" : "Check Cloudflare again"}
+            {rechecking ? "Checking…" : "Check DNS again"}
           </button>
         }
       />
@@ -152,8 +174,8 @@ export default function SystemDomains() {
             from using it.
           </p>
           <p>
-            The domain's DNS must be in the Cloudflare account saved in {settingsLink("Settings")},
-            so the system can add the verification records for each sub-domain. Until a domain shows{" "}
+            The domain's zone must be in one of our {dnsAccountsLink("DNS accounts")}, so the system can
+            add the verification records for each sub-domain. Until a domain shows{" "}
             <span className="font-medium text-text-primary">Ready</span>, Google cannot verify its
             sub-domains.
           </p>
@@ -210,7 +232,7 @@ export default function SystemDomains() {
               <tr>
                 <th className={TH}>Domain</th>
                 <th className={TH}>Label</th>
-                <th className={TH}>Cloudflare</th>
+                <th className={TH}>DNS</th>
                 <th className={TH}>Status</th>
                 <th className={TH}>Added</th>
                 <th className={`${TH} w-px`}>
@@ -226,7 +248,7 @@ export default function SystemDomains() {
                     {d.label ?? <span className="text-text-muted">—</span>}
                   </td>
                   <td className={TD}>
-                    <CloudflareState cf={d.cloudflare} />
+                    <DnsState dns={d.dns} />
                   </td>
                   <td className={TD}>
                     {d.active ? (
@@ -275,7 +297,7 @@ export default function SystemDomains() {
         </div>
         {list.isLoading && (
           <div className="py-10 text-center text-body text-text-muted">
-            Loading domains and checking Cloudflare…
+            Loading domains and checking DNS…
           </div>
         )}
         {list.isError && (
@@ -299,7 +321,7 @@ export default function SystemDomains() {
         message={
           <p>
             New recycles will stop using this domain. Pools already moved to one of its sub-domains
-            keep it, so leave its DNS in Cloudflare.
+            keep it, so leave its DNS where it is.
           </p>
         }
         confirmLabel="Delete"

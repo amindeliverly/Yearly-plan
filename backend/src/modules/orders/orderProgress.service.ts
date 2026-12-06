@@ -6,6 +6,7 @@ import { isRecycledPool, operatorOnSubdomain, ourOperatorEmail, recycledSubdomai
 import { visibleSteps } from "../migrations/migrationKinds.js";
 import { ADD_BUSY_NOTE, BILLING_HOLD_STATUSES, CLOSED_ORDER_STATUSES, holdKindOf, type HoldKind } from "./orderProvisioningEngine.js";
 import { DNS_RECORD_NOT_PUBLISHED, DNS_RECORD_PUBLISHED } from "./domainVerify.service.js";
+import { describeAccount, dnsAccountRef, isDnsConfigured } from "../../lib/dns/index.js";
 import { SWEEP_WINDOW_MS } from "./domainAutoVerify.service.js";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -13,14 +14,15 @@ import { SWEEP_WINDOW_MS } from "./domainAutoVerify.service.js";
 // /api/orders/:id/progress): per domain, the steps with what is done, what runs now,
 // what it waits for and why, and what comes next; and the newest things that happened.
 // Read from the database (the order, its domains and users, its pools' journal since the
-// order was created, its domains' migration tasks, its audit entries, Settings) and, for
-// a cancel done at once, whether a job holds the pool's lock (one look in Redis); never
-// from Google or Cloudflare, so the page can ask every few seconds.
+// order was created, its domains' migration tasks, its audit entries, whether a DNS
+// account is set up) and, for a cancel done at once, whether a job holds the pool's lock
+// (one look in Redis); never from Google or a DNS provider, so the page can ask every few
+// seconds.
 //
 // Placement (a recycled pool of ours; other pools leave out what does not apply):
 //   domain_added   the domain is in the pool's workspace (addedAt)
-//   dns_record     its TXT record for Google is published in Cloudflare (the journal
-//                  publishVerificationTxt keeps), or has to be added by hand
+//   dns_record     its TXT record for Google is published through a DNS account (the
+//                  journal publishVerificationTxt keeps), or has to be added by hand
 //   verified       Google verified the domain (the domain-verify sweep, every 3 minutes)
 //   admin_created  the client's admin (the domain's first user) created, made super admin
 //   handed_over    the system works through the client's admin, our admin is removed
@@ -109,6 +111,7 @@ function loadOrder(id: string) {
           removedAt: true,
           createdAt: true,
           adminAccountId: true,
+          dnsAccount: { select: { id: true, label: true, provider: true } },
           adminAccount: {
             select: {
               id: true,
@@ -191,7 +194,8 @@ interface Audit {
 interface Ctx {
   order: { id: string; status: OrderStatus; createdAt: Date };
   now: number;
-  cloudflareOn: boolean;
+  /** a DNS account (or the legacy Settings key) is set up: the sweep publishes records */
+  dnsOn: boolean;
   /** the journal of each pool since the order was created, about this order, newest first */
   events: Map<string, PoolEvent[]>;
   /** each domain's newest migration task */
@@ -213,7 +217,7 @@ export async function getOrderProgress(orderId: string): Promise<OrderProgress> 
   // the journal is read from a moment before the order was created (clock granularity)
   const since = new Date(order.createdAt.getTime() - 1000);
 
-  const [events, tasks, audits, settings] = await Promise.all([
+  const [events, tasks, audits, dnsOn] = await Promise.all([
     poolIds.length === 0
       ? Promise.resolve([] as PoolEvent[])
       : prisma.adminPoolEvent.findMany({
@@ -255,10 +259,7 @@ export async function getOrderProgress(orderId: string): Promise<OrderProgress> 
       take: 300,
       select: { eventType: true, actorEmail: true, targetType: true, targetId: true, targetLabel: true, payload: true, createdAt: true },
     }),
-    prisma.setting.findMany({
-      where: { key: { in: ["cloudflare_api_email", "cloudflare_api_key"] } },
-      select: { key: true, value: true },
-    }),
+    isDnsConfigured(),
   ]);
 
   const newestTask = new Map<string, Task>();
@@ -267,7 +268,6 @@ export async function getOrderProgress(orderId: string): Promise<OrderProgress> 
       if (!newestTask.has(id)) newestTask.set(id, t);
     }
   }
-  const cf = new Map(settings.map((s) => [s.key, s.value.trim()]));
   const poolEvents = eventsAboutOrder(order, events);
 
   // A cancel done at once holds its pool's lock from before it marks the domain as being
@@ -286,7 +286,7 @@ export async function getOrderProgress(orderId: string): Promise<OrderProgress> 
   const ctx: Ctx = {
     order: { id: order.id, status: order.status, createdAt: order.createdAt },
     now: Date.now(),
-    cloudflareOn: !!cf.get("cloudflare_api_email") && !!cf.get("cloudflare_api_key"),
+    dnsOn,
     events: poolEvents,
     tasks: newestTask,
     audits,
@@ -386,30 +386,42 @@ function placementSteps(d: Dom, x: Ctx, phase: DomainPhase): ProgressStep[] {
   else add("domain_added", "todo");
 
   // 2. the TXT record Google reads to verify the domain. The domain-verify sweep (every 3
-  //    minutes, for domains up to 3 days old, only with Cloudflare set up) publishes it and
-  //    asks Google; otherwise nothing happens until staff act (not live).
+  //    minutes, for domains up to 3 days old, only with a DNS account set up or chosen for
+  //    the domain) publishes it and asks Google; otherwise nothing happens until staff act
+  //    (not live).
   const published = dns?.eventType === DNS_RECORD_PUBLISHED;
   const byHand = dns?.eventType === DNS_RECORD_NOT_PUBLISHED && dns.reason === "no_zone";
-  const cfError = dns?.eventType === DNS_RECORD_NOT_PUBLISHED && dns.reason === "error";
-  const swept = inWindow && x.cloudflareOn;
+  const dnsError = dns?.eventType === DNS_RECORD_NOT_PUBLISHED && dns.reason === "error";
+  const dnsOn = x.dnsOn || !!d.dnsAccount;
+  const swept = inWindow && dnsOn;
+  // the domain's DNS account by name: the one chosen for it (or found and kept), else the
+  // one the newest journal entry names
+  const chosen = d.dnsAccount ? describeAccount(dnsAccountRef(d.dnsAccount)) : null;
+  const via = chosen ?? dns?.account ?? null;
   // the sweep works only on a domain that is in its pool's workspace and not failed
   const blocked = !pool || addFailed;
-  const handNote = `${d.domain}'s DNS is not in our Cloudflare account, so the TXT record shown on this page has to be added by hand at the domain's DNS provider.`;
-  if (verified || published) add("dns_record", "done", published ? "Published in our Cloudflare account." : null, published ? dns.at : null);
+  const handNote = chosen
+    ? `${d.domain}'s DNS zone is not in ${chosen}, the DNS account this domain uses, so the TXT record shown on this page has to be added by hand at the domain's DNS provider.`
+    : `${d.domain}'s DNS is in none of our DNS accounts (Settings → DNS accounts), so the TXT record shown on this page has to be added by hand at the domain's DNS provider.`;
+  // no account named: the resolver could not tell which account holds the zone
+  const refused = via
+    ? `${via} did not take the record (${dns?.error ?? "an error"})`
+    : `The TXT record could not be published (${dns?.error ?? "an error"})`;
+  if (verified || published) add("dns_record", "done", published ? `Published through ${dns.account ?? via ?? "our DNS account"}.` : null, published ? dns.at : null);
   else if (blocked) add("dns_record", "todo");
   else if (!d.verificationToken) {
     if (added && !provisioning && pool) {
       add("dns_record", "failed", `Google gave no TXT record for ${d.domain} (asking for it failed). Press Retry to ask again.`);
     } else add("dns_record", "todo");
-  } else if (!x.cloudflareOn) {
-    add("dns_record", "failed", `Cloudflare is not set up in Settings, so the system can't publish it: add the TXT record shown on this page at ${d.domain}'s DNS provider, then press Verify now.`);
+  } else if (!dnsOn) {
+    add("dns_record", "failed", `No DNS account is set up (Settings → DNS accounts), so the system can't publish it: add the TXT record shown on this page at ${d.domain}'s DNS provider, then press Verify now.`);
   } else if (byHand) {
     if (swept) add("dns_record", "waiting", `${handNote} Google checks for it every few minutes.`, dns.at);
     else add("dns_record", "todo", `${handNote} Then press Verify now.`, dns.at);
-  } else if (cfError) {
-    if (swept) add("dns_record", "waiting", `Cloudflare did not take the record (${dns.error ?? "an error"}); tried again every few minutes.`, dns.at);
-    else add("dns_record", "failed", withRetry(`Cloudflare did not take the record (${dns.error ?? "an error"})`), dns.at);
-  } else if (swept) add("dns_record", "running", "Publishing the TXT record in our Cloudflare account (within a few minutes).");
+  } else if (dnsError) {
+    if (swept) add("dns_record", "waiting", `${refused}; tried again every few minutes.`, dns.at);
+    else add("dns_record", "failed", withRetry(refused), dns.at);
+  } else if (swept) add("dns_record", "running", `Publishing the TXT record through ${via ?? "our DNS accounts"} (within a few minutes).`);
   else add("dns_record", "todo");
 
   // 3. Google verifies the domain
@@ -418,10 +430,11 @@ function placementSteps(d: Dom, x: Ctx, phase: DomainPhase): ProgressStep[] {
   else if (blocked || !d.verificationToken || !added) add("verified", "todo");
   else if (!inWindow) {
     add("verified", "failed", `Google has not verified ${d.domain} within 3 days, so the system stopped checking it. Check the TXT record at the domain's DNS provider, then press Verify now.${lastCheck}`);
-  } else if (!x.cloudflareOn) {
-    add("verified", "todo", `Without Cloudflare in Settings the system does not check by itself: press Verify now once the TXT record is in place.${lastCheck}`);
-  } else if (cfError) {
-    add("verified", "todo", `Checked once Cloudflare takes the record (or add it by hand and press Verify now).${lastCheck}`);
+  } else if (!dnsOn) {
+    add("verified", "todo", `Without a DNS account (Settings → DNS accounts) the system does not check by itself: press Verify now once the TXT record is in place.${lastCheck}`);
+  } else if (dnsError) {
+    // the sweep asks Google even when the record could not be published
+    add("verified", "waiting", `Google checks every few minutes and verifies the domain once the TXT record is in place (also when it is added by hand).${lastCheck}`);
   } else if (byHand) {
     add("verified", "waiting", `Google checks every few minutes and verifies the domain once the TXT record is in place.${lastCheck}`);
   } else add("verified", "waiting", `Google checks the DNS record every few minutes; usually done within 10 minutes.${lastCheck}`);
@@ -935,11 +948,15 @@ function auditText(a: Audit, firstQueued: number | null): { text: string; tone: 
       // the steps show the first; the pool's journal has the second
       return null;
     case DNS_RECORD_PUBLISHED:
-      return { text: `DNS record for Google published in Cloudflare for ${label}`, tone: "success" };
-    case DNS_RECORD_NOT_PUBLISHED:
+      return { text: `DNS record for Google published through ${journaledAccount(p) ?? "our DNS account"} for ${label}`, tone: "success" };
+    case DNS_RECORD_NOT_PUBLISHED: {
+      const who = journaledAccount(p);
       return p.reason === "no_zone"
-        ? { text: `${label}'s DNS is not in our Cloudflare account: the TXT record has to be added by hand`, tone: "warning" }
-        : { text: `Cloudflare did not take the DNS record for ${label}: ${clip(String(p.error ?? "an error"), 200)}`, tone: "warning" };
+        ? { text: `${label}'s DNS ${who ? `zone is not in ${who}` : "is in none of our DNS accounts"}: the TXT record has to be added by hand`, tone: "warning" }
+        : who
+          ? { text: `${who} did not take the DNS record for ${label}: ${clip(String(p.error ?? "an error"), 200)}`, tone: "warning" }
+          : { text: `The DNS record for ${label} could not be published: ${clip(String(p.error ?? "an error"), 200)}`, tone: "warning" };
+    }
     case "order_domain.verified":
       return { text: `Google verified ${label} (Verify now${by})`, tone: "success" };
     case "order_domain.verify_failed":
@@ -975,18 +992,30 @@ function auditText(a: Audit, firstQueued: number | null): { text: string; tone: 
 function newestDnsEntry(
   orderDomainId: string,
   audits: Audit[],
-): { eventType: string; reason: string | null; error: string | null; at: Date } | null {
+): { eventType: string; reason: string | null; error: string | null; account: string | null; at: Date } | null {
   const a = audits.find(
     (x) => x.targetType === "order_domain" && x.targetId === orderDomainId && (x.eventType === DNS_RECORD_PUBLISHED || x.eventType === DNS_RECORD_NOT_PUBLISHED),
   );
   if (!a) return null;
-  const p = (a.payload ?? {}) as { reason?: unknown; error?: unknown };
+  const p = (a.payload ?? {}) as Record<string, unknown>;
   return {
     eventType: a.eventType,
     reason: typeof p.reason === "string" ? p.reason : null,
     error: typeof p.error === "string" ? p.error : null,
+    account: journaledAccount(p),
     at: a.createdAt,
   };
+}
+
+/**
+ * The DNS account a journal entry names ("Our Cloudflare (Cloudflare)"); entries from
+ * before DNS accounts say only via "cloudflare" (the key saved in Settings).
+ */
+function journaledAccount(p: Record<string, unknown>): string | null {
+  if (typeof p.account === "string" && p.account) {
+    return describeAccount({ label: p.account, providerLabel: typeof p.providerLabel === "string" ? p.providerLabel : "" });
+  }
+  return p.via === "cloudflare" ? "our Cloudflare account" : null;
 }
 
 /** The newest of `events` (newest first) among `types`. */

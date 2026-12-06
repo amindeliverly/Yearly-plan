@@ -159,6 +159,7 @@ model Client {
   domains           ClientDomain[]
   provisioningJobs  ProvisioningJob[]
   orders            Order[]
+  dnsAccounts       DnsAccount[]
 
   @@index([primaryDomain])
   @@index([assignedAdminId])
@@ -198,6 +199,11 @@ model Order {
   groupName           String?  @map("group_name")
   groupLink           String?  @map("group_link")
   dealClosedById      String?  @map("deal_closed_by_id")
+  // The project the order belongs to; its pools are stamped with it.
+  projectId           String?  @map("project_id")
+  // The DNS account chosen on New Order (null = auto-detect). Each domain keeps its
+  // own account in OrderDomain.dnsAccountId; this is the order-level choice.
+  dnsAccountId        String?  @map("dns_account_id")
 
   // Billing
   // Manual by default: Stripe orders auto-suspend and auto-delete when unpaid.
@@ -218,6 +224,8 @@ model Order {
 
   client              Client        @relation(fields: [clientId], references: [id])
   dealClosedBy        Employee?     @relation("OrderDealClosedBy", fields: [dealClosedById], references: [id])
+  project             Project?      @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  dnsAccount          DnsAccount?   @relation(fields: [dnsAccountId], references: [id], onDelete: SetNull)
   domains             OrderDomain[]
   users               OrderUser[]
   stripePayment       StripePayment?
@@ -228,6 +236,7 @@ model Order {
   @@index([orderNumber])
   @@index([paymentMethod])
   @@index([dealClosedById])
+  @@index([projectId])
   @@index([scheduledSuspendAt])
   @@index([scheduledDeleteAt])
   @@map("orders")
@@ -273,10 +282,14 @@ model OrderDomain {
   status                OrderDomainStatus @default(pending_provision)
   addedAt               DateTime? @map("added_at")
   removedAt             DateTime? @map("removed_at")
+  /// The DNS account that holds this domain's zone: chosen on the order, or found by
+  /// the resolver the first time a record was published (lib/dns/resolve.ts).
+  dnsAccountId          String?   @map("dns_account_id")
   createdAt             DateTime @default(now()) @map("created_at")
 
   order                 Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
   adminAccount          AdminAccount? @relation(fields: [adminAccountId], references: [id])
+  dnsAccount            DnsAccount?   @relation(fields: [dnsAccountId], references: [id], onDelete: SetNull)
   users                 OrderUser[]
 
   @@unique([orderId, domain])
@@ -378,6 +391,42 @@ model ClientDomain {
 // emptied pool and grants a placeholder super-admin there; that seat is counted
 // as FREE (available for resale), not sold.
 // ─────────────────────────────────────────────────────────────────────────────
+// ─────────────────────────────────────────────────────────────────────────────
+// DnsAccount — one account at a DNS provider (Cloudflare, GoDaddy, Namecheap, …):
+// ours, or a client's own key. Credentials are encrypted with lib/secretBox.ts
+// (DATA_ENCRYPTION_KEY) and never returned by the API. One default per provider.
+// ─────────────────────────────────────────────────────────────────────────────
+model DnsAccount {
+  id            String    @id @default(uuid())
+  /// lib/dns/types.ts DnsProviderKind: cloudflare, godaddy, namecheap, porkbun,
+  /// spaceship, dynadot, namesilo, namecom, gandi, dnsimple
+  provider      String
+  label         String
+  /// secretBox-encrypted JSON of the provider's credential fields (lib/dns/catalog.ts)
+  credentials   String
+  authType      String?   @map("auth_type") // the catalog mode id, e.g. cloudflare token | global_key
+  /// a masked reminder of whose key it is, e.g. "ops@deliverly.ai · key …a1b2"
+  hint          String?
+  /// set when the key belongs to a client (their own DNS account)
+  clientId      String?   @map("client_id")
+  isDefault     Boolean   @default(false) @map("is_default")
+  active        Boolean   @default(true)
+  lastCheckedAt DateTime? @map("last_checked_at")
+  lastCheckOk   Boolean?  @map("last_check_ok")
+  lastError     String?   @map("last_error")
+  createdById   String?   @map("created_by_id")
+  createdAt     DateTime  @default(now()) @map("created_at")
+  updatedAt     DateTime  @updatedAt @map("updated_at")
+
+  client        Client?       @relation(fields: [clientId], references: [id], onDelete: SetNull)
+  orderDomains  OrderDomain[]
+  orders        Order[]
+
+  @@index([provider, active])
+  @@index([clientId])
+  @@map("dns_accounts")
+}
+
 model SystemDomain {
   id        String   @id @default(uuid())
   domain    String   @unique
@@ -405,6 +454,7 @@ model Project {
   updatedAt DateTime @updatedAt @map("updated_at")
 
   admins    AdminAccount[]
+  orders    Order[]
 
   @@map("projects")
 }

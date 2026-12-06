@@ -21,6 +21,7 @@ import {
   plural,
 } from "../lib/format";
 import type {
+  DnsAccountRef,
   DomainVerifyStatus,
   OrderActivityEntry,
   OrderActivityTone,
@@ -531,6 +532,35 @@ export default function OrderDetail() {
             <Row k="Created">{formatDateTime(o.createdAt)}</Row>
             <Row k="Start">{formatDate(o.startDate)}</Row>
             <Row k="Renewal">{formatDate(o.renewalDate)}</Row>
+            {o.project !== undefined && (
+              <Row k="Project">
+                {o.project ? (
+                  <Link
+                    to={`/projects/${encodeURIComponent(o.project.name)}`}
+                    className="block truncate text-text-primary transition-colors duration-150 ease-out hover:text-brand-primary"
+                    title={o.project.name}
+                  >
+                    <span className="tabular-nums text-text-secondary">{o.project.code}</span> {o.project.name}
+                  </Link>
+                ) : (
+                  "—"
+                )}
+              </Row>
+            )}
+            {o.dnsAccount !== undefined && (
+              <Row k="DNS account">
+                {o.dnsAccount ? (
+                  <span className="block truncate" title={dnsAccountText(o.dnsAccount)}>
+                    {dnsAccountText(o.dnsAccount)}
+                  </span>
+                ) : (
+                  <>
+                    Auto-detect
+                    <div className="text-caption text-text-muted">The account that holds each zone</div>
+                  </>
+                )}
+              </Row>
+            )}
           </dl>
         </section>
 
@@ -604,6 +634,10 @@ export default function OrderDetail() {
                   <Status map={VERIFY_STATUS} value={d.verificationStatus} />
                   <span className="ml-auto text-caption tabular-nums text-text-muted">
                     {d.adminAccount?.displayName ?? "No admin pool"} · {plural(d.users.length, "user")}
+                    {/* the domain's DNS account, where it is not the order's */}
+                    {d.dnsAccount !== undefined &&
+                      (d.dnsAccount?.id ?? null) !== (o.dnsAccount?.id ?? null) &&
+                      ` · DNS ${d.dnsAccount ? dnsAccountText(d.dnsAccount) : "auto-detect"}`}
                   </span>
                   {perm.isAdmin && d.status !== "cancelled" && (
                     <button
@@ -1321,6 +1355,11 @@ function downloadOrderUsersCsv(o: DownloadableOrder) {
   a.download = `${o.orderNumber}-users.csv`;
   a.click();
   URL.revokeObjectURL(url);
+}
+
+/** "Our Cloudflare · Cloudflare", or the label alone when it already names the provider. */
+function dnsAccountText(a: DnsAccountRef): string {
+  return a.label.toLowerCase().includes(a.providerLabel.toLowerCase()) ? a.label : `${a.label} · ${a.providerLabel}`;
 }
 
 /** One fact: a quiet label over its value. Used inside a <dl>. */

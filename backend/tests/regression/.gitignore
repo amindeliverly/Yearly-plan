@@ -1,0 +1,6 @@
+# outputs of a run
+*/out.txt
+handover-test/qa-out*.txt
+review-recheck/review.mts
+verify-final/*.txt
+verify-final/frontend-dist/

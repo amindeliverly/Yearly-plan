@@ -284,18 +284,18 @@ interface AddResult {
  * the pool's lock, after the domain is read again: a cancel removes the domains of such a
  * pool under the same lock, so a domain a cancel took is never added back (closed).
  */
-async function addDomainToWorkspace(od: { id: string; domain: string }, admin: AdminAccount): Promise<AddResult> {
+async function addDomainToWorkspace(od: { id: string; domain: string; dnsAccountId: string | null }, admin: AdminAccount): Promise<AddResult> {
   let tokenError: string | null = null;
   try {
     const token = await generateVerificationToken(admin.impersonationEmail, od.domain);
     if (!(await setOpenDomain(od.id, { verificationToken: token, verificationStatus: "pending_dns" }))) {
       return { verified: false, closed: true };
     }
-    // Auto-add the verification TXT via Cloudflare (kept live; the outcome is journaled for
-    // the order's progress). The domain-verify worker then polls Google until the
-    // Directory flag flips and provisions users.
+    // Auto-add the verification TXT through the domain's DNS account (kept live; the
+    // outcome is journaled for the order's progress). The domain-verify worker then polls
+    // Google until the Directory flag flips and provisions users.
     const txt = await publishVerificationTxt(od, token, admin.id);
-    if (txt.outcome === "error") logger.warn({ err: txt.error, domain: od.domain }, "cloudflare auto-TXT failed");
+    if (txt.outcome === "error") logger.warn({ err: txt.error, domain: od.domain }, "DNS auto-TXT failed");
   } catch (err) {
     tokenError = (err as Error)?.message ?? "unknown error";
     logger.warn({ err, domain: od.domain }, "verification token generation failed");

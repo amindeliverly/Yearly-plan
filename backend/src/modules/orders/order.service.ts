@@ -1,8 +1,10 @@
 import { prisma } from "../../lib/database.js";
-import { ConflictError, NotFoundError, CapacityError } from "../../lib/errors.js";
+import { ConflictError, NotFoundError, CapacityError, ValidationError } from "../../lib/errors.js";
+import { describeAccount, dnsAccountRef, type DnsAccountRefData } from "../../lib/dns/refs.js";
 import { listPoolCandidates, type PoolCandidate } from "../admins/poolEligibility.js";
 import { poolCancelUnfinished } from "./orderCancellation.service.js";
 import { operatorOnSubdomain } from "../admins/poolOperator.js";
+import { findOrCreateProject } from "../projects/project.repo.js";
 import type {
   OrderStatus,
   BillingCycle,
@@ -39,6 +41,8 @@ export interface OrderDomainInput {
   domain: string;
   users: OrderUserInput[];
   adminAccountId?: string; // optional manual override; auto-pick if absent
+  /** this domain's DNS account; null or absent = the order's choice */
+  dnsAccountId?: string | null;
 }
 
 export interface CreateOrderInput {
@@ -64,6 +68,11 @@ export interface CreateOrderInput {
   groupName?: string;
   groupLink?: string;
   dealClosedById?: string;
+  /** found or created by name; labels the order (its pools are not stamped) */
+  projectName?: string;
+
+  // DNS account for every domain's verification record (null/absent = auto-detect)
+  dnsAccountId?: string | null;
 
   // Billing
   paymentMethod?: PaymentMethod;
@@ -84,6 +93,10 @@ export interface CreateOrderInput {
  * done by the worker. Performs upfront validation and admin-pool selection.
  */
 export async function createOrder(input: CreateOrderInput) {
+  // Before anything is written (a new client included): a DNS account that is gone or
+  // disabled would only fail later, when the verification record is published.
+  await assertDnsAccountsUsable([input.dnsAccountId, ...input.domains.map((d) => d.dnsAccountId)]);
+
   // Resolve client
   let clientId = input.clientId;
   if (!clientId) {
@@ -123,6 +136,44 @@ export async function createOrder(input: CreateOrderInput) {
 
 /** Advisory-lock key serialising pool placement (createOrder and adopt). */
 export const POOL_PLACEMENT_LOCK = 7_272_741;
+
+/**
+ * Every DNS account an order names must exist and be active (400 otherwise). The id of
+ * the account imported from the old Settings key passes only once that row exists.
+ */
+export async function assertDnsAccountsUsable(ids: Array<string | null | undefined>): Promise<void> {
+  const wanted = [...new Set(ids.filter((id): id is string => !!id))];
+  if (wanted.length === 0) return;
+  const rows = await prisma.dnsAccount.findMany({
+    where: { id: { in: wanted } },
+    select: { id: true, label: true, provider: true, active: true },
+  });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  for (const id of wanted) {
+    const a = byId.get(id);
+    if (!a) {
+      throw new ValidationError(
+        "A DNS account chosen for this order no longer exists. Reload the page and pick another account, or use Auto-detect.",
+      );
+    }
+    if (!a.active) {
+      throw new ValidationError(
+        `The DNS account ${describeAccount(dnsAccountRef(a))} is disabled. Enable it on the DNS accounts page, or pick another account.`,
+      );
+    }
+  }
+}
+
+/**
+ * The project named on New Order, found or created. It labels the ORDER only: the pools
+ * the order takes are not stamped with it, because "Cancel project" acts on a project's
+ * pools directly and would then reach a live client's domains outside the order-cancel
+ * flow (hand-back / recycle).
+ */
+async function resolveOrderProject(tx: Prisma.TransactionClient, name: string | undefined) {
+  if (!name?.trim()) return null;
+  return findOrCreateProject(name, tx);
+}
 
 async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput, clientId: string) {
   // Validate domains. Reuse is allowed ONLY if the existing active order for
@@ -285,6 +336,7 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
     const c = candidateById.get(id);
     return !!c && !c.sameClient && !(c.projectName && clientProjects.has(c.projectName));
   });
+  const project = await resolveOrderProject(tx, input.projectName);
 
   // Compute order totals & dates
   const totalSeats = input.domains.reduce((sum, d) => sum + d.users.length, 0);
@@ -312,6 +364,8 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
         groupName: input.groupName,
         groupLink: input.groupLink,
         dealClosedById: input.dealClosedById,
+        projectId: project?.id ?? null,
+        dnsAccountId: input.dnsAccountId ?? null,
         paymentMethod: input.paymentMethod ?? "manual",
         manualPaymentGateway: input.manualPaymentGateway,
         manualBillingInfo: input.manualBillingInfo,
@@ -331,6 +385,8 @@ async function placeOrder(tx: Prisma.TransactionClient, input: CreateOrderInput,
           adminAccountId: adminId,
           seatsRequested: d.users.length,
           status: "pending_provision",
+          // null: the publish finds the account that holds the zone (and records it)
+          dnsAccountId: d.dnsAccountId ?? input.dnsAccountId ?? null,
           // Carry verification forward when same client reuses a domain
           verificationStatus: reused?.verificationStatus ?? "unverified",
           verifiedAt: reused?.verifiedAt ?? null,
@@ -385,6 +441,17 @@ function addPeriod(d: Date, cycle: BillingCycle): Date {
   return out;
 }
 
+// What order answers say about an order's project and DNS accounts (never a credential).
+const PROJECT_REF = { select: { id: true, code: true, name: true } } as const;
+const DNS_ACCOUNT_REF = { select: { id: true, label: true, provider: true } } as const;
+
+/** Replace a row's raw dnsAccount relation by its ref (label and provider name). */
+function withDnsRef<T extends { dnsAccount: { id: string; label: string; provider: string } | null }>(
+  row: T,
+): Omit<T, "dnsAccount"> & { dnsAccount: DnsAccountRefData | null } {
+  return { ...row, dnsAccount: row.dnsAccount ? dnsAccountRef(row.dnsAccount) : null };
+}
+
 export interface ListOrdersQuery {
   clientId?: string;
   status?: OrderStatus;
@@ -417,6 +484,8 @@ export async function listOrders(q: ListOrdersQuery = {}) {
       where,
       include: {
         client: { select: { id: true, fullName: true, email: true, companyName: true } },
+        project: PROJECT_REF,
+        dnsAccount: DNS_ACCOUNT_REF,
         domains: {
           select: {
             id: true,
@@ -425,6 +494,8 @@ export async function listOrders(q: ListOrdersQuery = {}) {
             status: true,
             verificationStatus: true,
             adminAccount: { select: { id: true, displayName: true, domain: true } },
+            dnsAccountId: true,
+            dnsAccount: DNS_ACCOUNT_REF,
           },
         },
         _count: { select: { users: true } },
@@ -436,7 +507,12 @@ export async function listOrders(q: ListOrdersQuery = {}) {
     prisma.order.count({ where }),
   ]);
 
-  return { items, total, limit, offset };
+  return {
+    items: items.map((o) => ({ ...withDnsRef(o), domains: o.domains.map(withDnsRef) })),
+    total,
+    limit,
+    offset,
+  };
 }
 
 export async function getOrder(id: string) {
@@ -445,9 +521,12 @@ export async function getOrder(id: string) {
     include: {
       client: true,
       dealClosedBy: { select: { id: true, fullName: true, email: true, role: true } },
+      project: PROJECT_REF,
+      dnsAccount: DNS_ACCOUNT_REF,
       domains: {
         include: {
           adminAccount: { select: { id: true, displayName: true, domain: true, impersonationEmail: true } },
+          dnsAccount: DNS_ACCOUNT_REF,
           users: { orderBy: { emailPrefix: "asc" } },
         },
         orderBy: { domain: "asc" },
@@ -487,10 +566,10 @@ export async function getOrder(id: string) {
     }
   }
   return {
-    ...order,
+    ...withDnsRef(order),
     handOverWaiting,
     domains: order.domains.map((d) => ({
-      ...d,
+      ...withDnsRef(d),
       cancelUnfinished: d.status === "cancelled" && !!d.removedAt && !!d.adminAccountId && unfinished.has(d.adminAccountId),
     })),
   };
@@ -510,6 +589,7 @@ export async function latestOrderForClient(clientId: string) {
       currency: true,
       paymentMethod: true,
       platform: true,
+      project: PROJECT_REF,
     },
   });
   return order;

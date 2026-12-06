@@ -522,15 +522,114 @@ export interface SystemDomain {
   createdAt: string;
   updatedAt: string;
   /**
-   * Is the domain's zone in the Cloudflare account saved in Settings? The recycle
+   * Which of our DNS accounts holds the domain's zone, and is it live? The recycle
    * publishes each pool's sub-domain verification record through that account.
    */
-  cloudflare?:
-    | { state: "active"; zoneName: string }
-    | { state: "pending"; zoneName: string; zoneStatus: string }
-    | { state: "missing" }
-    | { state: "not_configured" }
-    | { state: "error"; error: string };
+  dns?: DnsZoneCheck;
+}
+
+// ── DNS accounts (any provider, ours or a client's) ─────────────────────────
+
+export type DnsProviderKind =
+  | "cloudflare"
+  | "godaddy"
+  | "namecheap"
+  | "porkbun"
+  | "spaceship"
+  | "dynadot"
+  | "namesilo"
+  | "namecom"
+  | "gandi"
+  | "dnsimple";
+
+export interface DnsCredentialField {
+  key: string;
+  label: string;
+  /** write-only: never sent back by the server */
+  secret: boolean;
+  required: boolean;
+  placeholder?: string;
+  help?: string;
+}
+
+export interface DnsProviderInfo {
+  kind: DnsProviderKind;
+  label: string;
+  /** false: record writes have not run live through ALMS yet ("Not tested") */
+  tested: boolean;
+  /** credential modes; the chosen mode's id is sent as authType */
+  modes: Array<{ id: string; label: string; fields: DnsCredentialField[] }>;
+  /** what the account owner must do before the key works */
+  setup: string[];
+  minTtl: number;
+  docsUrl: string;
+}
+
+export interface DnsAccountRef {
+  id: string;
+  label: string;
+  provider: DnsProviderKind;
+  providerLabel: string;
+}
+
+export interface DnsAccount extends DnsAccountRef {
+  /** masked reminder of whose key it is, e.g. "ops@deliverly.ai · key …a1b2" */
+  hint: string | null;
+  authType: string | null;
+  /** set when the key is a client's own */
+  clientId: string | null;
+  clientName: string | null;
+  isDefault: boolean;
+  active: boolean;
+  lastCheckedAt: string | null;
+  lastCheckOk: boolean | null;
+  lastError: string | null;
+  createdAt: string;
+  /** order domains (not cancelled) whose records go through this account */
+  domainsInUse: number;
+  /** the provider has passed a live record test through ALMS */
+  tested: boolean;
+}
+
+export interface DnsAccountList {
+  items: DnsAccount[];
+  /** DATA_ENCRYPTION_KEY is set on the server (saving keys works) */
+  encryptionReady: boolean;
+}
+
+export interface DnsAccountInput {
+  provider: DnsProviderKind;
+  label: string;
+  authType?: string;
+  /** field keys from DnsProviderInfo.modes[].fields */
+  credentials: Record<string, string>;
+  clientId?: string | null;
+  isDefault?: boolean;
+}
+
+export interface DnsAccountPatch {
+  label?: string;
+  active?: boolean;
+  isDefault?: boolean;
+  clientId?: string | null;
+  authType?: string;
+  /** replaces every credential field (tested before saving) */
+  credentials?: Record<string, string>;
+}
+
+export type DnsZoneCheck =
+  | { state: "active"; zoneName: string; account: DnsAccountRef }
+  | { state: "pending"; zoneName: string; zoneStatus: string; account: DnsAccountRef }
+  | { state: "missing" }
+  | { state: "not_configured" }
+  | { state: "error"; error: string };
+
+export interface DnsLookupResult {
+  domain: string;
+  /** every account whose zone holds the domain (active zones first) */
+  matches: Array<{ account: DnsAccountRef; zoneName: string; zoneStatus: string }>;
+  /** accounts that could not be asked (bad key, API down) */
+  errors: Array<{ account: DnsAccountRef; error: string }>;
 }
 
 export interface PoolEvent {
@@ -581,7 +680,21 @@ export interface OrderDomainRow {
     domain: string;
     impersonationEmail?: string;
   } | null;
+  /**
+   * The DNS account that holds this domain's zone: chosen on the order, or found the
+   * first time a record was published. null: found at publish time (auto-detect).
+   * Absent from an older API.
+   */
+  dnsAccountId?: string | null;
+  dnsAccount?: DnsAccountRef | null;
   users: OrderUserRow[];
+}
+
+/** The project an order belongs to (its pools are stamped with it). */
+export interface OrderProjectRef {
+  id: string;
+  code: string;
+  name: string;
 }
 
 export interface OrderRow {
@@ -603,6 +716,12 @@ export interface OrderRow {
   groupName: string | null;
   groupLink: string | null;
   dealClosedById: string | null;
+  /** absent from an older API */
+  projectId?: string | null;
+  project?: OrderProjectRef | null;
+  /** the order-level DNS account chosen on New Order; null = auto-detect (absent from an older API) */
+  dnsAccountId?: string | null;
+  dnsAccount?: DnsAccountRef | null;
   dealClosedBy?: {
     id: string;
     fullName: string;
@@ -638,6 +757,37 @@ export interface OrderRow {
    * does that on its own).
    */
   handOverWaiting?: boolean;
+}
+
+/** POST /api/orders: what New Order sends. */
+export interface CreateOrderInput {
+  clientId?: string;
+  newClient?: { fullName: string; email: string; companyName?: string; phone?: string };
+  subscriptionType: string;
+  billingCycle?: "monthly" | "yearly";
+  costPerSeat?: number;
+  currency?: string;
+  notes?: string;
+  domains: Array<{
+    domain: string;
+    users: Array<{ emailPrefix: string; fullName: string; password?: string }>;
+    /** absent: auto-pick */
+    adminAccountId?: string;
+    /** absent or null: the order's DNS account */
+    dnsAccountId?: string | null;
+  }>;
+  platform?: string;
+  groupName?: string;
+  groupLink?: string;
+  dealClosedById?: string;
+  /** found or created by name (case ignored); the pools the order takes are stamped with it */
+  projectName?: string;
+  /** absent or null: auto-detect each domain's DNS account */
+  dnsAccountId?: string | null;
+  paymentMethod?: PaymentMethod;
+  manualPaymentGateway?: ManualPaymentGateway;
+  manualBillingInfo?: string;
+  manuallyPaid?: boolean;
 }
 
 // ── Order progress (GET /api/orders/:id/progress) ────────────────────────────

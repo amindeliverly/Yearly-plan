@@ -3,7 +3,7 @@ import { logger } from "../lib/logger.js";
 import { sweepPendingVerifications } from "../modules/orders/domainAutoVerify.service.js";
 
 // Every 3 minutes — advance any order domains still awaiting Google Directory
-// verification. Fully headless: adds the Cloudflare TXT, runs siteVerification,
+// verification. Fully headless: adds the TXT through a DNS account, runs siteVerification,
 // polls the Directory verified flag (can lag minutes → ~3h), and provisions
 // users once verified. It also finishes recycled pools' hand-overs (waiting for the
 // client's admin, or our operator left behind) and resumes verified domains whose

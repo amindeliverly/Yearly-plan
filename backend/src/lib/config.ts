@@ -15,6 +15,11 @@ const envSchema = z.object({
   VAULT_SECRET_PATH: z.string().optional(),
   GOOGLE_SERVICE_ACCOUNT_KEY_PATH: z.string().optional(),
 
+  // 32 bytes, as 64 hex characters or base64: encrypts saved DNS-account and tool
+  // credentials (lib/secretBox.ts). Without it those features refuse to save or read.
+  // Back it up: if it is lost, every saved key is lost with it.
+  DATA_ENCRYPTION_KEY: z.string().optional(),
+
   GOOGLE_OAUTH_CLIENT_ID: z.string().min(1),
   GOOGLE_OAUTH_CLIENT_SECRET: z.string().min(1),
   GOOGLE_OAUTH_REDIRECT_URI: z.string().url(),

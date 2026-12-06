@@ -1,18 +1,18 @@
 import { prisma } from "../../lib/database.js";
 import { ConflictError, NotFoundError } from "../../lib/errors.js";
-import { checkZone } from "../../lib/cloudflare.js";
+import { checkZone } from "../../lib/dns/index.js";
 
 // A base domain like "reachoutly-pool.com" (no protocol, no sub-domain prefix
 // required, but sub-domains are allowed too).
 const DOMAIN_RE = /^(?!-)[a-z0-9-]{1,63}(?<!-)(\.[a-z0-9-]{1,63})+$/i;
 
 /**
- * System domains, each with its Cloudflare state: the recycle can only use a
- * domain whose zone is active in the Cloudflare account stored in Settings.
+ * System domains, each with its DNS state (which of our DNS accounts holds the zone, and
+ * is it live): the recycle can only use a domain whose zone is active in one of them.
  */
 export async function listSystemDomains() {
   const rows = await prisma.systemDomain.findMany({ orderBy: { createdAt: "desc" } });
-  const items = await Promise.all(rows.map(async (d) => ({ ...d, cloudflare: await checkZone(d.domain) })));
+  const items = await Promise.all(rows.map(async (d) => ({ ...d, dns: await checkZone(d.domain) })));
   return { items };
 }
 
@@ -55,8 +55,8 @@ export async function deleteSystemDomain(id: string) {
  * registered/active.
  */
 export async function pickActiveSystemDomain() {
-  // Only a domain whose DNS zone is live in the Cloudflare account from Settings
-  // can carry pool sub-domains (the verification record is published there).
+  // Only a domain whose DNS zone is live in one of our DNS accounts can carry pool
+  // sub-domains (the verification record is published through that account).
   const domains = await prisma.systemDomain.findMany({
     where: { active: true },
     orderBy: { createdAt: "asc" },

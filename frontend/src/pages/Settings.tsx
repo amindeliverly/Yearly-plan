@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { settings } from "../api/endpoints";
 import PageHeader from "../components/PageHeader";
@@ -8,9 +9,6 @@ export default function Settings() {
   const qc = useQueryClient();
   const [graceDays, setGraceDays] = useState("");
   const [concurrency, setConcurrency] = useState("");
-  const [cfEmail, setCfEmail] = useState("");
-  const [cfKey, setCfKey] = useState("");
-  const [cfKeySet, setCfKeySet] = useState(false);
   const [saved, setSaved] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,8 +18,6 @@ export default function Settings() {
     if (!q.data) return;
     if (q.data.cancel_grace_days !== undefined) setGraceDays(String(q.data.cancel_grace_days));
     if (q.data.migration_concurrency !== undefined) setConcurrency(String(q.data.migration_concurrency));
-    if (q.data.cloudflare_api_email !== undefined) setCfEmail(q.data.cloudflare_api_email);
-    setCfKeySet(q.data.cloudflare_api_key === "__set__");
   }, [q.data]);
 
   const save = useMutation({
@@ -29,13 +25,10 @@ export default function Settings() {
       settings.update({
         cancel_grace_days: Number(graceDays),
         migration_concurrency: Number(concurrency),
-        cloudflare_api_email: cfEmail.trim(),
-        ...(cfKey.trim() ? { cloudflare_api_key: cfKey.trim() } : {}),
       }),
     onSuccess: () => {
       setSaved(true);
       setError(null);
-      setCfKey("");
       qc.invalidateQueries({ queryKey: ["settings"] });
       setTimeout(() => setSaved(false), 2000);
     },
@@ -47,7 +40,7 @@ export default function Settings() {
     <div className="max-w-2xl">
       <PageHeader
         title="Settings"
-        subtitle="Timing and limits for cancellation, pool recycling and domain verification"
+        subtitle="Timing and limits for cancellation and pool recycling"
       />
 
       <div className="flex flex-col gap-4">
@@ -97,43 +90,19 @@ export default function Settings() {
         </section>
 
         <section className="card">
-          <h2 className="text-h3 text-text-primary">Cloudflare DNS</h2>
+          <h2 className="text-h3 text-text-primary">DNS accounts</h2>
           <p className="mt-1 text-[13px] leading-5 text-text-secondary">
-            Adds Google's domain-verification TXT records automatically, so domain setup runs without
-            manual steps. The key is stored write-only and never shown again.
+            The keys that add Google's domain-verification records (Cloudflare and other providers,
+            ours or a client's) are now managed on the DNS accounts page. Each key is tested before it
+            is saved and stored encrypted.
           </p>
-          <div className="mt-4 flex flex-col gap-4">
-            <div>
-              <label htmlFor="cf-email" className="label">
-                Account email (X-Auth-Email)
-              </label>
-              <input
-                id="cf-email"
-                className="input"
-                placeholder="tool@yourdomain.com"
-                value={cfEmail}
-                onChange={(e) => setCfEmail(e.target.value)}
-              />
-            </div>
-            <div>
-              <label htmlFor="cf-key" className="label flex items-center justify-between">
-                Global API key
-                {cfKeySet && (
-                  <StatusDot tone="success" className="font-normal text-text-secondary">
-                    Stored
-                  </StatusDot>
-                )}
-              </label>
-              <input
-                id="cf-key"
-                type="password"
-                className="input"
-                autoComplete="new-password"
-                placeholder={cfKeySet ? "Leave blank to keep the stored key" : "Paste the key"}
-                value={cfKey}
-                onChange={(e) => setCfKey(e.target.value)}
-              />
-            </div>
+          <div className="mt-4">
+            <Link to="/dns-accounts" className="btn-secondary">
+              Open DNS accounts
+              <span className="material-symbols-outlined text-text-muted" aria-hidden>
+                arrow_forward
+              </span>
+            </Link>
           </div>
         </section>
       </div>

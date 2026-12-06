@@ -278,13 +278,13 @@ async function runStepUnsafe(key: string, ctx: StepContext): Promise<StepResult>
       // pool_recycle: done at once when our sub-domain is in the workspace and verified
       if (ctx.kind === "pool_recycle") return recyclePrepare(admin, ctx.sub);
       const r = await ensureSubdomainAddedAndTxt(admin, ctx.sub);
-      if (r === "no_cloudflare") {
-        return { status: "failed", message: "Cloudflare DNS not configured — cannot publish verification TXT" };
+      if (r === "no_dns") {
+        return { status: "failed", message: "No DNS account is set up (Settings → DNS accounts), so the verification TXT can't be published" };
       }
       if (r === "no_zone") {
         return {
           status: "failed",
-          message: `The DNS zone for ${ctx.sub} is not in the Cloudflare account saved in Settings — cannot publish verification TXT`,
+          message: `The DNS zone for ${ctx.sub} is in none of our DNS accounts (Settings → DNS accounts), so the verification TXT can't be published`,
         };
       }
       return { status: "done", message: `${ctx.sub} added + verification TXT live` };

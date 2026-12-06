@@ -39,7 +39,8 @@ import {
 import { pickRecycleSubdomain, readRecycleScope } from "../admins/poolRecycle.service.js";
 import { createMigrationRun, enqueueMigrationTask } from "../migrations/migration.service.js";
 import { taskKindOf } from "../migrations/migrationKinds.js";
-import { removeGoogleVerificationTxt } from "../../lib/cloudflare.js";
+import { removeGoogleVerificationTxt } from "../../lib/dns/index.js";
+import { dnsAccountForDomain } from "./domainVerify.service.js";
 import { auditPool } from "../poolAudit/poolAudit.service.js";
 import { syncAdminLicense } from "../licenses/license.service.js";
 
@@ -952,7 +953,7 @@ export async function removeDomainUsersForCancel(
 
 /**
  * Delete the (now secondary, user-less) client domain from the workspace and finalize
- * the cancellation: mark cancelled, audit, drop the Cloudflare TXT, and return the pool
+ * the cancellation: mark cancelled, audit, drop the verification TXT, and return the pool
  * to the available pool if it emptied out. Called directly for secondary domains, and
  * by the migration runner after a successful primary swap, hand-back or pool recycle.
  *
@@ -1100,13 +1101,20 @@ export type SettleResult = { notIdle?: string; busy?: boolean };
 export async function settleRemovedDomain(orderDomainId: string, opts: SettleOptions = {}): Promise<SettleResult> {
   const od = await prisma.orderDomain.findUnique({
     where: { id: orderDomainId },
-    select: { id: true, domain: true, orderId: true, adminAccountId: true, removedAt: true },
+    select: { id: true, domain: true, orderId: true, adminAccountId: true, removedAt: true, verificationToken: true, dnsAccountId: true },
   });
   if (!od?.removedAt || !od.adminAccountId) return {};
   const poolId = od.adminAccountId;
   const before = await prisma.adminAccount.findUnique({ where: { id: poolId }, select: { isPlaceholder: true, idleSince: true } });
   const wasAvailable = !!before?.isPlaceholder && !!before.idleSince;
-  await removeGoogleVerificationTxt(od.domain).catch(() => {});
+  // only this domain's own record, through its DNS account (found again when unset, or
+  // when the found one was turned off); a DNS failure never holds the cancel up
+  if (od.verificationToken) {
+    const token = od.verificationToken;
+    await dnsAccountForDomain(od)
+      .then((accountId) => removeGoogleVerificationTxt(od.domain, { token, accountId }))
+      .catch((e) => logger.warn({ err: (e as Error)?.message ?? String(e), domain: od.domain }, "verification TXT removal failed"));
+  }
   // A primary swap's end keeps its behaviour from before, also when it is finished again.
   const secureOperator = opts.secureOperator ?? !(await removedByPrimarySwap(od.id));
 

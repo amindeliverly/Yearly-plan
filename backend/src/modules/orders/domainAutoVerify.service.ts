@@ -3,7 +3,7 @@ import { prisma } from "../../lib/database.js";
 import { callGoogleApi } from "../../lib/googleApiClient.js";
 import { logger } from "../../lib/logger.js";
 import { generateVerificationToken, publishVerificationTxt, verifyDomain } from "./domainVerify.service.js";
-import { isCloudflareConfigured } from "../../lib/cloudflare.js";
+import { isDnsConfigured } from "../../lib/dns/index.js";
 import {
   BILLING_HOLD_STATUSES,
   CLOSED_ORDER_STATUSES,
@@ -34,7 +34,7 @@ async function directoryVerified(
   }
 }
 
-type AdvanceResult = "provisioned" | "waiting" | "no_cloudflare" | "error" | "closed";
+type AdvanceResult = "provisioned" | "waiting" | "no_dns" | "error" | "closed";
 
 /** Write to an order domain only while no cancel has taken it (false: nothing written). */
 async function setOpen(orderDomainId: string, data: Prisma.OrderDomainUpdateManyMutationInput): Promise<boolean> {
@@ -50,7 +50,8 @@ async function setOpen(orderDomainId: string, data: Prisma.OrderDomainUpdateMany
  * headless:
  *   1. ensure the domain is added to the workspace (insertOpenOrderDomain: never a
  *      domain a cancel took meanwhile; on a recycled pool under the pool's lock)
- *   2. ensure a token + a LIVE Cloudflare TXT record
+ *   2. ensure a token + a LIVE TXT record, published through a DNS account (the one
+ *      chosen for the domain, else the one that holds its zone)
  *   3. run siteVerification (idempotent, NO owners — DWD caller is owner)
  *   4. read the Directory verified flag (the real truth)
  *   5. when verified, provision the pending users
@@ -83,10 +84,16 @@ export async function advanceDomainVerification(orderDomainId: string): Promise<
       if (!(await setOpen(od.id, { verificationToken: token, verificationStatus: "pending_dns" }))) return "closed";
     }
 
-    // 3. Cloudflare TXT (must stay live; the outcome is journaled for the order's progress)
-    if (!(await isCloudflareConfigured())) return "no_cloudflare";
+    // 3. the TXT record (must stay live; the outcome is journaled for the order's progress).
+    //    Without any DNS account the record is added by hand and staff press Verify now.
+    //    A DNS failure (a provider refusing, an unrelated account that could not be asked,
+    //    the domain's account turned off) does not stop the check below: the record may
+    //    be live already or added by hand, and Google is the judge.
+    if (!od.dnsAccountId && !(await isDnsConfigured())) return "no_dns";
     const txt = await publishVerificationTxt(od, token, od.adminAccountId);
-    if (txt.outcome === "error") throw txt.error;
+    if (txt.outcome === "error") {
+      logger.warn({ err: (txt.error as Error)?.message ?? String(txt.error), domain: od.domain }, "verification TXT not published; asking Google anyway");
+    }
 
     // 4. siteVerification — proves ownership (idempotent, no owners)
     await verifyDomain(imp, od.domain);

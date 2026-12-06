@@ -1,0 +1,8 @@
+{
+  "type": "service_account",
+  "project_id": "fake-project",
+  "private_key_id": "fake",
+  "private_key": "-----BEGIN PRIVATE KEY-----\nFAKE-NOT-A-REAL-KEY\n-----END PRIVATE KEY-----\n",
+  "client_email": "fake-sa@fake-project.iam.gserviceaccount.test",
+  "client_id": "1"
+}

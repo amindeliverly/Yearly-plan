@@ -69,6 +69,7 @@ const SECTIONS: NavSection[] = [
     items: [
       { to: "/employees", label: "Employees", icon: "groups_2" },
       { to: "/system-domains", label: "System domains", icon: "dns", minRole: "admin" },
+      { to: "/dns-accounts", label: "DNS accounts", icon: "key", minRole: "support" },
       { to: "/proxies", label: "Proxies", icon: "vpn_lock", minRole: "admin" },
       { to: "/settings", label: "Settings", icon: "settings", minRole: "admin" },
       { to: "/audit", label: "Activity", icon: "timeline", minRole: "support" },
