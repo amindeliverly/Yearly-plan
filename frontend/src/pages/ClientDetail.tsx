@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { clientMutations, clients, orders } from "../api/endpoints";
+import BulkCancelOrders from "../components/BulkCancelOrders";
 import ConfirmModal from "../components/ConfirmModal";
 import PageHeader from "../components/PageHeader";
 import StatCard from "../components/StatCard";
@@ -46,6 +47,7 @@ export default function ClientDetail() {
   const perm = usePermission();
   const [showDelete, setShowDelete] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [cancelAll, setCancelAll] = useState(false);
 
   const client = useQuery({
     queryKey: ["client", id],
@@ -79,6 +81,8 @@ export default function ClientDetail() {
     return <div className="text-body text-text-muted">Client not found</div>;
   }
   const c = client.data;
+  // orders that can still be cancelled (Cancel all orders)
+  const openOrders = (ordersQuery.data?.items ?? []).filter((o) => o.status !== "cancelled" && o.status !== "deleted");
 
   return (
     <div>
@@ -87,17 +91,29 @@ export default function ClientDetail() {
         title={c.fullName}
         subtitle={<span className="font-mono">{c.email}</span>}
         actions={
-          perm.isAdmin &&
-          c.status !== "cancelled" && (
-            <button
-              className="btn-danger"
-              onClick={() => {
-                setDeleteError(null);
-                setShowDelete(true);
-              }}
-            >
-              Delete client
-            </button>
+          perm.isAdmin && (
+            <>
+              {openOrders.length > 0 && (
+                <button
+                  className="btn-danger"
+                  onClick={() => setCancelAll(true)}
+                  title="Cancel every order of this client in Google: each pool comes back to us"
+                >
+                  Cancel all orders
+                </button>
+              )}
+              {c.status !== "cancelled" && (
+                <button
+                  className="btn-danger"
+                  onClick={() => {
+                    setDeleteError(null);
+                    setShowDelete(true);
+                  }}
+                >
+                  Delete client
+                </button>
+              )}
+            </>
           )
         }
       />
@@ -232,6 +248,19 @@ export default function ClientDetail() {
         </section>
       </div>
 
+      <BulkCancelOrders
+        open={cancelAll}
+        scope={{ clientId: c.id }}
+        title={`Cancel every order of ${c.fullName}?`}
+        requireText={c.email}
+        onClose={() => setCancelAll(false)}
+        onFinished={() => {
+          qc.invalidateQueries({ queryKey: ["orders"] });
+          qc.invalidateQueries({ queryKey: ["client", id] });
+          qc.invalidateQueries({ queryKey: ["client-summary", id] });
+        }}
+      />
+
       <ConfirmModal
         open={showDelete}
         title={`Delete client ${c.fullName}?`}
@@ -239,7 +268,7 @@ export default function ClientDetail() {
           <>
             <p>
               The client is marked cancelled in this console. Their Google users and domains stay in
-              Google until you cancel them on each order.
+              Google until their orders are cancelled (Cancel all orders, or each order's page).
             </p>
             <p className="mt-2 text-caption text-text-muted">
               A client with active orders can't be deleted. Cancel those orders first.

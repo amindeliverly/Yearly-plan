@@ -1,15 +1,19 @@
 import { Fragment, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import { orders } from "../api/endpoints";
 import type { OrderStatus } from "../api/types";
+import BulkCancelOrders from "../components/BulkCancelOrders";
 import CopyButton from "../components/CopyButton";
 import PageHeader from "../components/PageHeader";
 import StatCard from "../components/StatCard";
 import StatusDot, { type DotTone } from "../components/StatusDot";
+import { usePermission } from "../hooks/usePermission";
 import { formatCountOrDash, formatDateOrDash } from "../lib/format";
 
 const INACTIVE_ORDER = ["cancelled", "expired", "deleted", "pending_delete"];
+// an order that can still be cancelled (ticked for a bulk cancel)
+const CLOSED_ORDER = ["cancelled", "deleted"];
 
 const STATUS: Record<OrderStatus, { tone: DotTone; label: string }> = {
   pending: { tone: "neutral", label: "Pending" },
@@ -30,8 +34,20 @@ function planLabel(plan: string): string {
 }
 
 export default function Orders() {
+  const perm = usePermission();
+  const qc = useQueryClient();
   const [search, setSearch] = useState("");
   const [status, setStatus] = useState<string>("");
+  // orders ticked for a bulk cancel (admins); cleared when the filters change
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const toggle = (id: string) =>
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const list = useQuery({
     queryKey: ["orders", { search, status }],
@@ -51,6 +67,9 @@ export default function Orders() {
   });
 
   const items = list.data?.items ?? [];
+  const selectable = perm.isAdmin ? items.filter((o) => !CLOSED_ORDER.includes(o.status)) : [];
+  const ticked = selectable.filter((o) => selected.has(o.id));
+  const allTicked = selectable.length > 0 && ticked.length === selectable.length;
 
   return (
     <div>
@@ -97,14 +116,31 @@ export default function Orders() {
               placeholder="Search orders, external IDs, clients or domains"
               aria-label="Search by order number, external ID, client, email or domain"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setSelected(new Set());
+              }}
             />
           </div>
+          {ticked.length > 0 && (
+            <div className="flex items-center gap-3">
+              <span className="text-body tabular-nums text-text-secondary">{ticked.length} selected</span>
+              <button className="btn-danger" onClick={() => setBulkOpen(true)}>
+                Cancel selected
+              </button>
+              <button className="btn-secondary" onClick={() => setSelected(new Set())}>
+                Clear
+              </button>
+            </div>
+          )}
           <select
             className="input ml-auto w-auto cursor-pointer pr-8"
             aria-label="Status"
             value={status}
-            onChange={(e) => setStatus(e.target.value)}
+            onChange={(e) => {
+              setStatus(e.target.value);
+              setSelected(new Set());
+            }}
           >
             <option value="">All statuses</option>
             <option value="pending">Pending</option>
@@ -120,6 +156,19 @@ export default function Orders() {
           <table className="dense-table w-full border-collapse text-left">
             <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
               <tr>
+                {perm.isAdmin && (
+                  <th className="w-10 py-2.5 pl-4 pr-0">
+                    <input
+                      type="checkbox"
+                      className="h-4 w-4 cursor-pointer accent-brand-primary align-middle"
+                      checked={allTicked}
+                      disabled={selectable.length === 0}
+                      onChange={() => setSelected(allTicked ? new Set() : new Set(selectable.map((o) => o.id)))}
+                      title="Select every order shown that can be cancelled"
+                      aria-label="Select all orders that can be cancelled"
+                    />
+                  </th>
+                )}
                 <th className="px-4 py-2.5 font-medium">Order</th>
                 <th className="px-4 py-2.5 font-medium">External ID</th>
                 <th className="px-4 py-2.5 font-medium">Client</th>
@@ -141,6 +190,20 @@ export default function Orders() {
                       INACTIVE_ORDER.includes(o.status) ? "opacity-60" : ""
                     }`}
                   >
+                    {perm.isAdmin && (
+                      <td className="w-10 py-2.5 pl-4 pr-0">
+                        {!CLOSED_ORDER.includes(o.status) && (
+                          <input
+                            type="checkbox"
+                            className="h-4 w-4 cursor-pointer accent-brand-primary align-middle"
+                            checked={selected.has(o.id)}
+                            onChange={() => toggle(o.id)}
+                            title="Select for bulk cancel"
+                            aria-label={`Select ${o.orderNumber}`}
+                          />
+                        )}
+                      </td>
+                    )}
                     <td className="whitespace-nowrap px-4 py-2.5">
                       <span className="inline-flex items-center gap-1">
                         <Link
@@ -247,6 +310,18 @@ export default function Orders() {
           </div>
         )}
       </div>
+
+      <BulkCancelOrders
+        open={bulkOpen}
+        scope={{ orderIds: ticked.map((o) => o.id) }}
+        title={`Cancel ${ticked.length === 1 ? "1 order" : `${ticked.length} orders`}?`}
+        requireText="CANCEL"
+        onClose={() => setBulkOpen(false)}
+        onFinished={() => {
+          setSelected(new Set());
+          qc.invalidateQueries({ queryKey: ["orders"] });
+        }}
+      />
     </div>
   );
 }

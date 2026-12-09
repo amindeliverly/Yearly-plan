@@ -1424,6 +1424,17 @@ export async function cancelOrder(orderId: string, actor: ActorInfo = {}) {
  * Google refused does not fail the request (it is reported in notCancelled).
  */
 export async function cancelProjectByName(projectName: string, actor: ActorInfo = {}) {
+  // A project chosen on New Order is cancelled through its orders (the dashboard sends each
+  // order's own cancel, see bulkCancel.service.ts), never through pools tagged with its name.
+  const project = await prisma.project.findUnique({ where: { name: projectName }, select: { id: true } });
+  if (project) {
+    const open = await prisma.order.count({ where: { projectId: project.id, status: { notIn: CLOSED_ORDER_STATUSES } } });
+    if (open > 0) {
+      throw new ConflictError(
+        `Project "${projectName}" has ${open} open order(s) placed on New Order. Cancel project on its page cancels those orders one by one; nothing was changed.`,
+      );
+    }
+  }
   const pools = await prisma.adminAccount.findMany({
     where: { projectName },
     select: { id: true },

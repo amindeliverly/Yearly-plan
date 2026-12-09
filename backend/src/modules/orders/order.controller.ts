@@ -18,6 +18,7 @@ import {
   cancelOrderDomain,
   cancelOrderUser,
 } from "./orderCancellation.service.js";
+import { BULK_CANCEL_MAX, previewBulkCancel } from "./bulkCancel.service.js";
 import { writeAudit } from "../audit/audit.service.js";
 import { prisma } from "../../lib/database.js";
 import { NotFoundError } from "../../lib/errors.js";
@@ -209,6 +210,18 @@ export async function cancelOrderController(req: Request, res: Response): Promis
     actorEmail: req.user?.email,
   });
   res.json(result);
+}
+
+// Exactly one scope: ticked orders, a client's orders, or a project's orders.
+export const bulkCancelPreviewSchema = z.union([
+  z.object({ orderIds: z.array(z.string().uuid()).min(1).max(BULK_CANCEL_MAX) }).strict(),
+  z.object({ clientId: z.string().uuid() }).strict(),
+  z.object({ projectId: z.string().uuid() }).strict(),
+]);
+
+/** What a bulk cancel would cancel and leave out (read only; the cancel is each order's own). */
+export async function bulkCancelPreviewController(req: Request, res: Response): Promise<void> {
+  res.json(await previewBulkCancel(bulkCancelPreviewSchema.parse(req.body)));
 }
 
 export async function cancelOrderDomainController(req: Request, res: Response): Promise<void> {

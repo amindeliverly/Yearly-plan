@@ -202,7 +202,8 @@ model Order {
   groupName           String?  @map("group_name")
   groupLink           String?  @map("group_link")
   dealClosedById      String?  @map("deal_closed_by_id")
-  // The project the order belongs to; its pools are stamped with it.
+  // The project the order belongs to (New Order). Its pools are NOT tagged with it, so
+  // "Cancel project" reaches only this project's orders, never a client's pool by name.
   projectId           String?  @map("project_id")
   // The DNS account chosen on New Order (null = auto-detect). Each domain keeps its
   // own account in OrderDomain.dnsAccountId; this is the order-level choice.

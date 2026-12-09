@@ -10,6 +10,8 @@ import type {
   AdminAccountRecord,
   AdminUsage,
   AuditLog,
+  BulkCancelPreview,
+  BulkCancelScope,
   Client,
   DnsCheckResult,
   DomainHealthRow,
@@ -529,6 +531,9 @@ export const orders = {
    * anyway, as before); poolsNotAvailable: recycled pools not offered to new clients yet;
    * notes: what a domain's cancel says (e.g. a domain without a pool: nothing removed in Google).
    */
+  /** What a bulk cancel would cancel and leave out (read only). */
+  cancelPreview: (scope: BulkCancelScope) =>
+    api.post<BulkCancelPreview>("/api/orders/cancel-preview", scope).then((r) => r.data),
   cancelOrder: (id: string) =>
     api
       .post<{

@@ -1,5 +1,6 @@
 import { Router } from "express";
 import {
+  bulkCancelPreviewController,
   cancelOrderController,
   cancelOrderDomainController,
   cancelOrderUserController,
@@ -26,6 +27,8 @@ orderRouter.use(requireAuth);
 orderRouter.get("/", requireRole("read_only"), asyncHandler(listOrdersController));
 orderRouter.post("/", requireRole("support"), asyncHandler(createOrderController));
 orderRouter.post("/search", requireRole("read_only"), asyncHandler(searchByDomainsController));
+// before "/:id": what a bulk cancel (ticked orders, a client's or a project's) would do
+orderRouter.post("/cancel-preview", requireRole("admin"), asyncHandler(bulkCancelPreviewController));
 orderRouter.get(
   "/latest-for-client/:clientId",
   requireRole("support"),

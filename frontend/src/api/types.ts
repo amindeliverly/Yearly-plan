@@ -387,6 +387,39 @@ export interface ProjectDetail {
     uniqueOrders: number;
   };
   pools: AdminUsage[];
+  /** the orders placed in this project on New Order (absent from an older API) */
+  orders?: ProjectOrder[];
+}
+
+export interface ProjectOrder {
+  id: string;
+  orderNumber: string;
+  externalId: string | null;
+  status: OrderStatus;
+  createdAt: string;
+  client: { id: string; fullName: string; email: string };
+}
+
+/** Which orders a bulk cancel covers: ticked orders, a client's orders or a project's orders. */
+export type BulkCancelScope = { orderIds: string[] } | { clientId: string } | { projectId: string };
+
+/** One order of a bulk cancel's preview; skip null: it is cancelled. */
+export interface BulkCancelOrder {
+  id: string;
+  orderNumber: string;
+  externalId: string | null;
+  status: OrderStatus;
+  client: { id: string; fullName: string; email: string };
+  domains: number;
+  pools: number;
+  users: number;
+  skip: "closed" | "old_pool" | null;
+  reason: string | null;
+}
+
+export interface BulkCancelPreview {
+  orders: BulkCancelOrder[];
+  totals: { orders: number; domains: number; pools: number; users: number; leftOut: number };
 }
 
 export interface Client {

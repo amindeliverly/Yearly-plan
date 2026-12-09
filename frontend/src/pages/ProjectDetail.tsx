@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 import { projects } from "../api/endpoints";
 import { usePermission } from "../hooks/usePermission";
+import BulkCancelOrders from "../components/BulkCancelOrders";
 import Chip from "../components/Chip";
 import ConfirmModal from "../components/ConfirmModal";
 import PoolNotAvailableNotice, { cancelNotices, type CancelNotice } from "../components/PoolNotAvailableNotice";
@@ -10,9 +11,9 @@ import PageHeader from "../components/PageHeader";
 import SeatSlots from "../components/SeatSlots";
 import StatusDot, { type DotTone } from "../components/StatusDot";
 import { apiErrorMessage, isTimeoutError } from "../lib/apiError";
-import { plural } from "../lib/format";
+import { formatDate, plural } from "../lib/format";
 import { POOL_TYPE_HINT, POOL_TYPE_LABEL, seatSplit } from "../lib/poolIdentity";
-import type { AdminUsage, OrderDomainStatus, PoolType } from "../api/types";
+import type { AdminUsage, OrderDomainStatus, OrderStatus, PoolType } from "../api/types";
 
 const POOL_STATUS: Record<AdminUsage["admin"]["status"], { tone: DotTone; label: string }> = {
   active: { tone: "success", label: "Active" },
@@ -27,6 +28,18 @@ const DOMAIN_STATUS: Record<OrderDomainStatus, { tone: DotTone; label: string }>
   cancelling: { tone: "warning", label: "Cancelling" },
   failed: { tone: "danger", label: "Failed" },
   cancelled: { tone: "neutral", label: "Cancelled" },
+};
+
+const ORDER_STATUS: Record<OrderStatus, { tone: DotTone; label: string }> = {
+  pending: { tone: "neutral", label: "Pending" },
+  provisioning: { tone: "brand", label: "Provisioning" },
+  active: { tone: "success", label: "Active" },
+  partially_active: { tone: "warning", label: "Partially active" },
+  suspended: { tone: "warning", label: "Suspended" },
+  pending_delete: { tone: "danger", label: "Pending delete" },
+  cancelled: { tone: "neutral", label: "Cancelled" },
+  deleted: { tone: "neutral", label: "Deleted" },
+  expired: { tone: "danger", label: "Expired" },
 };
 
 const TH = "px-4 py-2.5 font-medium";
@@ -45,6 +58,8 @@ export default function ProjectDetail() {
   const qc = useQueryClient();
   const perm = usePermission();
   const [confirmCancel, setConfirmCancel] = useState(false);
+  // a project chosen on New Order: Cancel project cancels its orders, one by one
+  const [bulkOpen, setBulkOpen] = useState(false);
   const [cancelError, setCancelError] = useState<string | null>(null);
   // what a project cancel says beyond "done": a pool it emptied that is not offered to new
   // clients yet, a legacy domain Google did not remove, a domain without a pool
@@ -83,6 +98,12 @@ export default function ProjectDetail() {
     );
   }
   const p = project.data;
+  // The orders placed in this project on New Order. When there are any, Cancel project
+  // cancels those orders (never the pools by their tag); otherwise it is the pool cancel.
+  const projectOrders = p.orders ?? [];
+  const byOrders = projectOrders.length > 0 && !!p.projectId;
+  const openOrders = projectOrders.filter((o) => o.status !== "cancelled" && o.status !== "deleted");
+  const canCancel = byOrders ? openOrders.length > 0 : p.totals.activeDomains > 0;
 
   // Flatten every domain across the project's pools, tagging which pool it sits in.
   const allDomains = p.pools.flatMap((u) =>
@@ -118,11 +139,15 @@ export default function ProjectDetail() {
         subtitle="Admin pools in this project and the client domains placed in them"
         actions={
           perm.isAdmin &&
-          p.totals.activeDomains > 0 && (
+          canCancel && (
             <button
               type="button"
               className="btn-danger"
               onClick={() => {
+                if (byOrders) {
+                  setBulkOpen(true);
+                  return;
+                }
                 setCancelError(null);
                 setConfirmCancel(true);
               }}
@@ -146,6 +171,20 @@ export default function ProjectDetail() {
             />
           ))}
         </div>
+      )}
+
+      {byOrders && (
+        <BulkCancelOrders
+          open={bulkOpen}
+          scope={{ projectId: p.projectId! }}
+          title={`Cancel project ${p.code ?? p.projectName}?`}
+          requireText={p.projectName}
+          onClose={() => setBulkOpen(false)}
+          onFinished={() => {
+            qc.invalidateQueries({ queryKey: ["project", name] });
+            qc.invalidateQueries({ queryKey: ["orders"] });
+          }}
+        />
       )}
 
       <ConfirmModal
@@ -187,6 +226,53 @@ export default function ProjectDetail() {
             </div>
           ))}
         </dl>
+
+        {projectOrders.length > 0 && (
+          <section>
+            <h2 className="section-head">Orders</h2>
+            <div className="overflow-hidden rounded-xl border border-border-base bg-bg-surface">
+              <div className="overflow-x-auto">
+                <table className="dense-table w-full border-collapse text-left">
+                  <thead className="border-b border-border-base bg-bg-muted text-[12px] leading-4 text-text-secondary">
+                    <tr>
+                      <th className={TH}>Order</th>
+                      <th className={TH}>External ID</th>
+                      <th className={TH}>Client</th>
+                      <th className={TH}>Status</th>
+                      <th className={TH}>Created</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-border-base text-body text-text-primary">
+                    {projectOrders.map((o) => {
+                      const st = ORDER_STATUS[o.status] ?? { tone: "neutral" as const, label: o.status };
+                      return (
+                        <tr key={o.id} className="transition-colors duration-150 ease-out hover:bg-bg-muted/60">
+                          <td className={TD}>
+                            <Link to={`/orders/${o.id}`} className={`font-mono font-medium text-text-primary ${LINK}`}>
+                              {o.orderNumber}
+                            </Link>
+                          </td>
+                          <td className={`${TD} font-mono text-[13px] text-text-secondary`}>
+                            {o.externalId ?? <span className="text-text-muted">—</span>}
+                          </td>
+                          <td className={TD}>
+                            <Link to={`/clients/${o.client.id}`} className={`text-text-primary ${LINK}`}>
+                              {o.client.fullName}
+                            </Link>
+                          </td>
+                          <td className={TD}>
+                            <StatusDot tone={st.tone}>{st.label}</StatusDot>
+                          </td>
+                          <td className={`${TD} text-[13px] tabular-nums text-text-muted`}>{formatDate(o.createdAt)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </section>
+        )}
 
         <section>
           <h2 className="section-head">Admin pools</h2>
